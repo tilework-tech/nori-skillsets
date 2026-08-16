@@ -6,13 +6,14 @@ on:
     branches: [main]
 
 jobs:
+  # Lint, test and build. The matrix tracks what the *dev toolchain* supports: vite requires
+  # ^20.19.0 || >=22.12.0, which is a higher floor than the published package's own.
   check:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # The floor declared in package.json engines, and current LTS.
-        node: ["20.10", "22"]
+        node: ["20.19", "22"]
     steps:
       - uses: actions/checkout@v5
 
@@ -39,3 +40,44 @@ jobs:
             echo "$leaked"
             exit 1
           fi
+
+  # The dev toolchain cannot run on the engines floor, so the floor is verified against the
+  # artifact instead — which is the only thing `engines` actually constrains. Node 20.10 is where
+  # fs.writeFile's `flush` option stops being silently ignored, which the atomic write depends on.
+  engines-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .github/engines-floor
+
+      - name: Verify the declared floor matches package.json engines
+        run: |
+          declared=$(node -p "require('./package.json').engines.node.replace(/^>=/, '')")
+          pinned=$(tr -d ' \n' < .github/engines-floor)
+          if [ "$declared" != "$pinned" ]; then
+            echo "engines is '$declared' but .github/engines-floor pins '$pinned'; keep them in step."
+            exit 1
+          fi
+
+      - name: Run the built CLI on the oldest supported Node
+        run: |
+          set -e
+          export NORI_HOME="$(mktemp -d)"
+          node --version
+          node dist/cli/bin.js --version
+          node dist/cli/bin.js new smoke-unit --description "ci smoke"
+          node dist/cli/bin.js list --json | tee /tmp/list.json
+          grep -q '"name":"smoke-unit"' /tmp/list.json
+          # The atomic write is the reason for this floor, so prove the manifest really landed.
+          test -f "$NORI_HOME/skillsets/smoke-unit/nori.json"
