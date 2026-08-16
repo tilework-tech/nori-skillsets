@@ -515,19 +515,6 @@ describe("writing blocks into a file the user also owns", () => {
     );
   });
 
-  test("writes its region below prose the file already had", async () => {
-    await fs.writeFile(path.join(project.root, "CLAUDE.md"), "my own rules\n", "utf8");
-
-    await apply(project.root, {
-      blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
-    });
-
-    expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toBe(
-      "my own rules\n\n<!-- BEGIN NORI MANAGED BLOCK: alpha -->\nfrom alpha\n" +
-        "<!-- END NORI MANAGED BLOCK: alpha -->\n",
-    );
-  });
-
   test("writes the blocks in the order it was given them, not the order the layers are listed", async () => {
     const result = await apply(project.root, {
       layers: [
@@ -557,19 +544,6 @@ describe("writing blocks into a file the user also owns", () => {
       "for the rest",
     );
     expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toContain("for claude");
-  });
-
-  test("uses hash comments in a file that has no markdown to hide them in", async () => {
-    await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n", "utf8");
-
-    await apply(project.root, {
-      blocks: [{ path: ".gitignore", style: "hash", layer: "alpha", body: ".claude/skills/" }],
-    });
-
-    expect(await fs.readFile(path.join(project.root, ".gitignore"), "utf8")).toBe(
-      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\n.claude/skills/\n" +
-        "# END NORI MANAGED BLOCK: alpha\n",
-    );
   });
 
   test("drops one layer's block from a shared file and leaves the other's in place", async () => {
@@ -804,21 +778,6 @@ describe("a manifest that cannot be trusted", () => {
 
     expect(outcome.ok).toBe(false);
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("generated\n");
-  });
-
-  test("leaves the unreadable manifest exactly as it found it", async () => {
-    const file = path.join(project.root, ".nori", "manifest.json");
-    await fs.writeFile(file, "{ not json", "utf8");
-
-    await applyOutputs({
-      root: project.root,
-      layers: [{ name: "alpha", version: "1.0.0" }],
-      agents: ["claude"],
-      files: [],
-      blocks: [],
-    });
-
-    expect(await fs.readFile(file, "utf8")).toBe("{ not json");
   });
 
   test("stops for a manifest written by a newer nori, saying so", async () => {

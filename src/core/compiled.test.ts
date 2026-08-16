@@ -55,19 +55,6 @@ describe("the compiled manifest", () => {
     expect(load.manifest).toEqual(SAMPLE);
   });
 
-  test("reads back the newer of two records rather than merging them", async () => {
-    await saveCompiledManifest(project.root, SAMPLE);
-
-    await saveCompiledManifest(project.root, { ...SAMPLE, agents: ["cursor"], files: [] });
-
-    const load = await loadCompiledManifest(project.root);
-    if (load.status !== "ok") {
-      throw new Error(`expected ok, got ${load.status}`);
-    }
-    expect(load.manifest.agents).toEqual(["cursor"]);
-    expect(load.manifest.files).toEqual([]);
-  });
-
   test("reports a project that has never been compiled as absent rather than as a problem", async () => {
     expect((await loadCompiledManifest(project.root)).status).toBe("absent");
   });

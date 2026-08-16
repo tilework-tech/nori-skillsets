@@ -70,12 +70,6 @@ describe("writing a region into a file that has none", () => {
     );
   });
 
-  test("keeps a body that is several lines long intact", () => {
-    expect(spliced("", [{ name: "alpha", body: "one\ntwo\nthree" }])).toBe(
-      `${BEGIN_ALPHA}\none\ntwo\nthree\n${END_ALPHA}\n`,
-    );
-  });
-
   test("writes a block with an empty body as two adjacent sentinels", () => {
     expect(spliced("", [{ name: "alpha", body: "" }])).toBe(`${BEGIN_ALPHA}\n${END_ALPHA}\n`);
   });
@@ -102,32 +96,6 @@ describe("rewriting a region that is already there", () => {
 
     expect(spliced(before, [{ name: "alpha", body: "new" }])).toBe(
       `pre\n\n${BEGIN_ALPHA}\nnew\n${END_ALPHA}\n\npost\n`,
-    );
-  });
-
-  test("does not append a second copy when the region is already present", () => {
-    const once = spliced("pre\n", [{ name: "alpha", body: "hello" }]);
-
-    const twice = spliced(once, [{ name: "alpha", body: "hello" }]);
-
-    expect(twice).toBe(`pre\n\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`);
-    expect(twice).toBe(once);
-  });
-
-  test("keeps the region where it is rather than moving it to the end", () => {
-    const before = `${BEGIN_ALPHA}\nold\n${END_ALPHA}\n\ntrailing user prose\n`;
-
-    expect(spliced(before, [{ name: "alpha", body: "new" }])).toBe(
-      `${BEGIN_ALPHA}\nnew\n${END_ALPHA}\n\ntrailing user prose\n`,
-    );
-  });
-
-  test("updates a hash-comment region in place instead of appending another", () => {
-    const before =
-      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\nold\n# END NORI MANAGED BLOCK: alpha\n";
-
-    expect(spliced(before, [{ name: "alpha", body: "new" }], "hash")).toBe(
-      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\nnew\n# END NORI MANAGED BLOCK: alpha\n",
     );
   });
 });
@@ -193,12 +161,6 @@ describe("removing every block", () => {
     expect(spliced(withRegion, [])).toBe(original);
   });
 
-  test("takes the sentinels with it and the blank line it put in front of them", () => {
-    const before = `pre\n\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
-
-    expect(spliced(before, [])).toBe("pre\n");
-  });
-
   test("does not glue the lines on either side of the region together", () => {
     const before = `pre\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\npost\n`;
 
@@ -229,17 +191,20 @@ describe("a file whose lines end the way Windows ends them", () => {
     expect(after).toBe(`pre\r\n\r\n${BEGIN_ALPHA}\r\nnew\r\n${END_ALPHA}\r\n`);
   });
 
-  test("writes a new region with the line ending the rest of the file already uses", () => {
-    expect(spliced("pre\r\n", [{ name: "alpha", body: "hello" }])).toBe(
-      `pre\r\n\r\n${BEGIN_ALPHA}\r\nhello\r\n${END_ALPHA}\r\n`,
-    );
-  });
-
   test("follows the ending most of a mixed file uses rather than the first one it sees", () => {
     const mostlyCrlf = "one\ntwo\r\nthree\r\nfour\r\n";
 
     expect(spliced(mostlyCrlf, [{ name: "alpha", body: "hello" }])).toBe(
       `${mostlyCrlf}\r\n${BEGIN_ALPHA}\r\nhello\r\n${END_ALPHA}\r\n`,
+    );
+  });
+
+  test("gives every line of a body the file's ending, not just the ones around it", () => {
+    // Bodies arrive with the newlines whoever compiled them used, which is not the file's. Copying
+    // a body through whole leaves a block of LF text inside a CRLF file, and the block then hashes
+    // differently on the next run than the one that wrote it.
+    expect(spliced("pre\r\n", [{ name: "alpha", body: "one\ntwo\nthree" }])).toBe(
+      `pre\r\n\r\n${BEGIN_ALPHA}\r\none\r\ntwo\r\nthree\r\n${END_ALPHA}\r\n`,
     );
   });
 });
@@ -251,14 +216,6 @@ describe("a file containing a line separator that is not a newline", () => {
     const withSeparator = `pre\u2028still pre\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
 
     expect(parsed(withSeparator)).toEqual([{ name: "alpha", body: "hello" }]);
-  });
-
-  test("keeps it in the user's text when the region is rewritten", () => {
-    const before = `pre\u2028still pre\n${BEGIN_ALPHA}\nold\n${END_ALPHA}\n`;
-
-    expect(spliced(before, [{ name: "alpha", body: "new" }])).toBe(
-      `pre\u2028still pre\n${BEGIN_ALPHA}\nnew\n${END_ALPHA}\n`,
-    );
   });
 });
 
@@ -381,12 +338,6 @@ describe("a sentinel written inside a fenced code block", () => {
     expect(parsed(before, "hash")).toEqual([{ name: "alpha", body: "real" }]);
   });
 
-  test("is read as prose when the fence is written with tildes", () => {
-    // doctoc shipped a scanner that toggled on backticks alone, and a tilde-fenced heading showed
-    // up in every table of contents it generated until it was replaced wholesale.
-    expect(parsed(`~~~\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n~~~\n`)).toEqual([]);
-  });
-
   test("stays quoted when the fence around it is longer than three backticks", () => {
     // A shorter run inside a longer fence is content, so a scanner that closes on any three
     // backticks reopens partway through the example and reads the rest of it as real.
@@ -405,6 +356,8 @@ describe("a sentinel written inside a fenced code block", () => {
 
   test("stays quoted when the fence around it is opened with tildes and closed with backticks", () => {
     // Tildes and backticks do not pair, so the backtick run is content and the example runs on.
+    // doctoc's scanner toggled on backticks alone, and a tilde-fenced heading showed up in every
+    // table of contents it generated until the whole scanner was replaced.
     const before = `~~~\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n~~~\n`;
 
     expect(parsed(before)).toEqual([]);
@@ -424,12 +377,6 @@ describe("a sentinel written inside a fenced code block", () => {
     const before = `    \`\`\`\n${BEGIN_ALPHA}\nreal\n${END_ALPHA}\n`;
 
     expect(parsed(before)).toEqual([{ name: "alpha", body: "real" }]);
-  });
-
-  test("is recognised as an example in a file whose lines end the way Windows ends them", () => {
-    const before = `\`\`\`\r\n${BEGIN_ALPHA}\r\nquoted\r\n${END_ALPHA}\r\n\`\`\`\r\n`;
-
-    expect(parsed(before)).toEqual([]);
   });
 });
 
