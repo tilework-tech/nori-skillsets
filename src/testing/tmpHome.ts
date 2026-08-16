@@ -1,0 +1,48 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+/**
+ * A throwaway `NORI_HOME` for one test.
+ *
+ * Tests pass `env` explicitly rather than mutating `process.env`, so files running in parallel
+ * vitest workers cannot clobber each other's roots.
+ */
+export type TmpHome = {
+  /** The `.nori` root. */
+  home: string;
+  /** An env object carrying only the override, to hand to the code under test. */
+  env: NodeJS.ProcessEnv;
+  cleanup: () => Promise<void>;
+};
+
+export const makeTmpHome = async (): Promise<TmpHome> => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "nori-test-"));
+  return {
+    home,
+    env: { NORI_HOME: home },
+    cleanup: async () => {
+      await fs.rm(home, { recursive: true, force: true });
+    },
+  };
+};
+
+/**
+ * Whether this process can be denied access by file permissions at all.
+ *
+ * root bypasses the permission bits, so tests that induce EACCES via `chmod` would silently
+ * succeed instead of exercising the failure path.
+ */
+export const permissionsApply = (): boolean =>
+  process.getuid === undefined || process.getuid() !== 0;
+
+/** Lists the immediate children of a directory, sorted. Returns [] when it does not exist. */
+export const readdirSorted = async (dir: string): Promise<Array<string>> => {
+  const entries = await fs.readdir(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") {
+      return [] as Array<string>;
+    }
+    throw err;
+  });
+  return entries.sort();
+};

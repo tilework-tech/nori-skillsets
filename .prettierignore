@@ -1,0 +1,7 @@
+dist/
+node_modules/
+.worktrees/
+package-lock.json
+
+# Managed by the nori harness; reformatting it produces spurious diffs.
+.claude/
