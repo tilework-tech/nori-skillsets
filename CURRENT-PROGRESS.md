@@ -16,7 +16,7 @@ architecture lives in the `docs.md` noridocs.
 | `config`                                                    | done (one key: `agents`)      |
 | `init`, `fork`                                              | not started                   |
 | `status`, `explain <path>`                                  | not started                   |
-| `switch`, `layer`, `unlayer`, `clear`                       | not started                   |
+| `switch`, `layer`, `unlayer`, `clear`                       | write half built, unwired     |
 | `edit`                                                      | not started                   |
 | `login`, `logout`, `search`                                 | not started (needs registrar) |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar) |
@@ -203,6 +203,121 @@ Recorded because in each case the tests passed and the bug was real.
 
 ---
 
+## Increment 3 — 2026-08-16 — managed blocks, the compiled manifest, and the hash-tracked writer
+
+Spec §6.4 calls edit detection "not optional" — agents edit `.claude/skills/**` constantly, so not
+trying means silent data loss on every `switch`. This is the write half of the compile pipeline: the
+§3.4 manifest that holds the hashes, the §6.2/§6.3 block engine that gives per-layer hashing its
+boundaries, and the writer that applies both. `switch` is the increment after; it computes the
+desired output and hands it here. Nothing is wired into the CLI yet.
+
+### Delivered
+
+- **`src/core/blocks.ts`** — pure text, no filesystem. `parseBlocks` and `spliceBlocks` over
+  `<!-- BEGIN NORI MANAGED BLOCK: <layer> -->` regions, with a `hash` variant for `.gitignore`. The
+  layer name is in **both** sentinels; nori's blocks in one file form a single contiguous region
+  rewritten as a unit, which is what makes §6.2's ordering hold under insertion, removal and
+  reordering rather than only on first write. Line endings are detected and matched, all marker work
+  happens on a line array carrying each line's own ending, and a CommonMark six-condition fence
+  scanner keeps a sentinel quoted inside a ``` or `~~~` example from being read as real.
+- **`src/core/compiled.ts`** — `<project>/.nori/manifest.json` plus a self-written `.nori/.gitignore`
+  containing `*`. `manifestVersion: 1`, refuse anything higher, and the version is checked _before_
+  the schema so a newer manifest reports "upgrade" rather than "delete this". Load never writes.
+- **`src/core/output.ts`** — `applyOutputs`, the only module in the repo that writes into a user's
+  project. Five outcomes per path (`written`, `unchanged`, `removed`, `kept`, `refusals`), refusals
+  per-path that never abort the run, directory pruning driven by what was actually deleted, and the
+  manifest saved last. Called with nothing wanted it **is** `clear`.
+- **`paths.ts`** gained `compiledStateDir`, `compiledManifestPath` and `isInsideProject`; **`fsutil.ts`**
+  gained `writeTextAtomic`, with `writeJsonAtomic` now a wrapper over it.
+- **409 tests**, lint and build clean. Sixteen behaviours were mutation-checked: removing the fence
+  scan, the duplicate-layer check, the line-ending detection, the per-line body endings, the
+  interleave check, the body-sentinel guard, the blank-line drop on removal, the hash normalisation,
+  the exclusive create of `.nori/.gitignore`, the version-before-schema order, the block style in the
+  manifest, the drift check over layers no longer wanted, the claim retention on refusal, the
+  hand-back, `rmdir` in place of a recursive delete, or `unlink` in place of one each makes the test
+  named for it fail.
+
+### Decisions taken (and what they cost)
+
+- **The layer name goes in both sentinels.** Every surveyed tool that names only the opening marker
+  has the same latent bug — with a shared closing marker, rewriting block A spans to B's close and
+  deletes it (ansible/ansible#47192). Cost: v1's markers are unreadable to v2, so a folder compiled
+  by v1 gets a second region below v1's rather than an upgrade in place.
+- **HTML comments for markdown**, because Claude Code strips block-level HTML comments before
+  injecting an instruction file, so the sentinels cost no context. v1's `#` form renders as an H1.
+- **Malformed sentinels are refused, never repaired**, including when the caller is trying to
+  _remove_ every block. Cost: a user who breaks the sentinels cannot `clear` until they fix them —
+  chosen over v1's behaviour, whose `\n?`-on-both-ends pattern glued the surrounding user lines
+  together.
+- **Fence scanning is gated on the comment style, not the filename**, and does not model fences
+  inside list items or blockquotes, or indented code blocks. That is sound only because the sentinel
+  is matched at column zero across the whole line; loosening the anchoring reintroduces all of them.
+- **Refusal granularity is per file, diagnosis is per layer.** Spec §6.4's "hash each managed block
+  independently" is about hashing, and that is what buys the precise message ("the block for _beta_
+  was edited"). Refusing the whole file is what keeps the region-as-a-unit model coherent — the
+  alternative is preserving one block's text while moving it, which is a change the user did not ask
+  for.
+- **A file can be handed back; a block cannot.** A refusal while the path is still wanted keeps the
+  claim, so the next run still says "you edited this" rather than "something is here". A claim
+  released while the path is no longer wanted becomes a `kept` hand-back. Blocks have no hand-back
+  arm, because unclaimed sentinels would make nori refuse that file for ever.
+- **A shared file is deleted when removing nori's blocks leaves it empty**, decided from the
+  resulting text rather than a "nori created this" flag that could disagree with the disk. Cost: a
+  file that was empty _before_ nori first wrote to it is deleted rather than restored to empty.
+- **Directories are not recorded**, following pip's `RECORD`. Cost, stated rather than hidden: a
+  directory the _user_ created that nori happens to empty is pruned. The alternative is a second
+  ownership ledger with its own drift problem.
+- **Hashing is sha256 over bytes with CRLF collapsed to LF.** Normalising means `core.autocrlf` is
+  not mistaken for an edit; hashing bytes rather than decoded text means invalid UTF-8 in a damaged
+  file is not laundered through U+FFFD into something that re-encodes as unmodified. This is a
+  text-only rule and will be wrong for binary assets, which the writer cannot yet carry.
+- **The manifest is written last.** Manifest-first would claim digests for content never written, and
+  false drift is the worse failure — spurious prompts are what teach people to reach for a force
+  flag. The orphan that manifest-last leaves folds into the "something that is not mine is here"
+  refusal §6.3 requires anyway.
+- **`style` is recorded per block record.** Removing a block from a file no layer wants any more has
+  to find its sentinels, and by then nothing in the request says which comment syntax that file used.
+
+### Notable implementation traps, already handled
+
+- `path.relative(root, target).startsWith("..")` rejects a legitimate file named `..foo`. The
+  predicate needs the separator, and `isAbsolute` besides — a Windows drive change is reported by
+  `path.relative` returning the target unchanged, and nothing else catches it.
+- `fs.rm({ recursive: true, force: true })` silently deletes the whole tree when a recorded path has
+  become a directory. `unlink` reports `EISDIR` and refuses. `force` suppresses only `ENOENT`, and
+  `fs.rm` reports a directory as `ERR_FS_EISDIR`, not `EISDIR`, so a check on the documented code
+  never matches.
+- `rmdir` reports a non-empty directory as `ENOTEMPTY` _or_ `EEXIST` — POSIX requires both to exist
+  with distinct values — and `EACCES`/`EPERM`/`EROFS`/`EBUSY` mean "may be non-empty", never "empty".
+  Node's own rimraf treats `EPERM` as `ENOTEMPTY` on every platform at this package's Node floor.
+- A `readdir` emptiness pre-check is not a correctness mechanism: npm's `fs-vacuum` pre-checks and
+  still has to handle the race afterwards, so it only adds a window.
+- The sync `fs.writeFileSync` silently drops `flush` when handed a string, on every Node since 20.11.
+  `writeTextAtomic` uses the async API, which is unaffected.
+- eslint's `no-irregular-whitespace` rejects a literal `U+2028` in a test fixture; it has to be
+  written as an escape.
+
+### Caught in review, after the tests were green
+
+- **A refusal on a path that had become a directory wrote `layer: ""` into the manifest**, which then
+  failed the manifest's own schema on the next read — so a working-as-intended refusal permanently
+  wedged every later compile in that folder. Root cause: the claim map held a digest instead of the
+  record, so keeping a claim meant rebuilding one and losing a field. Claims are now kept whole.
+- **Three tests could not fail.** A prune test asserted the project root still existed, which
+  `.nori/` guarantees regardless; a version-mismatch message asserted `toContain("1")` against a
+  message that already contained a random temp path, which passes ~8% of the time by accident; and a
+  path-escape test asserted only the result object, so an implementation that wrote the escaping file
+  _and_ reported a refusal passed. All three were rewritten to discriminate.
+- **A `cp -r` test passed against an implementation that walked _up_ to find `.nori`**, because the
+  original was left in place. It now deletes the original first.
+- **`writeJsonAtomic`'s error message named the temp file rather than the destination** was fixed in
+  increment 2; the same reasoning now applies to `writeTextAtomic`, which inherited it.
+- Thirteen tests were removed as verified-redundant or vacuous, and one gap they hid was closed: a
+  multi-line block body in a CRLF file was getting LF endings, and nothing caught it because every
+  CRLF test used a single-line body.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -243,6 +358,21 @@ Added by increment 2:
    candidate belongs to a verb that does not exist yet. But every key is list-valued today, so a
    future scalar key will need a kind discriminant added to the descriptor table.
 
+Added by increment 3:
+
+9. **What does a block's provenance header contain?** Spec §6.2 asks for one. The only description
+   anywhere — transcript line 1119, "naming its source skillset and commit" — was written about
+   _per-file_ headers, a construct §3.4 replaced with the manifest's `files[].layer`. `spliceBlocks`
+   writes the body it is handed and nothing else, so `switch` can add a header without this module
+   changing; the decision is deferred to the increment that has a commit sha to put in one.
+10. **Should `parseBlocks` refuse interleaved prose the way `spliceBlocks` does?** It does not
+    today: interleaving does not stop the blocks being readable, and refusing matters only when
+    something is about to be written. But `status` and `explain` will read files through
+    `parseBlocks` and will not see a problem the next `switch` will refuse on.
+11. **Two layers wanting the same owned path** is undefined here. §6.2's last-wins-and-report is
+    `switch`'s job, so `applyOutputs` sees one entry per path by construction — but nothing enforces
+    that, and a caller that passed two would get the second silently winning.
+
 ---
 
 ## Spec §12 — "verify before building" is now answered
@@ -268,11 +398,12 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-The rest of the compile pipeline (spec §6), now unblocked. Natural order: the compiled manifest of
-§3.4 with hash-on-write (§6.4), then the managed-block engine for shared instruction files (§6.2,
-§6.3), then `switch`, then `layer`/`unlayer`/`clear`.
+**`switch`** — the read half of the compile pipeline plus the first verb that drives it. It reads a
+skillset from the cache, templates it, merges the layers, and calls `applyOutputs`. `layer`,
+`unlayer` and `clear` follow immediately; `clear` is `applyOutputs` with nothing wanted, which
+already works.
 
-Two things to settle first, both of which this increment deliberately left alone:
+Three things to settle first, the first two of which increment 3 deliberately left alone:
 
 - **The `~/.nori/skillsets/<name>/` tree** is still undescribed anywhere, and the compiler is the
   first thing that has to read it. That is open question 3 in the list above, and it stops being
@@ -280,7 +411,22 @@ Two things to settle first, both of which this increment deliberately left alone
 - **Version selection from a floor** (RESEARCH-NOTES, increment 1) — floor resolution is
   Go-MVS-shaped max-of-minimums, but what to install from that floor is a separate decision with
   three candidate forms and no spec guidance.
+- **What goes in a `.gitignore` block, and when.** Spec §6.3 says nori manages one, and increment 3
+  built the `hash` comment style that makes it possible, but nothing anywhere says which paths go in
+  it, whether it is written on `init` only or on every compile, or what happens outside a git repo.
+  The transcript is silent and the user's own position ("whether or not those are gitignored is
+  sorta up to the end user") is in unreconciled tension with the spec line.
 
-`unsupportedCapabilities` exists but has no consumer yet. §6.6's per-target gap report is its
-first, and until then nothing exercises it beyond its own tests — v1's equivalent flags were dead
-weight for the same reason, so this should not be left unwired for long.
+Two things the writer's shape now forces a decision on, both of which are cheap now and expensive
+after `--json` output ships and agents start parsing it:
+
+- **Does a refusal make the command exit non-zero?** `applyOutputs` returns `ok: true` with a
+  non-empty `refusals` list. Principle 6 says every degradation is reported; principle 7 says
+  best-effort things log and continue. Together those argue for exit 0 with a report on stderr, but
+  nothing states it.
+- **Are five outcomes the right vocabulary to print?** `kept` and `refusals` are both "nori did not
+  touch this", split by whether nori still claims it afterwards. An agent may not need that
+  distinction, and merging them later is a breaking change.
+
+`unsupportedCapabilities` exists but still has no consumer. §6.6's per-target gap report is its
+first, and `switch` is where it lands — v1's equivalent flags were dead weight for the same reason.
