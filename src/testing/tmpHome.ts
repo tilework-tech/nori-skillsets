@@ -30,6 +30,28 @@ export const makeTmpHome = async (): Promise<TmpHome> => {
 };
 
 /**
+ * A throwaway project directory for one test.
+ *
+ * Compiled output is folder-local and reads nothing from `NORI_HOME`, so a test of the writer needs
+ * a project root rather than a nori root.
+ */
+export type TmpProject = {
+  /** The project root, standing in for a repository someone runs the CLI inside. */
+  root: string;
+  cleanup: () => Promise<void>;
+};
+
+export const makeTmpProject = async (): Promise<TmpProject> => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "nori-project-"));
+  return {
+    root,
+    cleanup: async () => {
+      await fs.rm(root, { recursive: true, force: true });
+    },
+  };
+};
+
+/**
  * Whether this process can be denied access by file permissions at all.
  *
  * root bypasses the permission bits, so tests that induce EACCES via `chmod` would silently
