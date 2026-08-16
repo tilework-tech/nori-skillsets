@@ -6,7 +6,7 @@ Path: @/
 
 - Ships `nori-skillsets`, the local CLI that manages skillsets on a developer's machine and (as later increments land) compiles them into whatever coding agent a project actually reads. It is a from-scratch rewrite of the v1 client at `~/code/nori/nori-skillsets`, published under the same npm package name so existing installs upgrade in place.
 - The primary consumer of this CLI is a coding agent, not a human: no colors, spinners, or prompts; every parameter is a flag; stdout carries data and stderr carries prose; `--json` yields one machine-readable document per invocation.
-- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, plus the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything at all.
+- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything at all, and then the compile pipeline, whose write half (managed blocks, the per-project compiled manifest, and the hash-tracked writer) landed before the verbs that will drive it.
 
 ### How it fits into the larger codebase
 
@@ -14,16 +14,20 @@ Path: @/
 - [RESEARCH-NOTES.md](RESEARCH-NOTES.md) is the running record of _why_ the non-obvious choices were made — dependency pins, the rejections of candidate libraries, measured CLI-convention comparisons, per-agent vendor-doc findings behind the capability table, and what v1 prior art is worth carrying. Read it before changing a decision it covers.
 - The companion service is the registrar (`nori-registrar-v2`, separate repo). Nothing here talks to it yet; the cache this repo owns is the handoff point — `download`/`clone` will populate the same `~/.nori/skillsets/` tree that `list` already reads.
 - Relative to v1: the cache moved from `~/.nori/profiles/` (with `personal/`, `public/`, `<org>/` buckets) to a flat `~/.nori/skillsets/`, the settings file moved from `~/.nori-config.json` into the root at `~/.nori/config.json`, and the test/relocation override is `NORI_HOME` (naming the `.nori` root, like `CARGO_HOME`) rather than v1's `NORI_GLOBAL_CONFIG` (which named the home directory). v2 deliberately ignores the v1 variable and never reads, moves, or deletes the v1 directory or its config; there is no client-side migration.
-- Everything nori owns on a machine lives under one root, so a single override isolates all of it:
+- **State lives in exactly two places, and the split is a design decision rather than an accident.** Everything nori owns _on a machine_ is under one root that a single override isolates. Everything nori owns _in a project_ is inside that project, because spec §3.4 requires it to survive `cp -r`, a new worktree, and a moved checkout — a global path table keyed on an absolute path answers for the wrong directory the moment any of those happen.
 
 ```
-  $NORI_HOME (default ~/.nori)
-  ├── config.json          machine-wide settings; today only `agents`
-  └── skillsets/<name>/    one unit each, nori.json + its instruction file
+  $NORI_HOME (default ~/.nori)          <project>/
+  ├── config.json    machine-wide       ├── .nori/
+  │                  settings           │   ├── manifest.json  what nori compiled here
+  └── skillsets/<name>/  one unit,      │   └── .gitignore     "*", so the state ignores itself
+      nori.json + instruction file      └── CLAUDE.md, .claude/skills/**, .gitignore
+                                            the compiled output the manifest accounts for
 ```
 
 - `~/.nori/skillsets/<name>/` holds the _published_ form of a unit in the agent-neutral intermediate representation — template markers unresolved. It is not a git checkout and not a working tree; editing happens in a normal clone elsewhere.
-- **Which agents get compiled for is a stored choice, never a guess.** Spec §6.6 bans auto-detection by directory presence (`.claude/` may be nori's own prior output), so the compile pipeline — none of which exists yet — will read its target list from config plus a per-folder manifest override, and from nothing else.
+- **Which agents get compiled for is a stored choice, never a guess.** Spec §6.6 bans auto-detection by directory presence (`.claude/` may be nori's own prior output), so the compile pipeline reads its target list from config plus a per-folder manifest override, and from nothing else.
+- **Nori deletes only files its own manifest says nori wrote** (spec §6.3), and refuses to clobber anything edited since it wrote it (spec §6.4). Files nori created are owned outright; files the user co-owns get one delimited block per layer instead. That is the whole coexistence contract, and it is enforced in one module — see [src/core/](src/core/docs.md).
 
 ### Core Implementation
 
@@ -31,7 +35,7 @@ Path: @/
 - Build is plain `tsc` into `dist/`, nothing else. Module mode is `nodenext` with relative `.js`-suffixed imports and **no path aliases**, which is what removes v1's `tsc-alias` post-build step and its silent-no-op failure mode.
 - `package.json` exposes three bin aliases (`nori-skillsets`, `nori-skillset`, `sks`) all pointing at the compiled `dist/cli/bin.js`, and publishes only `dist`.
 - Tests are vitest, run entirely in-process against `src/` — no build step required, in contrast to v1's suite which `execSync`'d the built artifact. `vitest.config.ts` wires the containment guard in [src/testing/setup.ts](src/testing/setup.ts) as a global setup file.
-- Runtime dependencies are deliberately three: `commander` (CLI parsing, plus its built-in did-you-mean for unknown commands and flags), `zod` (schemas for both JSON files this tool reads, and error prettification), `semver` (exact-version gate). Did-you-mean for rejected _values_, which commander never sees, is a small in-tree implementation rather than a fourth dependency.
+- Runtime dependencies are deliberately three: `commander` (CLI parsing, plus its built-in did-you-mean for unknown commands and flags), `zod` (schemas for every JSON file this tool reads, and error prettification), `semver` (exact-version gate). Did-you-mean for rejected _values_, which commander never sees, is a small in-tree implementation rather than a fourth dependency.
 
 ### Things to Know
 
