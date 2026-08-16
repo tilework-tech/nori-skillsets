@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor declared in package.json engines, and current LTS.
+        node: ["20.10", "22"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # `npm ci` triggers the `prepare` script, which builds; `--ignore-scripts` keeps install
+      # and build as separate, separately-attributable steps.
+      - run: npm ci --ignore-scripts
+
+      - run: npm run lint
+
+      - run: npm test
+
+      - run: npm run build
+
+      - name: Check the published tarball carries no tests
+        run: |
+          leaked=$(npm pack --dry-run --json | grep -E '"path": "dist/(testing|.*\.test\.)' || true)
+          if [ -n "$leaked" ]; then
+            echo "Test files would be published:"
+            echo "$leaked"
+            exit 1
+          fi
