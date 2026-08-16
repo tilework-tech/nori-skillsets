@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
-import { noriHome, skillsetDir, skillsetsDir } from "./paths.js";
+import { configPath, noriHome, skillsetDir, skillsetsDir } from "./paths.js";
 
 const DEFAULT_HOME = path.join(os.homedir(), ".nori");
 
@@ -39,6 +39,14 @@ describe("skillsetsDir", () => {
   test("is the skillsets directory directly under the nori home", () => {
     expect(skillsetsDir({ NORI_HOME: "/tmp/some-root" })).toBe(
       path.join("/tmp/some-root", "skillsets"),
+    );
+  });
+});
+
+describe("configPath", () => {
+  test("is a file directly under the nori home, so NORI_HOME isolates it", () => {
+    expect(configPath({ NORI_HOME: "/tmp/some-root" })).toBe(
+      path.join("/tmp/some-root", "config.json"),
     );
   });
 });

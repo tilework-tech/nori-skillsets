@@ -19,6 +19,7 @@ Path: @/src/testing
 - `makeTmpHome()` returns `{ home, env, cleanup }`. `home` is the `.nori` root itself (not a fake user home), matching what `NORI_HOME` names. Tests create it in `beforeEach` and `cleanup()` it in `afterEach`.
 - The env object deliberately carries _only_ the override. Inheriting the real environment would let an ambient variable change behavior between machines.
 - `runCli(argv, env)` returns `{ exitCode, stdout, stderr }`, mirroring what `bin.ts` would have produced. Assertions on which stream carried what are therefore assertions about the real product behavior.
+- [tmpHome.ts](tmpHome.ts) also carries the small filesystem predicates the suite needs: a sorted directory listing that treats a missing directory as empty, and a guard for whether file permissions can deny this process at all. The latter exists because root bypasses the permission bits, so a `chmod`-based test of an unwritable home would pass without ever reaching the failure path it claims to cover; tests that induce `EACCES` skip themselves when it returns false.
 - `setup.ts` snapshots a recursive listing of the real `~/.nori` at module load and re-snapshots in `afterAll`, throwing a loud `CONTAINMENT BREAK` error if the two differ. A missing real home snapshots as empty, so the guard is a no-op on a machine that has never run nori.
 
 ### Things to Know

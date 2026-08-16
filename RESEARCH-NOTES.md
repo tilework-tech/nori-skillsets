@@ -337,3 +337,410 @@ Genuinely open, to be decided by whoever implements them:
   the transcript's own reason for treating a piped stdout as non-interactive.
 - `--json` is adopted. The spec's demand for machine-readable output has to mean something
   concrete, and every 2026 agent-CLI source converges on `--json` as the spelling.
+
+---
+
+## 2026-08-16 — Increment 2: agent capability table and the `config` verb
+
+Spec §6.6 gates the whole compile pipeline on this: "Agents are chosen explicitly via `nori config`,
+globally, with a per-folder override recorded in the manifest. No auto-detection by directory
+presence." So target selection is the prerequisite for §6, and it is what this increment builds.
+
+### §12's "verify before building" — both questions now have answers
+
+Spec §12 asks two things to be checked rather than assumed. Both were researched against primary
+vendor documentation.
+
+**Q1: "What Antigravity and Grok actually read. Start with 'does it read `AGENTS.md`'."**
+
+Both exist, both read file-based project config, and **both read `AGENTS.md` natively.** The
+compile-into-the-folder premise holds for them.
+
+- **Google Antigravity** (`antigravity.google/docs`) — an agentic IDE plus a CLI. CLI docs state
+  "Create a GEMINI.md or AGENTS.md file at your workspace root… The agent automatically parses
+  these rules on startup." Structured config lives under `.agents/`: `.agents/rules/*.md`,
+  `.agents/skills/<name>/SKILL.md`, `.agents/agents/`, `.agents/mcp_config.json`,
+  `.agents/hooks.json`. Caveat: the AGENTS.md confirmation is on **CLI** pages only; whether the
+  IDE also reads a root `AGENTS.md` is unverified. Its global paths are inconsistent across doc
+  pages (`~/.gemini/config/`, `~/.gemini/antigravity/`, `~/.gemini/antigravity-cli/`).
+- **xAI Grok Build** (`docs.x.ai/build/*`, shipped 2026-05-14) — reads `AGENTS.md`, `Agents.md`,
+  `AGENT.md`, `CLAUDE.md`, `Claude.md`, `CLAUDE.local.md`, plus `.grok/rules/*.md` and, for
+  compatibility, `.claude/rules/` and `.cursor/rules/`. Skills at `.grok/skills/`, subagents at
+  `.grok/agents/`. Note this is **not** the third-party `superagent-ai/grok-cli`, which has a
+  different layout; search results conflate the two.
+
+**Q2: "The hierarchy assumption" — do agents respect a hierarchical model?**
+
+Mostly yes, but **the shapes differ enough that they cannot be relied on**, which vindicates
+§6.1's decision to compile to a single flattened directory:
+
+| agent    | hierarchy shape                                                                |
+| -------- | ------------------------------------------------------------------------------ |
+| Claude   | walks **up** to the filesystem root, concatenates all discovered files         |
+| Codex    | walks **down** from the git root to cwd; explicitly does not go above the root |
+| Cursor   | nested files merged with parents, more specific wins                           |
+| Grok     | global → repo root **down** to cwd; deeper wins                                |
+| Amp      | cwd + parents up to `$HOME`                                                    |
+| Copilot  | **nearest file wins — precedence, not merge**                                  |
+| OpenCode | **first match wins per category — not merged**                                 |
+
+Up-walk vs. down-walk vs. nearest-wins vs. first-match-wins are four incompatible semantics. Any
+layering scheme that encoded meaning in directory depth would mean something different in each.
+§6's flat-directory compile is therefore the right call, and this note records why.
+
+### The agent table: v1's is stale, so v2's is rebuilt from vendor docs
+
+v1's `agentTable.ts` holds 13 rows, and spec §6.6 says the matrix is worth keeping. The **shape**
+is worth keeping; a straight transcription of the **data** is not. Only two commits ever touched
+that file, no row has been re-verified against a live tool since a July consolidation, and
+comparing it against current vendor documentation turns up concrete errors:
+
+- `cline` → `.cline/rules/AGENTS.md`. Cline's actual convention is `.clinerules/` at the project
+  root. There is no `.cline/` directory.
+- `opencode` → `.opencode/agents/` and `.opencode/commands/`. OpenCode uses those names but its
+  global config is `~/.config/opencode/`, and v1 has no global override for it, so a global
+  install writes to the wrong place.
+- `gemini-cli` → `.gemini/commands/*.md`. Gemini CLI custom commands are **TOML**, and v1's
+  slash-command loader copies only `.md`. Those files are inert.
+- `codex` → project-level prompts. v1's own comment concedes Codex reads prompts from
+  `~/.codex/prompts/` only and that "codex won't read them" for project installs — it writes them
+  anyway, with no warning. That is precisely the silent degradation spec §6.6 forbids.
+- **`skills/` is a Nori invention for 12 of the 13 rows.** `getSkillsDir` is hardcoded to
+  `<agentDir>/skills` with no per-agent field. Only Claude Code had a native `.claude/skills/`
+  convention at the time. Since then the ecosystem converged on `.agents/skills/`, which v1 does
+  not write at all.
+- Missing entirely: antigravity and grok, which spec §6.6 names as priority targets.
+
+The 2026 reality the docs establish, and which v2's table encodes:
+
+| agent    | instruction file | skills            | subagents                   | commands                  |
+| -------- | ---------------- | ----------------- | --------------------------- | ------------------------- |
+| `claude` | `CLAUDE.md`      | `.claude/skills/` | `.claude/agents/`           | `.claude/commands/`       |
+| `codex`  | `AGENTS.md`      | `.agents/skills/` | `.codex/agents/` (**TOML**) | none — skills only        |
+| `cursor` | `AGENTS.md`      | `.cursor/skills/` | `.cursor/agents/`           | none — migrated to skills |
+
+And the three project-scoped capabilities beyond the instruction file and the three directories,
+recorded here because these are the fields with the least prior art and the easiest to get wrong:
+
+| agent    | mcp                  | hooks                   | statusline                              |
+| -------- | -------------------- | ----------------------- | --------------------------------------- |
+| `claude` | `.mcp.json`          | `.claude/settings.json` | `statusLine` in `.claude/settings.json` |
+| `codex`  | `.codex/config.toml` | `.codex/hooks.json`     | not documented                          |
+| `cursor` | `.cursor/mcp.json`   | `.cursor/hooks.json`    | not documented                          |
+
+Two cautions attach to that second table. Claude's hooks and statusline are **two keys in one
+file**, which is exactly the case spec §6.3 says needs key-level merging rather than whole-file
+ownership — the table cannot express that and the compiler will have to. And Codex's
+`config.toml` is primarily a _user-level_ file at `~/.codex/config.toml`; the project-scoped
+`.codex/config.toml` is documented but is the weakest claim in either table, and is the same shape
+of claim that produced v1's write-files-Codex-never-reads bug. Verify it against a live Codex
+before the compiler starts emitting MCP configuration.
+
+Three findings that change the design:
+
+1. **Claude Code does not read `AGENTS.md`.** Its docs say so verbatim: "Claude Code reads
+   `CLAUDE.md`, not `AGENTS.md`." It is the only agent in the survey that refuses it outright.
+   So the instruction filename genuinely has to be per-agent; it is not a cosmetic difference.
+2. **Codex subagents are TOML**, not markdown-with-frontmatter (`name`, `description`,
+   `developer_instructions`). This is a real translation, not a directory rename — and it is a
+   capability the compiler must either implement or report as dropped.
+3. **Codex and Cursor have no project-level custom slash commands.** Codex's project scope is
+   "not planned" upstream; Cursor migrated commands to skills. Writing command files for either is
+   writing files nothing reads. v2 models this as `commandsDir: null` so §6.6's gap report can say
+   so out loud, which is the entire point of having a matrix.
+
+Also worth correcting: spec §13 lists as an open detail "whether `skill` and `subagent` warrant
+separate trees… given Cursor has no subagent concept." **Cursor has subagents now**
+(`cursor.com/docs/subagents`, `.cursor/agents/`), so that premise no longer holds.
+
+### What to keep from v1's table, structurally
+
+- **Derived capability flags, not hand-written ones.** v1 computes `mcp`/`hooks`/`statusline` from
+  the row's own contents so the two cannot disagree. Keep that.
+- **…but v1's flags are dead weight.** Nothing outside the description string reads
+  `agent.capabilities.*`; the only real runtime branch tests a function's presence. v2's flags must
+  drive the §6.6 gap report or they should not exist. This increment defines them so that they can.
+- **v1 derives its capability names by string-matching loader names** (`extraNames.includes("hooks")`),
+  which silently omits a fourth claude-only loader (`announcements`). Do not copy the stringly-typed
+  derivation.
+- **The golden-path test keyed as `Record<AgentName, ExpectedPaths>`** is the single best test in
+  v1: because the key type is the agent-name union, adding an agent is a _compile error_ until its
+  expected paths are written down. Exhaustiveness by type, not by loop. Copy this.
+- **Copy the negative-space tests too** — v1 loops over all non-claude agents asserting the absence
+  of claude-only features. That is what stops a capability quietly spreading.
+- **Close one gap v1 left**: there is no invariant test that two agents cannot share a skills
+  directory. Nothing structurally prevents two rows colliding and clobbering each other's output.
+  A one-line distinctness assertion closes it.
+- `agentNames.ts` exists as a zero-import leaf to break a genuine ESM cycle
+  (`template → agentRegistry → agentTable → loaders → template`). v2 has no loaders and no
+  template module yet, so **the split is not needed yet**; revisit when templating lands.
+
+### `config`: v1 has no `get`/`set` to port
+
+v1's `sks config` is a flag-driven interactive settings command with no key-addressed read path at
+all. Its config lives at `~/.nori-config.json` (not under `~/.nori/`) and mixes credentials,
+install directory, telemetry toggles, and `activeSkillset` in one file. So the CLI surface is new
+work; only the file-handling discipline is worth porting.
+
+**`activeSkillset` must not come across, and v1 shows exactly why.** Three separate mechanisms
+exist in v1 purely to stop a directory-scoped operation from mutating global state: a
+`resolved.source !== "cli"` gate repeated at eight write sites, a runtime-only
+`persistActiveSkillset` flag threaded through `install → completeInstallation → configLoader`, and
+`.nori-managed` marker files so `sks current -d <dir>` can answer without consulting config.
+Transcript Q21 moved this into the folder-local compiled manifest. That deletes all three
+mechanisms. (v1 also calls `canonicalSkillsetName()` _inside_ the config writer, so the config
+layer does filesystem resolution as a side effect of writing. Do not carry that either.)
+
+### Forward-compatibility: `looseObject`, not `object`, not `strictObject`
+
+The sharpest finding of this increment, verified against the installed `zod@4.4.3`:
+
+```
+z.object({a}).parse({a:'x', fromNewerClient:1})       → {"a":"x"}                       // stripped
+z.looseObject({a}).parse({a:'x', fromNewerClient:1})  → {"a":"x","fromNewerClient":1}   // preserved
+```
+
+`manifest.ts` uses `z.strictObject`, which is right for a **hand-authored** file — a typo'd key
+should fail loudly. For a **machine-written** config file it is the opposite failure: an old client
+would refuse to read a newer client's file outright. And plain `z.object` is worse than both,
+because it strips silently: an old client doing read-modify-write would delete every key a newer
+version wrote, with no error anywhere.
+
+So: `z.looseObject` for config, and **write back the parsed object rather than reconstructing one
+from typed fields.** This is the same lesson protobuf learned — proto3 3.0 dropped unknown fields
+on deserialization and 3.5 reversed it — with the same caveat, that the preservation is lost the
+moment you populate a fresh message from the old one's known fields.
+
+The failure mode is not hypothetical. Claude Code has four public issues covering all three
+variants: partial rewrite dropping unlisted fields (#62486, "the settings write path appears to
+serialize only the schema fields relevant to the current operation"), stale-snapshot clobber where
+the drift check logs telemetry without aborting the write (#27941, #49849), and non-atomic writes
+producing truncated JSON (#29051, "227 corrupted backups in ~6 days"). v2's `writeJsonAtomic`
+already handles the third. `looseObject` handles the first. Re-reading immediately before write,
+inside the same call, handles the second.
+
+### Corruption: fail hard, refuse to write, never auto-reset
+
+Verified by corrupting each tool's config file and running both a read and a write:
+
+| tool | read                                 | write   | exit |
+| ---- | ------------------------------------ | ------- | ---- |
+| git  | `fatal: bad config line 1 in file …` | refuses | 128  |
+| gh   | `failed to read configuration: …`    | refuses | 1    |
+| aws  | `Unable to parse config file: …`     | refuses | 255  |
+
+Unanimous. The Node ecosystem converged the same way: `conf` v9.0.0 flipped `clearInvalidConfig`
+from `true` to `false`, release note "A lot of people found the previous default surprising."
+Auto-backup-and-reset is specifically what produced claude-code's 227 backup files in six days —
+automatic recovery masked the bug instead of surfacing it.
+
+v2's `readJsonFile` already returns `absent | unreadable | unparseable` as distinct outcomes, which
+is the right shape. Map anything other than `absent` to a refusal that names the file and states
+the two next actions.
+
+### `config get` of an unset key
+
+The interesting finding is that every surveyed tool **conflates "key not in the schema" with "key
+in the schema but not set"**, and that conflation — not the exit code — is the actual defect. gh is
+the clearest case: `gh config get editor` (known, unset) exits **0**, while `gh config get bogus`
+exits **1**. So the exit code tracks schema membership, not set-ness, and an agent cannot use `$?`
+to answer "is this configured?" `aws configure get bogus_key` and `aws configure get region`
+(unset) both exit 1 with empty output — indistinguishable. And `gh config set bogus_key hello`
+**succeeds at exit 0** with only a warning, so a typo persists to disk.
+
+Measured surface of the prior art:
+
+| tool                | `get` unset → stdout                            | exit                   |
+| ------------------- | ----------------------------------------------- | ---------------------- |
+| `git config --get`  | empty                                           | 1 (`--default` → 0)    |
+| `gh config get`     | default if any; empty if none; error if unknown | 0 / 0 / 1              |
+| `npm config get`    | literal `undefined` or `null` or the default    | **always 0**           |
+| `aws configure get` | empty                                           | 1 (255 if profile bad) |
+
+npm printing the six characters `undefined` at exit 0 is indistinguishable from a value of
+`"undefined"`; that one is simply disqualifying.
+
+Decision for v2 — three outcomes, and set-ness does not live in the exit code:
+
+| situation             | exit | text stdout | `--json`                     |
+| --------------------- | ---- | ----------- | ---------------------------- |
+| key not in the schema | 2    | —           | error naming every valid key |
+| key known, not set    | 0    | the default | `value`, `isSet:false`       |
+| key known, set        | 0    | the value   | `value`, `isSet:true`        |
+
+Exit 0 for known-but-unset, against git and aws precedent, for two reasons. First, git conceded the
+point itself when it added `--default`: under git semantics the caller must write
+`v=$(nori config get x) || v=<default>`, which forces the agent to already know the answer the
+config system exists to provide. Second, a non-zero exit that means "normal, expected outcome"
+teaches an agent to wrap the call in `|| true` — which then also swallows the typo case, the one
+thing it actually needs to notice. The load-bearing part is **exit 2 for an unknown key**, and
+validating on `set` as well as `get`, so a typo can never reach disk.
+
+A `source` field (`"default"` vs `"file"`) was designed in on the strength of aws
+(`NAME : VALUE : TYPE : LOCATION`, with `<not set>` as an explicit marker) and cargo
+(`--show-origin`) having independently built provenance. **It was then dropped during test
+review**, because with only one place a value can come from it was true exactly when `isSet` was
+false — a second name for one bit. Provenance earns its place the moment there is a second source,
+such as an environment override or the per-folder override spec §6.6 anticipates; adding it back is
+one field.
+
+### List-valued keys
+
+`agents` is a list, so this needs a spelling. **Comma-separation is rejected** — npm actively
+rejects it too (`omit=dev,optional` → "Must be one or more of: dev, optional, peer") — because
+values containing commas need an escaping scheme, the caller must know per-key whether to split,
+and empty-list is indistinguishable from one-element-empty-string. Repeated `--value` flags
+instead, which also matches the skill's "every parameter is a flag" rule.
+
+The design constraint worth stealing is git's, which is the best error message found in the whole
+survey:
+
+```
+error: cannot overwrite multiple values with a single value
+       Use a regexp, --add or --replace-all to change my.agents.   (exit 5)
+```
+
+That is a refusal to let a caller who meant _append_ silently truncate a list. v2 does the same
+thing from the other direction: `set` on a list key replaces the whole list and says so, and
+`add`/`remove` are the incremental verbs.
+
+Two deliberate divergences from git: **`add` of an existing member is a no-op at exit 0**, and
+**`remove` of a non-member is a no-op at exit 0**. git errors on both (exit 5), which forces a
+caller to check-then-act — and check-then-act is a race. Agents converge declaratively and should
+be able to re-run `add` without special-casing, the same reasoning as `mkdir -p` and `rm -f`.
+
+A caution about growing exit codes organically: git's have collided. Verified on 2.43, unsetting a
+nonexistent key and unsetting an ambiguous multi-valued key **both** return 5, and
+`--get-all --default` returns 129. v2 keeps 0/1/2 and carries precision in the error `code` string
+instead of minting new numbers.
+
+### JSON shape for config reads
+
+- `config get --json` → a single object with `key`, `value` and `isSet`. Not an array.
+- `config list --json` → a **keyed object with nested metadata**,
+  `{"agents":{"value":[…],"isSet":true}}`. Keyed because agents index by key; nested because a flat
+  `{key: value}` map cannot gain per-entry metadata later without a breaking change — which is
+  exactly the room a `source` field would need if it is ever added back.
+- **Include defaults, marked**, and make text and JSON list the same entries. npm gets this wrong
+  in a way worth avoiding: `npm config list` shows only what is set, `npm config list --json` shows
+  the full merged set including defaults, so the two disagree about what they are listing.
+- A list key is `[]` when empty — never `null`, never omitted.
+- Errors stay on stderr so `config get --json | jq` cannot break on a diagnostic.
+
+### Levenshtein for unknown keys and unknown agent names
+
+Commander's built-in `suggestSimilar` covers unknown _commands_ and unknown _options_ only. Unknown
+config **keys** and unknown agent **names** are values, so commander never sees them. `leven` would
+be the dependency of choice, but installing needs asking first, so this is ~20 lines of
+optimal-string-alignment distance in `src/core/suggest.ts`, matching commander's own thresholds
+(`maxDistance = 3`, `minSimilarity = 0.4`) so suggestions read consistently wherever they come from.
+
+### Decisions taken for increment 2
+
+- **Three agent targets: `claude`, `codex`, `cursor`.** Spec §6.6's priority list, using its own
+  short spellings (v1 said `claude-code` and `cursor-agent`; §6.6's example output says `cursor:`).
+  antigravity and grok are §11-deferred and are **not** shipped as rows despite now being
+  researched — three rows verified against vendor docs beat five with two unverified, and the
+  research above is recorded so adding them later is transcription.
+- **Unsupported capabilities are `null` in the table, not a guessed path.** Codex and Cursor get
+  `commandsDir: null`. This is what lets §6.6's gap report be honest rather than writing files
+  nothing reads, which is v1's `codex/prompts` bug.
+- **`agents` is the only config key.** It is all §6.6 requires. The schema is a descriptor table so
+  a second key is one entry, but inventing keys for verbs that do not exist yet is exactly the
+  speculative generality this repo has been avoiding.
+- **Default is `["claude"]`** when unset, matching v1's `DEFAULT_AGENT_NAME`. This is a default, not
+  auto-detection: it does not read the project directory, so §6.6's ban is intact.
+- **Config lives at `~/.nori/config.json`**, inside the existing `NORI_HOME` root. v1's
+  `~/.nori-config.json` sat outside it, so `NORI_HOME` did not isolate it.
+- **Key is a positional argument, values are repeated `--value` flags.** The positional matches the
+  existing `new <name>` shape; repeated flags are what make list keys expressible without a
+  comma-escaping scheme.
+- **No `config edit`.** Spec §9 lists `edit` as a separate verb about editing _skillsets_, not
+  config, and shelling out to `$EDITOR` is interactive — which the CLI contract forbids.
+- **An exit-code rule, written down rather than left implicit.** 2 when the rejected input came
+  from a set the CLI could have enumerated; 1 when a command ran and failed. Before this increment
+  the only exit-2 cases came from commander, so the question never arose; adding enumerable-value
+  failures forced it. A test now states the rule so the next verb does not have to guess.
+- **`writeJsonAtomic` follows a symlinked destination.** Not a research finding — it came out of
+  the test-quality review, which pointed out that `config.json` is the first file this tool
+  rewrites repeatedly and invites hand-editing, so a dotfiles-repo symlink is realistic and an
+  atomic rename would silently detach it. v1 handled this (and also preserved file mode, which
+  matters there because its config held credentials and ours does not).
+
+### What the code review caught
+
+Two real bugs, found after the tests were green:
+
+- **`remove` on an unset key materialised the default and marked the key chosen.** Both `add` and
+  `remove` computed their new value from the value _in force_ (the default, when nothing is stored)
+  but compared it against what was _stored_, so `config remove agents --value codex` on a fresh
+  machine wrote `{"agents":["claude"]}` and flipped `isSet` to true. Since `isSet` is how the tool
+  records that a user chose a target, that silently pinned `claude` for someone who never picked it.
+  The fix names the comparison basis explicitly: `set`/`unset` are about whether a choice exists and
+  compare against the stored value, `add`/`remove` are about content and compare against the value
+  in force. Every idempotence test had done an explicit `set` first, which is why none of them
+  caught it.
+- **`help <command>` printed the right help and then contradicted it**, exiting 2 with "no command
+  given", and under `--json` emitted prose _and_ an error document on the same stream. Same root
+  cause for `--json --version`. The detection scanned argv for `--help`/`-h` and checked
+  `argv[0]` for `--version`, neither of which recognises commander's `help` subcommand form. This
+  predates the increment, but `config`'s nested help is what started advertising `help [command]`
+  to readers. Commander already distinguishes the two cases by `err.exitCode` (0 when help was
+  asked for, 1 when it fell back), so the argv sniffing was replaced with that.
+
+And three defects in code this increment introduced:
+
+- **The symlink follow resolved one hop and caught every error.** With `a → b → c`, `realpath`
+  fails when `c` does not exist, the `readlink` fallback returned `b`, and the write then renamed
+  over `b` — destroying an intermediate symlink, which is the exact failure the feature exists to
+  prevent. The fallback also swallowed `ELOOP`, so a circular pair got clobbered instead of
+  refused. Replaced with an explicit hop-by-hop walk with a cap, which needs no `realpath` at all
+  and handles dangling links, relative targets, chains and cycles uniformly.
+- **A failed write named the temp file, not the destination.** `ENOENT ... open
+'/…/.config.json.4025269.0a41d85.tmp'` is unactionable for a CLI whose stated contract is errors
+  that state the next action. Failures are now reported against the path the caller asked for, with
+  the original error kept as `cause`. The test that was supposed to guard this passed vacuously,
+  because the temp filename contains the parent directory name it was asserting on.
+- **`namedCommand` stopped at the first flag**, so a global option written before the command name
+  would send a nested error back to listing root commands. Unreachable today — `--json` is the only
+  global flag and the JSON branch does not use the command list — so there is no test that can fail
+  for it; it steps over flags now on the grounds that the second global flag should not reintroduce
+  a fixed bug.
+
+### What the test-quality review changed
+
+Worth recording because the review's most useful findings were about tests that _passed_:
+
+- The agent-table golden fixture originally covered four of the row's nine fields. Since the point
+  of typing it as `Record<AgentName, …>` is exhaustiveness-by-compiler, a partial fixture meant a
+  wrong statusline path would ship green. It now pins the whole row.
+- Four of the seven suggester tests could not fail: an empty input is far from every candidate on
+  length alone, so it passed with no empty-input handling at all, and `toContain` meant a
+  suggester returning _everything_ satisfied every typo case. Rewritten with `toEqual` and with
+  competitors deliberately inside the threshold.
+- The first version of "usage errors name config's own subcommands" passed against the broken
+  implementation, because commander's own buffered help happens to list them. Only the guidance
+  line distinguishes the two, so the assertion had to be narrowed to that line.
+- Mutation testing was run over ten behaviours; two survived on the first pass. One was benign (the
+  skip-the-write-when-unchanged branch is an optimisation, not observable behaviour), the other was
+  the subcommand-enumeration test above.
+
+### Deliberately not adopted
+
+- **A `config schema --json` verb.** Recommended by the research as strictly better than parsing
+  `--help` for an agent, and it is a fair point. Declined for now because `config list` already
+  emits every key with its default and set-ness, which answers the same question with one fewer
+  verb. Reconsider when there are enough keys that types and allowed values stop being obvious.
+- **A distinct exit code for an unparseable config file** (the research argued 3, so an agent
+  branches to repair rather than retry). Declined: the CLI already documents 0/1/2, the error
+  `code` string carries the distinction with more precision than a number can, and minting a code
+  per failure class means every future failure needs that argument had again.
+- **File locking around read-modify-write.** `writeJsonAtomic` prevents torn files but not lost
+  updates, and `proper-lockfile` would close it. Not adopted: it needs a new dependency, and the
+  only writer is an explicit `config set`/`add`/`remove` — a user or agent racing two of those
+  against each other is not a workload worth a dependency yet. Revisit if compile ever writes config.
+- **Honoring `XDG_CACHE_HOME` for the skillset cache** while config stays in `~/.nori`. The
+  argument is real — `rm -rf ~/.nori` currently takes both, and cache-excluding backup tools will
+  not skip `~/.nori/skillsets`. Declined because increment 1 established that the cache holds
+  user-authored skillsets and is _not_ safely regenerable, which is the whole reason it was kept
+  out of a cache directory in the first place.

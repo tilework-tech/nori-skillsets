@@ -3,10 +3,13 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
+import { configPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
-import { makeTmpHome, permissionsApply, type TmpHome } from "../testing/tmpHome.js";
+import { makeTmpHome, permissionsApply, seedConfigFile, type TmpHome } from "../testing/tmpHome.js";
 
-const VERBS = ["new", "list", "dir"];
+const VERBS = ["new", "list", "dir", "config"];
+
+const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
 
 /** Parses stdout as a single JSON document. */
 const soleJsonDocument = (result: CliResult): Record<string, unknown> => JSON.parse(result.stdout);
@@ -89,6 +92,29 @@ describe("help", () => {
 
     expect(result.exitCode).toBe(0);
     expect(() => JSON.parse(result.stdout)).toThrow();
+  });
+
+  test.each([
+    ...VERBS.map((verb) => ["help", verb]),
+    ...CONFIG_SUBCOMMANDS.map((sub) => ["config", "help", sub]),
+  ])("`%s %s %s` prints that command's help and reports success", async (...argv) => {
+    // Commander raises the same code whether help was asked for or fallen back to, so treating
+    // the two alike printed the help and then contradicted it with a usage error.
+    const named = argv.filter((token) => token !== "help").join(" ");
+
+    const result = await runCli(argv, tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(`Usage: nori-skillsets ${named}`);
+    expect(result.stderr).not.toContain("no command given");
+  });
+
+  test("--version reports the version wherever it appears in the arguments", async () => {
+    const first = await runCli(["--version"], tmp.env);
+    const afterAnotherFlag = await runCli(["--json", "--version"], tmp.env);
+
+    expect(afterAnotherFlag.exitCode).toBe(0);
+    expect(afterAnotherFlag.stdout).toBe(first.stdout);
   });
 });
 
@@ -433,5 +459,190 @@ describe("list", () => {
       { name: "healthy", version: "1.0.0", type: "skillset" },
     ]);
     expect(JSON.stringify((payload.data as Record<string, unknown>).problems)).toContain("broken");
+  });
+});
+
+describe("config", () => {
+  test("reports the default target before anyone has chosen one", async () => {
+    const result = await runCli(["config", "list"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual(["agents=claude"]);
+  });
+
+  test("prints one value per line, so a shell loop can consume it", async () => {
+    await runCli(["config", "set", "agents", "--value", "codex", "--value", "cursor"], tmp.env);
+
+    const result = await runCli(["config", "get", "agents"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual(["codex", "cursor"]);
+  });
+
+  test("reports the value and whether it was chosen, together, under --json", async () => {
+    const result = await runCli(["config", "get", "agents", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(true);
+    expect(payload.data).toMatchObject({ key: "agents", value: ["claude"], isSet: false });
+  });
+
+  test("a key that was never set still succeeds and prints its default", async () => {
+    const result = await runCli(["config", "get", "agents"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual(["claude"]);
+  });
+
+  test("a key that does not exist is a usage error naming the keys that do", async () => {
+    const result = await runCli(["config", "get", "agentz"], tmp.env);
+
+    // Usage, not failure: the set of keys could have been listed up front, so exit 2 is what
+    // separates a mistyped argument from a command that ran and could not do its job.
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("agents");
+  });
+
+  test("removing a target drops it from what later reads report", async () => {
+    await runCli(["config", "set", "agents", "--value", "claude", "--value", "codex"], tmp.env);
+
+    await runCli(["config", "remove", "agents", "--value", "claude"], tmp.env);
+
+    expect(stdoutLines(await runCli(["config", "get", "agents"], tmp.env))).toEqual(["codex"]);
+  });
+
+  test("lists a multi-valued key on one line, keyed, so the output stays one line per key", async () => {
+    await runCli(["config", "set", "agents", "--value", "codex", "--value", "cursor"], tmp.env);
+
+    const result = await runCli(["config", "list"], tmp.env);
+
+    expect(stdoutLines(result)).toEqual(["agents=codex,cursor"]);
+  });
+
+  test("keys its listing by name under --json, so a reader can index straight into it", async () => {
+    const result = await runCli(["config", "list", "--json"], tmp.env);
+
+    const data = soleJsonDocument(result).data as Record<string, Record<string, unknown>>;
+    expect(data.agents).toMatchObject({ value: ["claude"], isSet: false });
+  });
+
+  test("reports a value it does not recognise without hiding the value itself", async () => {
+    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "antigravity"] }));
+
+    const result = await runCli(["config", "get", "agents"], tmp.env);
+
+    expect(stdoutLines(result)).toEqual(["claude", "antigravity"]);
+    expect(result.stderr).toContain("antigravity");
+  });
+
+  test("a rejected value offers structured suggestions under --json", async () => {
+    const result = await runCli(["config", "set", "agents", "--value", "claud", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.suggestions).toContain("claude");
+  });
+
+  test("naming no subcommand names config's own subcommands, not the root's", async () => {
+    const result = await runCli(["config"], tmp.env);
+
+    // Commander's own help happens to list them too, so the guidance line has to be read
+    // specifically: it is the part that would otherwise offer `new`, `list` and `dir` here.
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toMatch(/expected one of[^\n]*\bunset\b/);
+    expect(result.stderr).not.toMatch(/expected one of[^\n]*\bdir\b/);
+  });
+
+  test("a near-miss subcommand suggests the subcommand that was meant", async () => {
+    const result = await runCli(["config", "gett", "agents"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toMatch(/did you mean[^\n]*\bget\b/i);
+  });
+
+  test("offers config's subcommands, not the root's, after a mistyped one", async () => {
+    const result = await runCli(["config", "gett", "agents"], tmp.env);
+
+    expect(result.stderr).toMatch(/Available commands:[^\n]*\bunset\b/);
+    expect(result.stderr).not.toMatch(/Available commands:[^\n]*\bdir\b/);
+  });
+
+  test("points at the help for the command that failed, not only the root's", async () => {
+    const result = await runCli(["config", "gett", "agents"], tmp.env);
+
+    expect(result.stderr).toContain("nori-skillsets config --help");
+  });
+
+  test("a config subcommand's help points at an existing source file", async () => {
+    const result = await runCli(["config", "get", "--help"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const claimed = claimedSourcePath(result.stdout);
+    expect(claimed).toBeDefined();
+    await expect(fs.stat(claimed as string)).resolves.toBeDefined();
+  });
+
+  test("survives --json arriving before the key, the way an agent may write it", async () => {
+    const trailing = await runCli(["config", "get", "agents", "--json"], tmp.env);
+    const leading = await runCli(["config", "get", "--json", "agents"], tmp.env);
+
+    expect(leading.exitCode).toBe(0);
+    expect(leading.stdout).toBe(trailing.stdout);
+  });
+
+  test("adding a target that is already chosen reports that it changed nothing", async () => {
+    await runCli(["config", "add", "agents", "--value", "codex"], tmp.env);
+
+    const result = await runCli(["config", "add", "agents", "--value", "codex", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    // `changed` is how a caller tells a no-op from a write, so it is the assertion that fails if
+    // the write were made unconditionally.
+    expect(soleJsonDocument(result).data).toMatchObject({
+      changed: false,
+      value: ["claude", "codex"],
+    });
+  });
+
+  test("reports what it wrote and where, so a caller need not read back", async () => {
+    const result = await runCli(["config", "set", "agents", "--value", "codex", "--json"], tmp.env);
+
+    expect(soleJsonDocument(result).data).toMatchObject({
+      key: "agents",
+      value: ["codex"],
+      isSet: true,
+      changed: true,
+      path: configPath(tmp.env),
+    });
+  });
+
+  test("unsetting restores the default", async () => {
+    await runCli(["config", "set", "agents", "--value", "codex"], tmp.env);
+
+    await runCli(["config", "unset", "agents"], tmp.env);
+
+    expect(stdoutLines(await runCli(["config", "get", "agents"], tmp.env))).toEqual(["claude"]);
+  });
+
+  test("a broken config file is a runtime failure that names the file", async () => {
+    const file = await seedConfigFile(tmp, "{ not json");
+
+    const result = await runCli(["config", "get", "agents"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(file);
+  });
+});
+
+describe.skipIf(!permissionsApply())("config against an unwritable home", () => {
+  test("reports the failure rather than crashing the process", async () => {
+    await fs.chmod(tmp.home, 0o500);
+
+    const result = await runCli(["config", "set", "agents", "--value", "codex"], tmp.env);
+
+    await fs.chmod(tmp.home, 0o700);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(configPath(tmp.env));
   });
 });

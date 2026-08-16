@@ -6,15 +6,24 @@ Path: @/
 
 - Ships `nori-skillsets`, the local CLI that manages skillsets on a developer's machine and (as later increments land) compiles them into whatever coding agent a project actually reads. It is a from-scratch rewrite of the v1 client at `~/code/nori/nori-skillsets`, published under the same npm package name so existing installs upgrade in place.
 - The primary consumer of this CLI is a coding agent, not a human: no colors, spinners, or prompts; every parameter is a flag; stdout carries data and stderr carries prose; `--json` yields one machine-readable document per invocation.
-- This increment covers the offline half of the verb surface — the verbs that need neither the registrar nor the compiler. The spec's build order (§14, "the client's local half first") is why.
+- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, plus the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything at all.
 
 ### How it fits into the larger codebase
 
 - The authoritative design document is `~/code/nori/nori-skillsets-v2/spec.md` (the design Q&A that produced it is `transcript.md` alongside it). `nori.json`'s field list is spec §3.1; the verb surface and the "learn more" pointer are §9; the exit-code and machine-output posture derive from Principles 6 and 7.
-- [RESEARCH-NOTES.md](RESEARCH-NOTES.md) is the running record of _why_ the non-obvious choices were made — dependency pins, the rejection of `env-paths` / `validate-npm-package-name` / `write-file-atomic`, measured CLI-convention comparisons, and what v1 prior art is worth carrying. Read it before changing a decision it covers.
+- [RESEARCH-NOTES.md](RESEARCH-NOTES.md) is the running record of _why_ the non-obvious choices were made — dependency pins, the rejections of candidate libraries, measured CLI-convention comparisons, per-agent vendor-doc findings behind the capability table, and what v1 prior art is worth carrying. Read it before changing a decision it covers.
 - The companion service is the registrar (`nori-registrar-v2`, separate repo). Nothing here talks to it yet; the cache this repo owns is the handoff point — `download`/`clone` will populate the same `~/.nori/skillsets/` tree that `list` already reads.
-- Relative to v1: the cache moved from `~/.nori/profiles/` (with `personal/`, `public/`, `<org>/` buckets) to a flat `~/.nori/skillsets/`, and the test/relocation override is `NORI_HOME` (naming the `.nori` root, like `CARGO_HOME`) rather than v1's `NORI_GLOBAL_CONFIG` (which named the home directory). v2 deliberately ignores the v1 variable and never reads, moves, or deletes the v1 directory; there is no client-side migration.
+- Relative to v1: the cache moved from `~/.nori/profiles/` (with `personal/`, `public/`, `<org>/` buckets) to a flat `~/.nori/skillsets/`, the settings file moved from `~/.nori-config.json` into the root at `~/.nori/config.json`, and the test/relocation override is `NORI_HOME` (naming the `.nori` root, like `CARGO_HOME`) rather than v1's `NORI_GLOBAL_CONFIG` (which named the home directory). v2 deliberately ignores the v1 variable and never reads, moves, or deletes the v1 directory or its config; there is no client-side migration.
+- Everything nori owns on a machine lives under one root, so a single override isolates all of it:
+
+```
+  $NORI_HOME (default ~/.nori)
+  ├── config.json          machine-wide settings; today only `agents`
+  └── skillsets/<name>/    one unit each, nori.json + its instruction file
+```
+
 - `~/.nori/skillsets/<name>/` holds the _published_ form of a unit in the agent-neutral intermediate representation — template markers unresolved. It is not a git checkout and not a working tree; editing happens in a normal clone elsewhere.
+- **Which agents get compiled for is a stored choice, never a guess.** Spec §6.6 bans auto-detection by directory presence (`.claude/` may be nori's own prior output), so the compile pipeline — none of which exists yet — will read its target list from config plus a per-folder manifest override, and from nothing else.
 
 ### Core Implementation
 
@@ -22,12 +31,12 @@ Path: @/
 - Build is plain `tsc` into `dist/`, nothing else. Module mode is `nodenext` with relative `.js`-suffixed imports and **no path aliases**, which is what removes v1's `tsc-alias` post-build step and its silent-no-op failure mode.
 - `package.json` exposes three bin aliases (`nori-skillsets`, `nori-skillset`, `sks`) all pointing at the compiled `dist/cli/bin.js`, and publishes only `dist`.
 - Tests are vitest, run entirely in-process against `src/` — no build step required, in contrast to v1's suite which `execSync`'d the built artifact. `vitest.config.ts` wires the containment guard in [src/testing/setup.ts](src/testing/setup.ts) as a global setup file.
-- Runtime dependencies are deliberately three: `commander` (CLI parsing, plus its built-in Damerau-Levenshtein did-you-mean), `zod` (manifest schema and error prettification), `semver` (exact-version gate).
+- Runtime dependencies are deliberately three: `commander` (CLI parsing, plus its built-in did-you-mean for unknown commands and flags), `zod` (schemas for both JSON files this tool reads, and error prettification), `semver` (exact-version gate). Did-you-mean for rejected _values_, which commander never sees, is a small in-tree implementation rather than a fourth dependency.
 
 ### Things to Know
 
-- **Exit codes are `0` success, `1` the command failed, `2` bad usage.** A failing `--json` invocation emits valid JSON on stdout _and_ still exits non-zero; agents are expected to check the exit code first.
-- **Dependency versions are pinned below latest on purpose.** commander is held at `^14` because 15.x is ESM-only and raises the Node floor to 22.12, which would break existing users of the same package name; TypeScript is held at `^5.9` because 7.x stops auto-including `@types/node`. `engines` is `node >=20`.
+- **Exit codes are `0` success, `1` the command failed, `2` bad usage**, and the line between 1 and 2 is drawn by whether the CLI could have enumerated the accepted inputs up front. An unknown command, flag, config key, or agent name is a `2`; a free-form input that failed validation, a name collision, or a config file that could not be read is a `1`. Precision beyond that lives in the error `code` string rather than in new numbers, because git's organically grown codes have collided. A failing `--json` invocation emits valid JSON on stdout _and_ still exits non-zero; agents are expected to check the exit code first.
+- **Dependency versions are pinned below latest on purpose.** commander is held at `^14` because 15.x is ESM-only and raises the Node floor to 22.12, which would break existing users of the same package name; TypeScript is held at `^5.9` because 7.x stops auto-including `@types/node`. `engines` is `node >=20.10.0`, the floor at which `fs.writeFile`'s `flush` option stops being silently ignored — which the atomic write depends on.
 - The `.claude/` directory is harness-managed and is excluded from prettier; do not reformat or hand-edit it.
 - `dist/` is gitignored but may exist locally from a previous `npm run build`; it is stale output, never a source of truth.
 - Per-increment decisions are appended to [RESEARCH-NOTES.md](RESEARCH-NOTES.md) newest-section-last; [README.md](README.md) is the user-facing surface and states the cache location, the `NORI_HOME` override, and the v1 upgrade story.

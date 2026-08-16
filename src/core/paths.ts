@@ -19,6 +19,15 @@ export const skillsetsDir = (env: NodeJS.ProcessEnv = process.env): string =>
   path.join(noriHome(env), "skillsets");
 
 /**
+ * The machine-wide settings file.
+ *
+ * It sits beside the cache rather than inside it, so `NORI_HOME` isolates both at once — the v1
+ * client kept its config at `~/.nori-config.json`, outside the root its own override named.
+ */
+export const configPath = (env: NodeJS.ProcessEnv = process.env): string =>
+  path.join(noriHome(env), "config.json");
+
+/**
  * Resolves a single unit's directory, refusing anything that would land outside the cache.
  *
  * This check is deliberately independent of {@link validateUnitName}: this is the join site where

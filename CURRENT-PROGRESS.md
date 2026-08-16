@@ -13,10 +13,11 @@ architecture lives in the `docs.md` noridocs.
 | `new`                                                       | done                          |
 | `list`                                                      | done                          |
 | `dir`                                                       | done                          |
+| `config`                                                    | done (one key: `agents`)      |
 | `init`, `fork`                                              | not started                   |
 | `status`, `explain <path>`                                  | not started                   |
 | `switch`, `layer`, `unlayer`, `clear`                       | not started                   |
-| `config`, `edit`                                            | not started                   |
+| `edit`                                                      | not started                   |
 | `login`, `logout`, `search`                                 | not started (needs registrar) |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar) |
 | `completion`                                                | not started                   |
@@ -98,6 +99,110 @@ verbs that depend on neither the registrar nor the compiler.
 
 ---
 
+## Increment 2 — 2026-08-16 — agent capability table and the `config` verb
+
+Spec §6.6 gates all of §6 on this: "Agents are chosen explicitly via `nori config`, globally, with
+a per-folder override recorded in the manifest. No auto-detection by directory presence." Nothing
+in the compile pipeline can be written until there is an answer to "which agents am I compiling
+for, and what can each one hold." This increment builds that and stops there.
+
+### Delivered
+
+- **`src/core/agents.ts`** — one row per target for `claude`, `codex` and `cursor`, spec §6.6's
+  priority list, using §6.6's own short spellings rather than v1's `claude-code`/`cursor-agent`.
+  Each row carries project-relative locations for the instruction file, skills, subagents (plus
+  their on-disk format), commands, MCP, hooks and statusline. The capability-gap list is
+  **derived** from whether a row has a location, so a flag can never claim support the table does
+  not provide a home for.
+- **`src/core/config.ts`** — `~/.nori/config.json`, a zod `looseObject` over it, a descriptor
+  table (`CONFIG_KEYS` / `CONFIG_KEY_INFO`) carrying each key's description, default and accepted
+  values, and a load/save pair that refuses to write a file it could not fully read.
+- **`src/core/suggest.ts`** — optimal string alignment distance at commander's own thresholds, for
+  unknown config keys and unknown setting _values_, which commander never sees.
+- **`src/commands/config.ts`** — `get`, `list`, `set`, `add`, `remove`, `unset` as plain async
+  functions returning result objects, wired into commander as the CLI's first nested subcommands.
+- **`writeJsonAtomic` now follows a symlinked destination.** `config.json` is the first file this
+  tool rewrites repeatedly and invites users to hand-edit, so a dotfiles-repo symlink is realistic
+  — and an atomic rename over the link would silently detach it.
+- **305 tests total**, lint and build clean, and the built artifact smoke-tested end to end. Ten
+  behaviours were mutation-checked: removing the unknown-key passthrough, the pre-write guard, the
+  deduplication, the symlink walk, the destination-naming error, the comparison basis, the
+  exit-code-based help detection, the derived capability gaps, the transposition scoring, or the
+  argv walk each makes the test named for it fail.
+
+### Decisions taken (and what they cost)
+
+- **Unsupported means `null`, never a plausible path.** Codex and Cursor get `commandsDir: null`.
+  v1 wrote Codex prompt files into a directory its own source comment admits "codex won't read",
+  with no warning — the exact silent degradation §6.6 forbids. Cost: the table is smaller and
+  less impressive-looking than v1's thirteen rows.
+- **v1's table was not transcribed.** Its data is stale — `cline` points at a `.cline/` directory
+  that does not exist, Gemini commands are written as `.md` when Gemini reads TOML, and `skills/`
+  is a Nori invention for twelve of its thirteen rows. Only the _shape_ was worth keeping.
+- **Three rows, not five.** antigravity and grok are now researched (see RESEARCH-NOTES) but are
+  §11-deferred; a row nobody can test against is a promise that cannot be kept.
+- **`z.looseObject` for config, against `z.strictObject` for the manifest.** A hand-authored file
+  should reject a typo'd key; a machine-written one must survive being read by an older client.
+  `z.object` is worse than either, because it strips silently. Cost: callers must write back the
+  object they were handed rather than rebuild one, which is an invariant a future contributor can
+  break without any test but the one that names it failing.
+- **Value validation is not in the schema.** Shape is checked on read; membership is checked at
+  the `set`/`add` boundary. A config naming an unknown agent stays readable and is reported as a
+  problem, per Principle 7.
+- **Exit codes now have a stated rule**: 2 when the rejected input came from a set the CLI could
+  have enumerated, 1 when a command ran and failed. This was previously implicit and inconsistent
+  once `config` added enumerable-value failures; there is now a test that states it.
+- **`get` of a known-but-unset key exits 0** with the default, carrying set-ness in `isSet`. A
+  non-zero exit for an expected outcome teaches a caller to `|| true`, which then also swallows
+  the typo case.
+- **`add`/`remove` are idempotent**, diverging from git, which errors on both. Check-then-act is a
+  race, and agents converge declaratively.
+- **`agents: []` is a real state**, distinct from unset. Removing the last agent means "compile
+  for nothing" and must not silently restore the default.
+- **`activeSkillset` is deliberately absent.** v1 stored it globally and needed three separate
+  mechanisms to stop directory-scoped operations mutating it. `switch` must not add it back.
+- **`source` was designed in and then dropped.** It would have carried `default` vs `file`, but it
+  was true exactly when `isSet` was false, so it was a second name for one bit.
+
+### Notable implementation traps, already handled
+
+- `resolveWantsJson` had to start recursing: with nested subcommands, `--json` can be carried at
+  any depth, and the one-level scan silently produced prose for `config get agents --json`.
+- Usage errors enumerated the **root's** commands, so a mistake inside `config` pointed the reader
+  at the wrong interface. Fixed by walking argv to the deepest command actually named. The first
+  test written for this passed against the broken code — commander's own buffered help happens to
+  list the right subcommands — so the test had to be narrowed to the guidance line itself.
+- The `Record<AgentName, AgentTarget>` test fixture is typed as the whole row, not a subset: a new
+  _field_ is then as much a compile error as a new agent. An earlier version covered four of the
+  row's nine fields, which would have let a wrong statusline path ship green.
+- `configAdd`/`configRemove` originally read the config, computed a new value, then called a
+  helper that read it again. Now the new value is a function of the loaded config, so an
+  incremental edit reads once, immediately before writing.
+
+### Caught in review, after the tests were green
+
+Recorded because in each case the tests passed and the bug was real.
+
+- **`remove` on an unset key wrote the default out and marked the key chosen.** `add`/`remove`
+  computed from the value _in force_ but compared against what was _stored_, so a no-op remove on a
+  fresh machine produced `{"agents":["claude"]}` with `isSet: true` — silently pinning a target
+  nobody picked, which is the one thing §6.6's explicit-choice requirement exists to prevent. The
+  comparison basis is now named per verb. Every idempotence test had done an explicit `set` first,
+  which is exactly why none of them caught it.
+- **`help <command>` printed the right help and then contradicted it** with "no command given" and
+  exit 2, and under `--json` put prose and an error document on the same stream. `--json --version`
+  did the same. Pre-existing since increment 1, but `config`'s nested help is what began advertising
+  `help [command]` to readers. Commander distinguishes "help was asked for" from "help was fallen
+  back to" by `err.exitCode`, which replaces the argv sniffing that could not see the `help` form.
+- **The symlink follow resolved one hop** and so destroyed an intermediate link in a two-link
+  chain — the precise failure it was added to prevent — and swallowed `ELOOP`, clobbering a
+  circular pair instead of refusing. Replaced by an explicit hop-by-hop walk with a cap.
+- **A failed write named the temp file rather than the destination**, which is unactionable. The
+  test guarding this passed vacuously, because the temp filename embeds the directory name it
+  asserted on.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -124,16 +229,58 @@ Also unresolved by spec or transcript, and deferred until a verb needs them: the
 §5.1 and is described nowhere), and client behavior when a directly-addressed unit has a
 malformed manifest (no verb addresses a single unit by name yet).
 
+Added by increment 2:
+
+6. **Should `config` grow a `schema` subcommand?** For an agent it strictly dominates parsing
+   `--help` — one call enumerating keys, types, defaults and allowed values. Declined for now
+   because `config list` already reports every key with its default and set-ness. Revisit when
+   there are enough keys that types stop being obvious.
+7. **Should the skillset cache honour `XDG_CACHE_HOME` while config stays in `~/.nori`?**
+   `rm -rf ~/.nori` currently takes both, and cache-excluding backup tools will not skip
+   `~/.nori/skillsets`. Declined because increment 1 established the cache is not safely
+   regenerable, which is why it was kept out of a cache directory to begin with.
+8. **Is `agents` really the only setting worth having?** It is all §6.6 requires, and every other
+   candidate belongs to a verb that does not exist yet. But every key is list-valued today, so a
+   future scalar key will need a kind discriminant added to the descriptor table.
+
+---
+
+## Spec §12 — "verify before building" is now answered
+
+Both questions the spec asked to be checked rather than assumed have been researched against
+primary vendor documentation. Details in RESEARCH-NOTES.md; the outcome:
+
+- **Antigravity and Grok both exist, both read file-based project config, and both read
+  `AGENTS.md` natively.** The compile-into-the-folder premise holds for them, so §6 is not built
+  on a false assumption. Their paths are recorded and are transcription work whenever §11's
+  deferral is lifted.
+- **The hierarchy assumption does not hold uniformly, and that vindicates §6.1.** Claude walks
+  _up_ the tree, Codex walks _down_ from the git root, Copilot takes nearest-wins rather than
+  merging, and OpenCode takes first-match-wins. Four incompatible semantics, so any scheme that
+  encoded meaning in directory depth would mean something different per agent. Compiling to a
+  single flat directory is the right call.
+
+One spec correction falls out of the same research: §13 lists as an open detail whether skills and
+subagents warrant separate trees "given Cursor has no subagent concept." **Cursor has subagents
+now**, so that premise no longer holds.
+
 ---
 
 ## Suggested next increment
 
-The compile pipeline (spec §6), which is both the riskiest work — the spec itself says it is the
-part with no prior art to copy — and the part that front-loads the two unverified assumptions in
-§12. Natural order: port v1's agent capability table (`agentTable.ts`, which spec §6.6 says is
-worth keeping), then the compiled manifest of §3.4 with hash-on-write, then `switch`, then
-`layer`/`unlayer`/`clear`.
+The rest of the compile pipeline (spec §6), now unblocked. Natural order: the compiled manifest of
+§3.4 with hash-on-write (§6.4), then the managed-block engine for shared instruction files (§6.2,
+§6.3), then `switch`, then `layer`/`unlayer`/`clear`.
 
-Before starting it, §12 asks for two things to be verified rather than assumed: what Antigravity
-and Grok actually read (start with "does it read `AGENTS.md`"), and whether agents respect the
-hierarchical model §6 depends on — flagged unverified since the original spec and still unverified.
+Two things to settle first, both of which this increment deliberately left alone:
+
+- **The `~/.nori/skillsets/<name>/` tree** is still undescribed anywhere, and the compiler is the
+  first thing that has to read it. That is open question 3 in the list above, and it stops being
+  deferrable now.
+- **Version selection from a floor** (RESEARCH-NOTES, increment 1) — floor resolution is
+  Go-MVS-shaped max-of-minimums, but what to install from that floor is a separate decision with
+  three candidate forms and no spec guidance.
+
+`unsupportedCapabilities` exists but has no consumer yet. §6.6's per-target gap report is its
+first, and until then nothing exercises it beyond its own tests — v1's equivalent flags were dead
+weight for the same reason, so this should not be left unwired for long.

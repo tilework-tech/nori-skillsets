@@ -62,7 +62,9 @@ describe("writeJsonAtomic", () => {
   test("names the path it could not write when the parent directory does not exist", async () => {
     const file = path.join(tmp.home, "missing-dir", "unit.json");
 
-    await expect(writeJsonAtomic(file, { a: 1 })).rejects.toThrow(/missing-dir/);
+    // The whole destination, not just its parent: an error naming only the randomly-suffixed temp
+    // file leaves a reader with nothing to act on.
+    await expect(writeJsonAtomic(file, { a: 1 })).rejects.toThrow(file);
   });
 
   test("creates nothing when the parent directory does not exist", async () => {
@@ -101,6 +103,74 @@ describe("writeJsonAtomic", () => {
 
     expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ good: true });
     expect(await readdirSorted(tmp.home)).toEqual(["unit.json"]);
+  });
+
+  describe("when the destination is a symlink", () => {
+    test("updates the linked file and leaves the link in place", async () => {
+      const real = path.join(tmp.home, "real.json");
+      const link = path.join(tmp.home, "link.json");
+      await fs.writeFile(real, JSON.stringify({ a: 1 }), "utf8");
+      await fs.symlink(real, link);
+
+      await writeJsonAtomic(link, { a: 2 });
+
+      expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(await fs.readFile(real, "utf8"))).toEqual({ a: 2 });
+    });
+
+    test("resolves a link written as a path relative to the link itself", async () => {
+      const nested = path.join(tmp.home, "nested");
+      await fs.mkdir(nested);
+      const real = path.join(nested, "real.json");
+      await fs.writeFile(real, JSON.stringify({ a: 1 }), "utf8");
+      await fs.symlink(path.join("nested", "real.json"), path.join(tmp.home, "link.json"));
+
+      await writeJsonAtomic(path.join(tmp.home, "link.json"), { a: 2 });
+
+      expect(JSON.parse(await fs.readFile(real, "utf8"))).toEqual({ a: 2 });
+    });
+
+    test("writes the file a link names even when it does not exist yet", async () => {
+      const real = path.join(tmp.home, "real.json");
+      const link = path.join(tmp.home, "link.json");
+      await fs.symlink(real, link);
+
+      await writeJsonAtomic(link, { a: 1 });
+
+      expect(JSON.parse(await fs.readFile(real, "utf8"))).toEqual({ a: 1 });
+      expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+    });
+
+    test("follows a chain of links to its end instead of overwriting a link along the way", async () => {
+      const first = path.join(tmp.home, "first.json");
+      const second = path.join(tmp.home, "second.json");
+      const real = path.join(tmp.home, "real.json");
+      await fs.symlink(second, first);
+      await fs.symlink(real, second);
+
+      await writeJsonAtomic(first, { a: 1 });
+
+      expect((await fs.lstat(second)).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(await fs.readFile(real, "utf8"))).toEqual({ a: 1 });
+    });
+
+    test("refuses a link that points around in a circle rather than destroying one of them", async () => {
+      const left = path.join(tmp.home, "left.json");
+      const right = path.join(tmp.home, "right.json");
+      await fs.symlink(right, left);
+      await fs.symlink(left, right);
+
+      await expect(writeJsonAtomic(left, { a: 1 })).rejects.toThrow(left);
+
+      expect((await fs.lstat(right)).isSymbolicLink()).toBe(true);
+    });
+
+    test("names the destination it was asked for when the link points nowhere writable", async () => {
+      const link = path.join(tmp.home, "link.json");
+      await fs.symlink(path.join(tmp.home, "missing-dir", "real.json"), link);
+
+      await expect(writeJsonAtomic(link, { a: 1 })).rejects.toThrow(link);
+    });
   });
 });
 

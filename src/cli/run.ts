@@ -2,9 +2,20 @@ import { Command, CommanderError, Help } from "commander";
 
 import { LEARN_MORE, rootHelp } from "./help.js";
 import { packageVersion, sourceFile } from "./sourceLocation.js";
+import {
+  configAdd,
+  configGet,
+  configList,
+  configRemove,
+  configSet,
+  configUnset,
+  type ConfigWriteResult,
+  type ConfigFailure,
+} from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
+import { CONFIG_KEYS } from "../core/config.js";
 
 export type Io = {
   out: (text: string) => void;
@@ -36,7 +47,15 @@ const OUTPUT_ALREADY_WRITTEN_CODES = new Set([
 /** What a command hands back to the reporting layer, so text and JSON stay in step. */
 type Outcome =
   | { ok: true; lines: Array<string>; data: Record<string, unknown>; notes?: Array<string> }
-  | { ok: false; code: string; message: string };
+  | {
+      ok: false;
+      code: string;
+      message: string;
+      suggestions?: Array<string>;
+      /** Overrides the default failure code, for input the CLI could have enumerated up front. */
+      exit?: number;
+      source?: string;
+    };
 
 const suggestionsFor = (message: string): Array<string> => {
   const listed = /\(Did you mean (?:one of )?(.+?)\?\)/s.exec(message)?.[1];
@@ -130,7 +149,126 @@ const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
       collect({ ok: true, lines: [dir], data: { dir } });
     });
 
+  addConfigCommand(program, io, collect);
+
   return program;
+};
+
+const CONFIG_SOURCE = `\nSource: ${sourceFile("commands/config")}`;
+
+const configFailure = (failure: ConfigFailure): Outcome => ({
+  ok: false,
+  code: failure.code,
+  message: failure.message,
+  suggestions: failure.suggestions,
+  exit: failure.usage ? EXIT_USAGE : EXIT_FAILED,
+  source: sourceFile("commands/config"),
+});
+
+/** A written key reports the value it now holds, so a caller never has to read back to confirm. */
+const configWrite = (result: ConfigWriteResult): Outcome =>
+  result.ok
+    ? {
+        ok: true,
+        lines: result.entry.value,
+        data: {
+          key: result.entry.key,
+          value: result.entry.value,
+          isSet: result.entry.isSet,
+          changed: result.changed,
+          path: result.path,
+        },
+      }
+    : configFailure(result);
+
+const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) => void): void => {
+  const keys = CONFIG_KEYS.join(", ");
+  const config = program
+    .command("config")
+    .description("Read and change the settings that apply to every project")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", CONFIG_SOURCE);
+
+  /** Every subcommand takes `--json` and points at its own source, per the CLI's own contract. */
+  const subcommand = (name: string, description: string): Command =>
+    config
+      .command(name)
+      .description(description)
+      .option("--json", "emit machine-readable JSON on stdout")
+      .addHelpText("after", CONFIG_SOURCE);
+
+  subcommand("get", "Print the value of one setting, or its default if it is unset")
+    .argument("<key>", `setting to read; one of ${keys}`)
+    .action(async (key: string) => {
+      const result = await configGet(key, io.env);
+      collect(
+        result.ok
+          ? {
+              ok: true,
+              lines: result.entry.value,
+              data: { key: result.entry.key, value: result.entry.value, isSet: result.entry.isSet },
+              notes: result.problems,
+            }
+          : configFailure(result),
+      );
+    });
+
+  subcommand("list", "Print every setting, including the ones left at their default").action(
+    async () => {
+      const result = await configList(io.env);
+      if (!result.ok) {
+        collect(configFailure(result));
+        return;
+      }
+      collect({
+        ok: true,
+        lines: result.entries.map((entry) => `${entry.key}=${entry.value.join(",")}`),
+        // Keyed by name rather than a list, so a reader can index straight into the answer.
+        data: Object.fromEntries(
+          result.entries.map((entry) => [entry.key, { value: entry.value, isSet: entry.isSet }]),
+        ),
+        notes: result.problems,
+      });
+    },
+  );
+
+  subcommand("set", "Replace a setting's whole value")
+    .argument("<key>", `setting to write; one of ${keys}`)
+    .option(
+      "--value <value>",
+      "one value; repeat the flag for a setting that holds several",
+      (value: string, seen: Array<string>) => [...seen, value],
+      [] as Array<string>,
+    )
+    .action(async (key: string, options: { value: Array<string> }) => {
+      collect(configWrite(await configSet({ key, values: options.value }, io.env)));
+    });
+
+  subcommand("add", "Add one value to a setting, leaving the rest in place")
+    .argument("<key>", `setting to extend; one of ${keys}`)
+    .requiredOption(
+      "--value <value>",
+      "the value to add; adding one already present changes nothing",
+    )
+    .action(async (key: string, options: { value: string }) => {
+      collect(configWrite(await configAdd({ key, value: options.value }, io.env)));
+    });
+
+  subcommand("remove", "Remove one value from a setting, leaving the rest in place")
+    .argument("<key>", `setting to shorten; one of ${keys}`)
+    .requiredOption(
+      "--value <value>",
+      "the value to remove; removing an absent one changes nothing",
+    )
+    .action(async (key: string, options: { value: string }) => {
+      collect(configWrite(await configRemove({ key, value: options.value }, io.env)));
+    });
+
+  subcommand("unset", "Clear a setting, returning it to its default")
+    .argument("<key>", `setting to clear; one of ${keys}`)
+    .action(async (key: string) => {
+      collect(configWrite(await configUnset(key, io.env)));
+    });
 };
 
 const reportOutcome = (outcome: Outcome, io: Io, wantsJson: boolean): number => {
@@ -139,15 +277,28 @@ const reportOutcome = (outcome: Outcome, io: Io, wantsJson: boolean): number => 
       `${JSON.stringify(
         outcome.ok
           ? { ok: true, data: outcome.data }
-          : { ok: false, error: { code: outcome.code, message: outcome.message } },
+          : {
+              ok: false,
+              error: {
+                code: outcome.code,
+                message: outcome.message,
+                ...(outcome.suggestions === undefined ? {} : { suggestions: outcome.suggestions }),
+              },
+            },
       )}\n`,
     );
-    return outcome.ok ? EXIT_OK : EXIT_FAILED;
+    return outcome.ok ? EXIT_OK : (outcome.exit ?? EXIT_FAILED);
   }
 
   if (!outcome.ok) {
     io.err(`${outcome.message}\n`);
-    return EXIT_FAILED;
+    if (outcome.suggestions !== undefined && outcome.suggestions.length > 0) {
+      io.err(`(Did you mean ${outcome.suggestions.join(", ")}?)\n`);
+    }
+    if (outcome.source !== undefined) {
+      io.err(`Source: ${outcome.source}\n`);
+    }
+    return outcome.exit ?? EXIT_FAILED;
   }
   for (const note of outcome.notes ?? []) {
     io.err(`${note}\n`);
@@ -164,6 +315,7 @@ const reportUsageError = (
   wantsJson: boolean,
   buffered: string,
   commandNames: Array<string>,
+  helpInvocation: string,
 ): number => {
   const message = err.message.replace(/^error: /, "");
   if (wantsJson) {
@@ -181,26 +333,70 @@ const reportUsageError = (
   }
 
   io.err(buffered);
-  io.err(`Available commands: ${commandNames.join(", ")}\n`);
-  io.err("Run `nori-skillsets --help` for usage.\n");
-  io.err(`Source: ${sourceFile("cli/run")}\n`);
+  if (commandNames.length > 0) {
+    io.err(`Available commands: ${commandNames.join(", ")}\n`);
+  }
+  io.err(`Run \`${helpInvocation}\` for usage.\n`);
+  // Commander's own help already ends in a source pointer when it was printed, and two different
+  // "go read this" paths in one error is worse than one.
+  if (!buffered.includes("Source:")) {
+    io.err(`Source: ${sourceFile("cli/run")}\n`);
+  }
   return EXIT_USAGE;
 };
 
 /**
  * Whether JSON was actually requested, according to the options commander resolved.
  *
- * `--json` is declared on the root and on every subcommand, so either may carry it depending on
- * where the user put it. Anything commander consumed as some other flag's value is absent here.
+ * `--json` is declared on the root and on every subcommand at every depth, so any of them may
+ * carry it depending on where the user put it. Anything commander consumed as some other flag's
+ * value is absent here.
  */
-const resolveWantsJson = (program: Command): boolean =>
-  program.opts().json === true || program.commands.some((command) => command.opts().json === true);
+const resolveWantsJson = (command: Command): boolean =>
+  command.opts().json === true || command.commands.some(resolveWantsJson);
+
+/**
+ * The deepest registered command the arguments actually named.
+ *
+ * Without this, a mistake inside `config` would be answered with the list of *root* commands,
+ * pointing the reader at the wrong interface entirely. Flags are stepped over rather than stopped
+ * at, so a global option written before the command name does not hide it.
+ */
+const namedCommand = (program: Command, argv: Array<string>): Command => {
+  let current = program;
+  for (const token of argv) {
+    if (token === "--") {
+      break;
+    }
+    if (token.startsWith("-")) {
+      continue;
+    }
+    const next = current.commands.find(
+      (command) => command.name() === token || command.aliases().includes(token),
+    );
+    if (next === undefined) {
+      break;
+    }
+    current = next;
+  }
+  return current;
+};
+
+/** How to ask for the help of whichever command the arguments reached. */
+const helpFor = (command: Command): string => {
+  const path = [];
+  for (let at: Command | null = command; at !== null; at = at.parent) {
+    path.unshift(at.name());
+  }
+  return `${path.join(" ")} --help`;
+};
 
 const reportMissingCommand = (
   io: Io,
   wantsJson: boolean,
   buffered: string,
   commandNames: Array<string>,
+  helpInvocation: string,
 ): number => {
   const message = `no command given; expected one of ${commandNames.join(", ")}`;
   if (wantsJson) {
@@ -209,7 +405,7 @@ const reportMissingCommand = (
   }
   io.err(buffered);
   io.err(`${message}\n`);
-  io.err("Run `nori-skillsets --help` for usage.\n");
+  io.err(`Run \`${helpInvocation}\` for usage.\n`);
   return EXIT_USAGE;
 };
 
@@ -257,7 +453,9 @@ export const run = async (argv: Array<string>, io: Io): Promise<number> => {
   const program = buildProgram(bufferedIo, (result) => {
     outcome = result;
   });
-  const commandNames = program.commands.map((command) => command.name());
+  const reached = namedCommand(program, argv);
+  const commandNames = reached.commands.map((command) => command.name());
+  const helpInvocation = helpFor(reached);
 
   const emitPointer = (): void => {
     if (!wantsJson && !asksForHelp) {
@@ -282,18 +480,17 @@ export const run = async (argv: Array<string>, io: Io): Promise<number> => {
       return reportUnexpectedError(err, io, wantsJson, emitPointer);
     }
     // Commander raises a help code both when help was asked for and when it fell back to help
-    // because no command was named. Only the former is a success.
-    if (
-      OUTPUT_ALREADY_WRITTEN_CODES.has(err.code) &&
-      (asksForHelp || argv[0] === "-V" || argv[0] === "--version")
-    ) {
+    // because no command was named. Only the former is a success — and commander itself already
+    // distinguishes them by exit code, which the `help <command>` form gets right where scanning
+    // argv for `--help` does not.
+    if (OUTPUT_ALREADY_WRITTEN_CODES.has(err.code) && err.exitCode === 0) {
       io.err(buffered);
       return EXIT_OK;
     }
     if (USAGE_ERROR_CODES.has(err.code)) {
-      exitCode = reportUsageError(err, io, wantsJson, buffered, commandNames);
+      exitCode = reportUsageError(err, io, wantsJson, buffered, commandNames, helpInvocation);
     } else {
-      exitCode = reportMissingCommand(io, wantsJson, buffered, commandNames);
+      exitCode = reportMissingCommand(io, wantsJson, buffered, commandNames, helpInvocation);
     }
   }
 

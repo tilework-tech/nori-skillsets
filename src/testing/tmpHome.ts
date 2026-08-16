@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { configPath } from "../core/paths.js";
+
 /**
  * A throwaway `NORI_HOME` for one test.
  *
@@ -35,6 +37,17 @@ export const makeTmpHome = async (): Promise<TmpHome> => {
  */
 export const permissionsApply = (): boolean =>
   process.getuid === undefined || process.getuid() !== 0;
+
+/**
+ * Puts a settings file on disk directly, standing in for a hand edit or another version of the
+ * tool, and returns its path. Bypasses the writer on purpose, so contents no writer would produce
+ * can be tested.
+ */
+export const seedConfigFile = async (tmp: TmpHome, contents: string): Promise<string> => {
+  const file = configPath(tmp.env);
+  await fs.writeFile(file, contents, "utf8");
+  return file;
+};
 
 /** Lists the immediate children of a directory, sorted. Returns [] when it does not exist. */
 export const readdirSorted = async (dir: string): Promise<Array<string>> => {
