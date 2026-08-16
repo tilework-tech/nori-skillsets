@@ -7,13 +7,19 @@ const END_ALPHA = "<!-- END NORI MANAGED BLOCK: alpha -->";
 const BEGIN_BETA = "<!-- BEGIN NORI MANAGED BLOCK: beta -->";
 const END_BETA = "<!-- END NORI MANAGED BLOCK: beta -->";
 
+/**
+ * The name reported in messages. Deliberately not `CLAUDE.md`: a message that hardcoded a familiar
+ * filename would satisfy every assertion below without the argument ever being read.
+ */
+const FILE = "docs/nested/INSTRUCTIONS.md";
+
 /** The text of a spliced file, or a thrown error naming why the splice was refused. */
 const spliced = (
   text: string,
   desired: Array<{ name: string; body: string }>,
   style: "html" | "hash" = "html",
 ): string => {
-  const result = spliceBlocks(text, desired, style, "CLAUDE.md");
+  const result = spliceBlocks(text, desired, style, FILE);
   if (!result.ok) {
     throw new Error(`expected a splice, got ${result.code}: ${result.message}`);
   }
@@ -26,11 +32,23 @@ const refusal = (
   desired: Array<{ name: string; body: string }>,
   style: "html" | "hash" = "html",
 ): { code: string; message: string } => {
-  const result = spliceBlocks(text, desired, style, "CLAUDE.md");
+  const result = spliceBlocks(text, desired, style, FILE);
   if (result.ok) {
     throw new Error(`expected a refusal, got:\n${result.text}`);
   }
   return { code: result.code, message: result.message };
+};
+
+/** The blocks a file holds, or a thrown error naming why it could not be read. */
+const parsed = (
+  text: string,
+  style: "html" | "hash" = "html",
+): Array<{ name: string; body: string }> => {
+  const result = parseBlocks(text, style, FILE);
+  if (!result.ok) {
+    throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
+  }
+  return result.blocks;
 };
 
 describe("writing a region into a file that has none", () => {
@@ -62,6 +80,14 @@ describe("writing a region into a file that has none", () => {
     expect(spliced("", [{ name: "alpha", body: "" }])).toBe(`${BEGIN_ALPHA}\n${END_ALPHA}\n`);
   });
 
+  test("does not add a second blank line to a body that already ends with one", () => {
+    // Real compiled instruction text ends with a newline. Emitting the body verbatim would leave a
+    // blank line before the closing sentinel, which then reads back as part of the body.
+    expect(spliced("", [{ name: "alpha", body: "hello\n" }])).toBe(
+      `${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`,
+    );
+  });
+
   test("uses hash comments where the file has no markdown to hide them in", () => {
     expect(spliced("node_modules/\n", [{ name: "alpha", body: ".claude/skills/" }], "hash")).toBe(
       "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\n.claude/skills/\n" +
@@ -84,6 +110,7 @@ describe("rewriting a region that is already there", () => {
 
     const twice = spliced(once, [{ name: "alpha", body: "hello" }]);
 
+    expect(twice).toBe(`pre\n\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`);
     expect(twice).toBe(once);
   });
 
@@ -92,6 +119,15 @@ describe("rewriting a region that is already there", () => {
 
     expect(spliced(before, [{ name: "alpha", body: "new" }])).toBe(
       `${BEGIN_ALPHA}\nnew\n${END_ALPHA}\n\ntrailing user prose\n`,
+    );
+  });
+
+  test("updates a hash-comment region in place instead of appending another", () => {
+    const before =
+      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\nold\n# END NORI MANAGED BLOCK: alpha\n";
+
+    expect(spliced(before, [{ name: "alpha", body: "new" }], "hash")).toBe(
+      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\nnew\n# END NORI MANAGED BLOCK: alpha\n",
     );
   });
 });
@@ -141,17 +177,13 @@ describe("ordering across layers", () => {
         { name: "alpha", body: "a" },
         { name: "beta", body: "b" },
       ]),
-    ).toBe(`${BEGIN_ALPHA}\na\n${END_ALPHA}\n${BEGIN_BETA}\nb\n${END_BETA}\n\ntrailing user prose\n`);
+    ).toBe(
+      `${BEGIN_ALPHA}\na\n${END_ALPHA}\n${BEGIN_BETA}\nb\n${END_BETA}\n\ntrailing user prose\n`,
+    );
   });
 });
 
 describe("removing every block", () => {
-  test("takes the sentinels with it", () => {
-    const before = `pre\n\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
-
-    expect(spliced(before, [])).not.toContain("NORI MANAGED BLOCK");
-  });
-
   test("restores the file to what it was before the region was written", () => {
     // Round trip is the property that matters: switch, clear, switch has to be idempotent, or a
     // blank line accumulates in the user's instruction file on every cycle.
@@ -159,6 +191,12 @@ describe("removing every block", () => {
     const withRegion = spliced(original, [{ name: "alpha", body: "hello" }]);
 
     expect(spliced(withRegion, [])).toBe(original);
+  });
+
+  test("takes the sentinels with it and the blank line it put in front of them", () => {
+    const before = `pre\n\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
+
+    expect(spliced(before, [])).toBe("pre\n");
   });
 
   test("does not glue the lines on either side of the region together", () => {
@@ -169,6 +207,14 @@ describe("removing every block", () => {
 
   test("leaves a file that never had a region alone", () => {
     expect(spliced("just prose\n", [])).toBe("just prose\n");
+  });
+
+  test("leaves nothing behind when the file held the region and nothing else", () => {
+    // The writer uses an empty result to decide it may delete a file it created. A stray newline
+    // here would make that file look like the user's and leave it on disk forever.
+    const before = `${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
+
+    expect(spliced(before, [])).toBe("");
   });
 });
 
@@ -188,20 +234,23 @@ describe("a file whose lines end the way Windows ends them", () => {
       `pre\r\n\r\n${BEGIN_ALPHA}\r\nhello\r\n${END_ALPHA}\r\n`,
     );
   });
+
+  test("follows the ending most of a mixed file uses rather than the first one it sees", () => {
+    const mostlyCrlf = "one\ntwo\r\nthree\r\nfour\r\n";
+
+    expect(spliced(mostlyCrlf, [{ name: "alpha", body: "hello" }])).toBe(
+      `${mostlyCrlf}\r\n${BEGIN_ALPHA}\r\nhello\r\n${END_ALPHA}\r\n`,
+    );
+  });
 });
 
 describe("a file containing a line separator that is not a newline", () => {
-  test("finds the same block boundaries as the same file without one", () => {
+  test("reads the block that follows it rather than losing track of the lines", () => {
     // U+2028 is a line terminator to a multiline regex but not to a split on \n, so a parser built
     // on `/m` desynchronises from its own line array here. It is a routine paste artifact.
     const withSeparator = `pre\u2028still pre\n${BEGIN_ALPHA}\nhello\n${END_ALPHA}\n`;
 
-    const result = parseBlocks(withSeparator, "html", "CLAUDE.md");
-
-    if (!result.ok) {
-      throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
-    }
-    expect(result.blocks).toEqual([{ name: "alpha", body: "hello" }]);
+    expect(parsed(withSeparator)).toEqual([{ name: "alpha", body: "hello" }]);
   });
 
   test("keeps it in the user's text when the region is rewritten", () => {
@@ -214,40 +263,43 @@ describe("a file containing a line separator that is not a newline", () => {
 });
 
 describe("sentinels that do not pair up", () => {
-  test("refuses a block that was opened and never closed", () => {
-    const failure = refusal(`pre\n${BEGIN_ALPHA}\nhello\n`, [{ name: "alpha", body: "new" }]);
+  test.each([
+    ["a block that was opened and never closed", `pre\n${BEGIN_ALPHA}\nhello\n`],
+    ["a closing sentinel that never opened", `pre\nhello\n${END_ALPHA}\n`],
+    [
+      "a closing sentinel that comes before its own opening one",
+      `${END_ALPHA}\nhi\n${BEGIN_ALPHA}\n`,
+    ],
+    // Ansible replaces every matching block on every run; a duplicate is a signal that something
+    // has already gone wrong, and picking one to keep would be guessing which.
+    [
+      "the same layer appearing twice",
+      `${BEGIN_ALPHA}\na\n${END_ALPHA}\n${BEGIN_ALPHA}\nb\n${END_ALPHA}\n`,
+    ],
+    [
+      "a block opened inside another block",
+      `${BEGIN_ALPHA}\n${BEGIN_BETA}\nb\n${END_BETA}\n${END_ALPHA}\n`,
+    ],
+    ["a block closed under a different layer's name", `${BEGIN_ALPHA}\na\n${END_BETA}\n`],
+  ])("refuses %s, naming the file and the layer", (_label, text) => {
+    const failure = refusal(text, [{ name: "alpha", body: "new" }]);
 
     expect(failure.code).toBe("BLOCK_MALFORMED");
-    expect(failure.message).toContain("CLAUDE.md");
+    expect(failure.message).toContain(FILE);
     expect(failure.message).toContain("alpha");
   });
 
-  test("refuses a closing sentinel that never opened", () => {
-    expect(refusal(`pre\nhello\n${END_ALPHA}\n`, [{ name: "alpha", body: "new" }]).code).toBe(
-      "BLOCK_MALFORMED",
-    );
+  test("is reported when the file is only being read, not written", () => {
+    const result = parseBlocks(`pre\n${BEGIN_ALPHA}\nhello\n`, "html", FILE);
+
+    expect(result.ok).toBe(false);
   });
 
-  test("refuses a closing sentinel that comes before its own opening one", () => {
-    expect(
-      refusal(`${END_ALPHA}\nhello\n${BEGIN_ALPHA}\n`, [{ name: "alpha", body: "new" }]).code,
-    ).toBe("BLOCK_MALFORMED");
+  test("still refuses when the caller is trying to remove every block", () => {
+    // `clear` cannot safely strip a region whose boundaries are ambiguous; guessing at them is how
+    // the v1 client glued the surrounding user lines together.
+    expect(refusal(`pre\n${BEGIN_ALPHA}\nhello\n`, []).code).toBe("BLOCK_MALFORMED");
   });
-
-  test("refuses the same layer appearing twice", () => {
-    // Ansible replaces every matching block on every run; the duplicate is a signal that something
-    // has already gone wrong, and picking one to keep would be guessing which.
-    const before = `${BEGIN_ALPHA}\none\n${END_ALPHA}\n${BEGIN_ALPHA}\ntwo\n${END_ALPHA}\n`;
-
-    expect(refusal(before, [{ name: "alpha", body: "new" }]).code).toBe("BLOCK_MALFORMED");
-  });
-
-  test("refuses a block opened inside another block", () => {
-    const before = `${BEGIN_ALPHA}\n${BEGIN_BETA}\nb\n${END_BETA}\n${END_ALPHA}\n`;
-
-    expect(refusal(before, [{ name: "alpha", body: "new" }]).code).toBe("BLOCK_MALFORMED");
-  });
-
 });
 
 describe("text the user put between two blocks", () => {
@@ -262,11 +314,14 @@ describe("text the user put between two blocks", () => {
     ]);
 
     expect(failure.code).toBe("BLOCK_INTERLEAVED");
-    expect(failure.message).toContain("CLAUDE.md");
+    expect(failure.message).toContain(FILE);
   });
 
-  test("does not count blank lines, which the writer puts there itself", () => {
-    const before = `${BEGIN_ALPHA}\na\n${END_ALPHA}\n\n${BEGIN_BETA}\nb\n${END_BETA}\n`;
+  test.each([
+    ["a blank line", ""],
+    ["a line of spaces", "   "],
+  ])("does not count %s as content worth preserving", (_label, filler) => {
+    const before = `${BEGIN_ALPHA}\na\n${END_ALPHA}\n${filler}\n${BEGIN_BETA}\nb\n${END_BETA}\n`;
 
     expect(
       spliced(before, [
@@ -277,18 +332,37 @@ describe("text the user put between two blocks", () => {
   });
 });
 
+describe("a body carrying a sentinel of its own", () => {
+  test("is refused rather than written out to be misread later", () => {
+    // A skillset that documents this CLI is exactly the case. Writing the body verbatim produces a
+    // file whose sentinels no longer pair up, so the damage surfaces one compile after the cause.
+    const failure = refusal("", [{ name: "alpha", body: `intro\n${END_ALPHA}\nmore` }]);
+
+    expect(failure.code).toBe("BLOCK_BODY_HAS_SENTINEL");
+    expect(failure.message).toContain("alpha");
+  });
+});
+
+describe("a sentinel that is not at the start of its line", () => {
+  test("is read as prose, because indenting it four spaces makes it a code block", () => {
+    // Matching an indented sentinel is what would make the cheap fence scan wrong: indented code,
+    // list bodies and blockquotes are all unreachable precisely because a sentinel starts at
+    // column zero and occupies the whole line.
+    const before = `    ${BEGIN_ALPHA}\n    quoted\n    ${END_ALPHA}\n`;
+
+    expect(parsed(before)).toEqual([]);
+  });
+
+  test("is read as prose when something else shares the line with it", () => {
+    expect(parsed(`note: ${BEGIN_ALPHA} see above\nhello\n`)).toEqual([]);
+  });
+});
+
 describe("a sentinel written inside a fenced code block", () => {
   test("is read as prose rather than as a real sentinel", () => {
     // A skillset that documents this CLI will quote these markers, and the compiled instruction
     // file then contains them. Treating the quoted copy as real corrupts the file it documents.
-    const before = `\`\`\`\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n`;
-
-    const result = parseBlocks(before, "html", "CLAUDE.md");
-
-    if (!result.ok) {
-      throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
-    }
-    expect(result.blocks).toEqual([]);
+    expect(parsed(`\`\`\`\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n`)).toEqual([]);
   });
 
   test("survives untouched when a real region is written to the same file", () => {
@@ -301,14 +375,61 @@ describe("a sentinel written inside a fenced code block", () => {
 
   test("is not looked for in a file that has no code fences to begin with", () => {
     // `.gitignore` has no fence syntax, so a line of backticks there is just a line.
-    const before = "```\n# BEGIN NORI MANAGED BLOCK: alpha\nreal\n# END NORI MANAGED BLOCK: alpha\n";
+    const before =
+      "```\n# BEGIN NORI MANAGED BLOCK: alpha\nreal\n# END NORI MANAGED BLOCK: alpha\n";
 
-    const result = parseBlocks(before, "hash", ".gitignore");
+    expect(parsed(before, "hash")).toEqual([{ name: "alpha", body: "real" }]);
+  });
 
-    if (!result.ok) {
-      throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
-    }
-    expect(result.blocks).toEqual([{ name: "alpha", body: "real" }]);
+  test("is read as prose when the fence is written with tildes", () => {
+    // doctoc shipped a scanner that toggled on backticks alone, and a tilde-fenced heading showed
+    // up in every table of contents it generated until it was replaced wholesale.
+    expect(parsed(`~~~\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n~~~\n`)).toEqual([]);
+  });
+
+  test("stays quoted when the fence around it is longer than three backticks", () => {
+    // A shorter run inside a longer fence is content, so a scanner that closes on any three
+    // backticks reopens partway through the example and reads the rest of it as real.
+    const before = `\`\`\`\`\n\`\`\`\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n\`\`\`\`\n`;
+
+    expect(parsed(before)).toEqual([]);
+  });
+
+  test("stays quoted when a line inside the example carries a language after its backticks", () => {
+    // A closing fence may not carry an info string. Accepting one ends the example early and the
+    // rest of it is then read as live text.
+    const before = `\`\`\`\n\`\`\` sh\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n`;
+
+    expect(parsed(before)).toEqual([]);
+  });
+
+  test("stays quoted when the fence around it is opened with tildes and closed with backticks", () => {
+    // Tildes and backticks do not pair, so the backtick run is content and the example runs on.
+    const before = `~~~\n${BEGIN_ALPHA}\nquoted\n${END_ALPHA}\n\`\`\`\n~~~\n`;
+
+    expect(parsed(before)).toEqual([]);
+  });
+
+  test("is still real after a line of inline code that only looks like a fence", () => {
+    // A backtick fence's opening line may not contain another backtick, so this is a code span in
+    // a paragraph. Treating it as a fence would hide every sentinel below it.
+    const before = `\`\`\` \`\`\`\n${BEGIN_ALPHA}\nreal\n${END_ALPHA}\n`;
+
+    expect(parsed(before)).toEqual([{ name: "alpha", body: "real" }]);
+  });
+
+  test("is still real after a line of backticks indented far enough to be a code block", () => {
+    // Four columns of indentation is an indented code block, not a fence. Reading it as a fence
+    // opens one that never closes, and every sentinel below it becomes invisible.
+    const before = `    \`\`\`\n${BEGIN_ALPHA}\nreal\n${END_ALPHA}\n`;
+
+    expect(parsed(before)).toEqual([{ name: "alpha", body: "real" }]);
+  });
+
+  test("is recognised as an example in a file whose lines end the way Windows ends them", () => {
+    const before = `\`\`\`\r\n${BEGIN_ALPHA}\r\nquoted\r\n${END_ALPHA}\r\n\`\`\`\r\n`;
+
+    expect(parsed(before)).toEqual([]);
   });
 });
 
@@ -319,27 +440,25 @@ describe("reading back what was written", () => {
       { name: "beta", body: "" },
     ]);
 
-    const result = parseBlocks(text, "html", "CLAUDE.md");
-
-    if (!result.ok) {
-      throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
-    }
-    expect(result.blocks).toEqual([
+    expect(parsed(text)).toEqual([
       { name: "alpha", body: "one\ntwo" },
       { name: "beta", body: "" },
     ]);
   });
 
-  test("reports a body with the newlines it was given, whatever the file uses", () => {
-    // Callers hash the body to detect edits. A body that reads back as CRLF on a Windows checkout
+  test("normalises a body's newlines, whatever ending the file around it uses", () => {
+    // Callers hash the body to detect edits. A body that read back as CRLF on a Windows checkout
     // and LF elsewhere would hash differently in each place for content nobody changed.
     const text = `${BEGIN_ALPHA}\r\none\r\ntwo\r\n${END_ALPHA}\r\n`;
 
-    const result = parseBlocks(text, "html", "CLAUDE.md");
+    expect(parsed(text)).toEqual([{ name: "alpha", body: "one\ntwo" }]);
+  });
 
-    if (!result.ok) {
-      throw new Error(`expected a parse, got ${result.code}: ${result.message}`);
-    }
-    expect(result.blocks).toEqual([{ name: "alpha", body: "one\ntwo" }]);
+  test("reads a block whose closing sentinel is the last line with no newline after it", () => {
+    // Ansible matches its markers against a trailing separator, so a file saved without a final
+    // newline never matches and gains a duplicate block on every run.
+    expect(parsed(`${BEGIN_ALPHA}\nhello\n${END_ALPHA}`)).toEqual([
+      { name: "alpha", body: "hello" },
+    ]);
   });
 });

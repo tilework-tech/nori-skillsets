@@ -778,41 +778,41 @@ boundaries. `switch` is the increment after; it computes the desired output and 
 
 Surveyed the shipping implementations. Marker syntax across the field:
 
-| tool | begin marker | named? |
-| --- | --- | --- |
-| Ansible `blockinfile` | `# BEGIN ANSIBLE MANAGED BLOCK` | only if you configure `marker` |
-| conda `conda init` | `# >>> conda initialize >>>` | no |
-| Nix installer | `# Nix` … `# End Nix` | no |
-| terraform-docs | `<!-- BEGIN_TF_DOCS -->` | no |
-| doctoc | `<!-- START doctoc -->` | no |
-| all-contributors | `<!-- ALL-CONTRIBUTORS-LIST:START … -->` | two fixed kinds |
-| vagrant-hostmanager | `## vagrant-hostmanager-start id: <uuid>` | **begin only** |
-| hostctl | `# profile.on <name>` … `# end` | **begin only** |
-| ssh-import-id | per-line suffix `# ssh-import-id lp:user` | yes |
+| tool                  | begin marker                              | named?                         |
+| --------------------- | ----------------------------------------- | ------------------------------ |
+| Ansible `blockinfile` | `# BEGIN ANSIBLE MANAGED BLOCK`           | only if you configure `marker` |
+| conda `conda init`    | `# >>> conda initialize >>>`              | no                             |
+| Nix installer         | `# Nix` … `# End Nix`                     | no                             |
+| terraform-docs        | `<!-- BEGIN_TF_DOCS -->`                  | no                             |
+| doctoc                | `<!-- START doctoc -->`                   | no                             |
+| all-contributors      | `<!-- ALL-CONTRIBUTORS-LIST:START … -->`  | two fixed kinds                |
+| vagrant-hostmanager   | `## vagrant-hostmanager-start id: <uuid>` | **begin only**                 |
+| hostctl               | `# profile.on <name>` … `# end`           | **begin only**                 |
+| ssh-import-id         | per-line suffix `# ssh-import-id lp:user` | yes                            |
 
-**The load-bearing finding: name the layer in *both* sentinels.** Every tool that names only the
+**The load-bearing finding: name the layer in _both_ sentinels.** Every tool that names only the
 BEGIN marker has a latent data-loss bug. ansible/ansible#47192 is the reproduction: unique BEGIN
-markers with a *shared* END marker, and rewriting block A deletes block B outright, because
+markers with a _shared_ END marker, and rewriting block A deletes block B outright, because
 Ansible's scan is last-occurrence-wins and `lines[n0:n1+1] = []` then spans both. Ansible's
 `marker_begin`/`marker_end` API actively tempts authors into that shape.
 
 Ansible's other verified semantics, all of which are anti-requirements here:
 
 - Markers are matched by **exact full-line equality including a trailing `os.linesep`** — the
-  *system* separator, not the file's. A CRLF file therefore never matches, and every run appends a
+  _system_ separator, not the file's. A CRLF file therefore never matches, and every run appends a
   duplicate block. Same for a marker line carrying a trailing space, and for a file whose last line
   is the end marker with no trailing newline.
 - **End marker missing → appends a second complete block** and orphans the first begin marker
   forever (#75009).
 - **End marker before begin marker → silently deletes everything between them.**
-- A user edit *inside* the block is overwritten wholesale, undetected — there is no hash anywhere in
+- A user edit _inside_ the block is overwritten wholesale, undetected — there is no hash anywhere in
   the module.
 - Multi-line markers and a marker without `{mark}` are both documented as unsupported and both
   corrupt the file.
 - It mutates bytes outside the block: `if not lines[n0-1].endswith(sep): lines[n0-1] += sep`.
 
 **terraform-docs is the reference implementation to copy**, because it is the one that refuses:
-first-occurrence `strings.Index`, append at EOF only when *both* markers are absent, and a hard
+first-occurrence `strings.Index`, append at EOF only when _both_ markers are absent, and a hard
 error for "begin comment is missing", "end comment is missing", and "end comment is before begin
 comment". Contrast all-contributors, which returns the file unchanged when a marker is missing —
 safe for the bytes, but the user silently stops receiving updates and gets no signal.
@@ -826,7 +826,7 @@ ending in the file); and parse-into-model-then-re-render, which loses everything
 
 Several mature tools concluded managed blocks were not worth it at all — oh-my-zsh backs up to
 `.zshrc.pre-oh-my-zsh` and replaces wholesale, rcm symlinks, chezmoi uses `modify_` filter scripts,
-Homebrew made `brew shellenv` idempotent at *runtime* instead. None of those routes is open here:
+Homebrew made `brew shellenv` idempotent at _runtime_ instead. None of those routes is open here:
 the target files are co-owned by construction.
 
 ### Line endings, and where the `/m` regex trap is
@@ -844,7 +844,7 @@ surrounding file already uses.
 
 ### Hashing: sha256 over LF-normalised text
 
-- **Git's precedent is normalise-then-hash.** `git hash-object` over raw bytes does *not* normalise,
+- **Git's precedent is normalise-then-hash.** `git hash-object` over raw bytes does _not_ normalise,
   but with `--filters` under `text=auto` a CRLF and an LF file collapse to the same object id —
   verified: both give `422c2b7ab3b3c668038da977e4e93a5fc623169c`. dpkg and the Determinate Nix
   installer compare raw bytes instead, which answers a different question (tamper detection rather
@@ -853,7 +853,7 @@ surrounding file already uses.
   gitattributes resolution, `core.autocrlf`, and user clean filters, which makes the manifest's
   meaning depend on the user's git config. `sha256(bytes)` is self-contained.
 - **sha256, not md5.** The conventional "md5 is fine for non-adversarial change detection" argument
-  does not hold here: the protected files *are* the agent's instructions, so the drift check is a
+  does not hold here: the protected files _are_ the agent's instructions, so the drift check is a
   prompt-injection boundary, and md5 chosen-prefix collisions are practical. dpkg's md5 is
   historical — the ConffileDatabase spec's stated justification is literally that dpkg already had
   md5 functions.
@@ -871,18 +871,18 @@ The prior art splits cleanly, and the split matters:
 - **Stateless** (Thor/Rails, Yeoman, `brew link`, `git checkout`): compare what is on disk against
   what is about to be written. No manifest. Cannot tell "the user edited it" from "the generator
   output changed" — both are `conflict`.
-- **Stateful** (dpkg, ucf, copier, terraform): compare disk against *a recorded hash of what was
-  last written*. This is the only shape that can upgrade silently when the user did not touch
+- **Stateful** (dpkg, ucf, copier, terraform): compare disk against _a recorded hash of what was
+  last written_. This is the only shape that can upgrade silently when the user did not touch
   anything, which is the common case.
 
 Spec §6.4 is the stateful shape. dpkg's decision table is therefore v2's, with prompts removed:
 
-| maintainer changed | user changed | dpkg |
-| --- | --- | --- |
-| no | no | leave alone |
-| yes | no | install the new version |
-| no | yes | keep the user's, silently |
-| yes | yes | prompt |
+| maintainer changed | user changed | dpkg                      |
+| ------------------ | ------------ | ------------------------- |
+| no                 | no           | leave alone               |
+| yes                | no           | install the new version   |
+| no                 | yes          | keep the user's, silently |
+| yes                | yes          | prompt                    |
 
 Note that dpkg stores its hashes inline in `/var/lib/dpkg/status` under `Conffiles:`, and that real
 entries carry **flags rather than a hash** for some states (`newconffile`, `obsolete`,
@@ -894,7 +894,7 @@ rotated generations of it, and a `cache/` of original file copies — the copies
 **dpkg bug #182021, open since 2003-02-22 and still open, is the failure mode to design against:**
 a conffile that disappears and reappears has no manifest entry, so dpkg assumes the on-disk file is
 user-created and prompts forever. Adopting a path that already existed unmanaged hits the same
-thing. v2 cannot avoid the situation, but it *can* make it the same well-defined refusal as
+thing. v2 cannot avoid the situation, but it _can_ make it the same well-defined refusal as
 "a hand-written skill already lives here", which §6.3 requires anyway.
 
 Two more findings that shaped the API:
@@ -911,7 +911,7 @@ Two more findings that shaped the API:
   upstream; until that exists, the refusal message has to name the next action.
 
 **Against three-way merge**, which copier and cruft attempt: a hash-only manifest holds a
-*fingerprint* of the base, not the base, so there is no common ancestor to merge against — ucf had
+_fingerprint_ of the base, not the base, so there is no common ancestor to merge against — ucf had
 to add a whole `cache/` of originals and copier has to re-run the generator at the old version to
 synthesise one. And the observed failure mode is silent: renovatebot#31600 had automated copier
 updates opening PRs containing raw `<<<<<<<` markers because nothing downstream could tell the
@@ -929,8 +929,8 @@ is temp-file-plus-rename, there are no partially written files — only a partia
 After a crash each file is either entirely the old content or entirely the new one. So the only
 question left is manifest ordering, and both orderings have a known failure:
 
-- *manifest last* — a crash leaves files on disk with no manifest entry, which is dpkg #182021.
-- *manifest first* — a crash leaves the manifest claiming hashes for content never written, so the
+- _manifest last_ — a crash leaves files on disk with no manifest entry, which is dpkg #182021.
+- _manifest first_ — a crash leaves the manifest claiming hashes for content never written, so the
   next run reports drift the user did not cause. False positives are the worse outcome: dpkg's
   spurious prompts are what trained a generation of admins to reflexively pass
   `--force-confold`, which defeats the mechanism entirely.
@@ -946,21 +946,21 @@ So: **manifest last**, and the resulting orphan is folded into the refusal §6.3
   unaffected, which is what `writeJsonAtomic` already uses. Do not switch it to the sync API, and do
   not pass a string to the sync API with `flush`.
 - **`path.relative(root, target).startsWith('..')` is wrong**: `path.posix.relative('/root',
-  '/root/..foo')` is `'..foo'`, so a legitimate file named `..foo` is rejected. The correct
+'/root/..foo')` is `'..foo'`, so a legitimate file named `..foo` is rejected. The correct
   predicate is `rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) &&
-  !path.isAbsolute(rel)`; `isAbsolute` is mandatory because a Windows drive change
+!path.isAbsolute(rel)`; `isAbsolute` is mandatory because a Windows drive change
   (`relative('C:\\foo','D:\\bar')` → `'D:\\bar'`) is caught by nothing else. `is-path-inside` is
   literally this and is ESM-only, so it is inlined rather than depended on.
 - **`fs.rm` and `fs.unlink` both remove a symlink rather than its target**, and `force: true`
   suppresses only `ENOENT` — not `EISDIR`, which `fs.rm` reports as `ERR_FS_EISDIR` rather than
   `EISDIR`. `maxRetries` is ignored unless `recursive` is set. `fsPromises.unlink` is the narrowest
   primitive and is what v2 uses.
-- **`rmdir` on a non-empty directory is `ENOTEMPTY` *or* `EEXIST`** — POSIX.1-2024 permits both, and
+- **`rmdir` on a non-empty directory is `ENOTEMPTY` _or_ `EEXIST`** — POSIX.1-2024 permits both, and
   Node's own rimraf treats `ENOTEMPTY`, `EEXIST` and (on POSIX) `EPERM` as "not empty". A
   `readdir().length === 0` pre-check is strictly worse than letting `rmdir` fail atomically.
   A `.DS_Store` is an ordinary entry and will block a prune.
 - **`mkdir(dir, { recursive: true })` returns the first directory it created**, or `undefined`.
-  A dangling symlink at the path gives `ENOENT`, and a symlink *to a directory* succeeds silently
+  A dangling symlink at the path gives `ENOENT`, and a symlink _to a directory_ succeeds silently
   where the non-recursive form throws `EEXIST`.
 - **`readFile` on a directory fails at the `read`, not the `open`** (`EISDIR`), and on a FIFO with
   no writer it blocks forever. `ENOENT` and `ENOTDIR` are the two codes that mean "absent";
@@ -980,7 +980,7 @@ husky and Next.js all do exactly this. The minority that append to the user's ro
 Vercel CLI, `create-next-app`'s mkcert — are the subject of an active complaint thread.
 
 So: `<project>/.nori/manifest.json`, with `<project>/.nori/.gitignore` containing `*`. That is
-self-ignoring for nori's *state*; the compiled *output* (`.claude/skills/**` and friends) still
+self-ignoring for nori's _state_; the compiled _output_ (`.claude/skills/**` and friends) still
 needs a block in the user's own `.gitignore`, which is §6.3's requirement and is `switch`'s job
 using this increment's block engine.
 
@@ -1002,7 +1002,7 @@ reproduced and run; the results are a catalogue of the failures above:
 
 - **CRLF file → silent no-op.** `includes(BEGIN_MARKER)` is true so the append branch is skipped,
   but the regex demands `BLOCK\n` and the file has `BLOCK\r\n`, so the replace matches nothing and
-  the file is rewritten unchanged. The block can never be updated *or* cleared on a CRLF file.
+  the file is rewritten unchanged. The block can never be updated _or_ cleared on a CRLF file.
 - **Missing END marker → silent no-op**, same mechanism.
 - **Two complete blocks → both replaced with the same content**, because the regex carries `g`.
 - `clearManagedBlock`'s pattern has `\n?` at both ends, so `"pre\n<block>\npost\n"` becomes
@@ -1010,7 +1010,7 @@ reproduced and run; the results are a catalogue of the failures above:
 - The strip-on-read regex is `^…$` with no `m` flag and one optional trailing newline, so a trailing
   blank line defeats it and the markers end up nested inside the installed block.
 
-None of this is covered by a v1 test. What v1 *did* get right and v2 keeps: a SHA-256 per-file
+None of this is covered by a v1 test. What v1 _did_ get right and v2 keeps: a SHA-256 per-file
 manifest (`Record<relativePath, hash>`), keyed per install directory; deletion driven by that
 manifest rather than by `rm -rf`; a dotfile exclusion so agent-owned caches survive; and
 `removeEmptyDirs` pruning only genuinely-empty directories bottom-up. What v2 drops: the global
@@ -1028,7 +1028,7 @@ would erase the first. There is no prior art to carry for §6.2's merge; it is n
 
 - **Sentinels carry the layer name at both ends**, in two comment styles selected by the target
   file: `<!-- BEGIN NORI MANAGED BLOCK: <name> -->` for markdown, `# BEGIN NORI MANAGED BLOCK:
-  <name>` for `.gitignore` and other hash-comment files. HTML comments are the markdown choice
+<name>` for `.gitignore` and other hash-comment files. HTML comments are the markdown choice
   because Claude Code strips block-level HTML comments before injecting `CLAUDE.md` into context,
   so the sentinels cost zero tokens; v1's `#` form renders as an H1 and does not.
 - **Malformed sentinels are a refusal, never a repair and never a silent no-op.** Begin without
@@ -1048,10 +1048,135 @@ would erase the first. There is no prior art to carry for §6.2's merge; it is n
   folding the orphan into the refusal §6.3 requires anyway.
 - **Five outcomes per path**, derived from (is it in the manifest) × (what is on disk): write,
   skip-because-identical, refuse-because-unmanaged, refuse-because-modified, and remove. A path the
-  manifest claims but that has been modified is *not* deleted and *is* dropped from the manifest —
+  manifest claims but that has been modified is _not_ deleted and _is_ dropped from the manifest —
   nori stops claiming a file that is now the user's work.
 - **Refusals are per path and do not abort the run**, against `git checkout`'s precedent, because
   the transcript's wording is per-file and because one edited skill must not block every other
   layer from updating.
 - **`applyOutputs` with an empty desired set is `clear`.** Removal is not a separate code path, so
   `clear` cannot drift from `switch` in what it considers nori-owned.
+
+### Second pass: fenced code blocks, and how small a correct scanner can be
+
+A skillset that documents this CLI will quote the sentinels, and the compiled instruction file then
+contains them. Reading the quoted copy as real corrupts the file it documents — so the markdown
+scan has to know what a code fence is. Prior art says nothing good about doing that by feel:
+
+- **doctoc shipped the naive version and then deleted it.** Commit `cc92b73` (2013) is literally
+  `if (x.match(/^```/)) inCodeBlock = !inCodeBlock` — no tildes, no run length, no indent, no
+  trailing-content check. Commit `5ae9a34` (2016) replaced the whole thing with a real parser, and
+  its message names five issues at once: #37, #38, #84, #88, #99. #84 is exactly the tilde case.
+- **terraform-docs has no markdown awareness at all** — `strings.Index` on the raw file, so a README
+  documenting its own `BEGIN_TF_DOCS` marker inside a fence gets spliced at the fence.
+- **markdown-toc throws** rather than guess when it sees more than one marker pair, and **embedme
+  refuses** to embed a payload containing a fence. Refusing is a defensible answer; guessing is not.
+- **markdownlint deliberately does not track fences** for its own inline directives — but a false
+  trigger there only relaxes a lint, it never rewrites the file. That asymmetry is why the same
+  shortcut is not available here.
+
+CommonMark 0.31.2 §4.5 gives six conditions, and every real parser (markdown-it `rules_block/fence`,
+micromark `code-fenced`, marked's single `fences` regex) implements the same six: indent ≤ 3 spaces,
+marker is `` ` `` or `~`, run ≥ 3, the closing run uses the _same_ character, is _at least as long_,
+and is followed by nothing but whitespace. Backtick fences additionally reject an info string
+containing a backtick — Example 138 — while a tilde fence's info string may contain backticks, which
+is Example 146 and is the one doctoc's ` ``` `-only toggle got wrong.
+
+Two traps worth naming, both of which have live bug reports against tools that hit them:
+
+- **`^[ \t]{0,3}` is wrong.** A leading tab is four columns, which makes the line an indented code
+  block rather than a fence. The predicate is `^ {0,3}`.
+- **A closing fence may not carry an info string** (Example 147). Accepting one closes the block
+  early and leaks its contents to the scanner — avoid-ai-writing#77 is a 2026 rediscovery of this.
+
+What a line-granularity scanner gives up, measured against the reference parser across 20 cases: it
+misses fences opened inside a list item or a blockquote, and misses indented code blocks. All of
+those are _false negatives_, and all of them are unreachable by a sentinel matched at column 0 across
+the whole line — indented code needs four columns, list bodies are indented, and blockquote content
+carries `> `. So the sentinel regex being column-anchored is what makes the cheap scanner correct,
+not an accident of it. Recorded because loosening the sentinel match later would silently reintroduce
+every one of those cases.
+
+The residual risk is the other direction, and it is real: an unmatched fence lookalike (a fence
+opened on a bullet line, or a line of backticks inside a multi-line HTML comment) leaves the scanner
+believing a fence is open forever, and every later sentinel is then invisible — which is doctoc #340,
+duplicate-region-on-every-run. Accepted, because the region rewrite here is anchored on sentinels the
+scanner did find, and a missed region degrades to "append a second region", which the duplicate-name
+check then refuses on the following run rather than corrupting anything.
+
+**Fence scanning is gated on the comment style, not the filename.** `.gitignore` has no fence syntax,
+so a line of backticks there is just a line.
+
+### Second pass: pruning directories, and the errno sets that decide it
+
+- **Every conservative implementation calls `rmdir` and classifies the errno.** GNU coreutils splits
+  it into two predicates that are worth copying verbatim: _definitely not empty_ is
+  `{ENOTEMPTY, EEXIST}`, and _may be non-empty, must not be assumed empty_ is
+  `{EACCES, EPERM, EROFS, EBUSY}`. POSIX requires `EEXIST` and `ENOTEMPTY` to have **distinct
+  values** precisely so both can appear in one switch, so testing only `ENOTEMPTY` is a portability
+  bug rather than a style choice.
+- **A `readdir().length === 0` precheck is not a correctness mechanism.** npm's `fs-vacuum`, the one
+  library written for this exact job, prechecks _and still_ has to handle `ENOTEMPTY` and `ENOENT`
+  from the following `rmdir` as benign races — so the precheck buys nothing the error handler is not
+  already required to do, and it adds a window.
+- **The prune must be bounded by the project root, and the bound must be explicit.** npm/npm#5754 is
+  the failure: `fs-vacuum` removed the project directory itself because the climb's floor was not
+  set. `fs-vacuum` answered with a hardcoded `if (branch === process.env.HOME) return`, which is a
+  patch on the wrong layer. CPython's `os.removedirs` has no floor at all and is safe only because
+  the directories pip calls it on are never empty.
+- **Dotfiles block the prune, and that is the correct outcome.** webpack's `CleanPlugin` never
+  removes a dot-file and structurally cannot remove its parent either; Homebrew carves out exactly
+  one filename (`.DS_Store`, and only when it is the sole entry). `.gitkeep` is load-bearing user
+  intent — git cannot represent an empty directory — so a blanket "leave it and stop climbing" is
+  both simpler and safer than any name list. No special cases here.
+- **Delete recorded files with `unlink`, never `fs.rm({recursive: true})`.** Measured on Node 22:
+  if a recorded path has become a directory, `fs.rm(p, {recursive: true, force: true})` silently
+  deletes the whole tree, while `unlink` reports `EISDIR` (Linux) or `EPERM` (macOS/BSD, per POSIX)
+  and refuses. `force: true` suppresses **only** `ENOENT` — not `ENOTDIR` from a path component,
+  and not `ERR_FS_EISDIR`.
+- **`fs.rm`'s directory error code is `ERR_FS_EISDIR`, not `EISDIR`.** Node synthesises it in JS
+  before the syscall, so `errno` is a positive 21, `syscall` is the fake `"rm"`, and the string
+  `"EISDIR"` appears only in `err.info.code`. The Node docs say `EISDIR` and are wrong. Another
+  reason to use `unlink`.
+- **Node's own rimraf treats `EPERM` as "not empty" on every platform** on the `>=20.10` floor this
+  package supports; the platform split landed 2026-06-21 (nodejs/node#56433) and is not backported.
+  Do not imitate `lib/internal/fs/rimraf.js`.
+
+The generator-cleanup data-loss bugs all share one root cause, and it is not subtle: **cleanup that
+works from a directory or a pattern instead of from the recorded file list.** Thor's `revoke!` is
+`FileUtils.rm_rf(destination)` for _every_ undo, which is why `rails destroy controller admin` took
+out unrelated nested views (rails/rails#13708, still open). jekyll#1297 deleted a `keep_files` entry
+because the whitelist was checked against leaves while deletion operated on ancestors.
+clean-webpack-plugin#132 deleted `favicon.ico` for not matching a pattern. Recording files and
+deriving directories is the decision that avoids all four.
+
+**Directories are not recorded.** pip's `RECORD` (PEP 376) says "directories should not be listed",
+and the accepted cost is visible in pip: with no directory information at uninstall time it falls
+back to `os.removedirs`. Taking the same route means a directory the _user_ created that nori
+happens to empty will be pruned. That is a deliberate cost — an empty directory carries no content,
+and the alternative is a second ownership ledger with its own drift problem.
+
+### Decisions taken in the second pass
+
+- **The fence scanner is the six-condition CommonMark predicate**, applied only to the markdown
+  comment style, tracking the fence character and run length rather than toggling a boolean.
+- **The prune walks only the ancestors of paths it removed**, deepest first, stopping at the first
+  directory that will not go, and refusing to consider anything that is not strictly inside the
+  project root. `ENOTEMPTY`, `EEXIST`, `ENOENT`, `ENOTDIR` and the may-be-non-empty set all mean
+  "stop and continue"; anything else is a real error.
+- **A refusal while the path is still wanted keeps nori's claim**, so the next run can still say
+  "you edited this" rather than degrading to "something is here". A refusal while the path is _no
+  longer_ wanted drops the claim, because handing the file back is the whole point of not deleting
+  it. Both arms leave the user's bytes untouched.
+- **A shared file is deleted when removing nori's blocks leaves it empty**, which is how a
+  `CLAUDE.md` that nori created is taken away again without recording a "created by nori" bit that
+  could disagree with the file. Cost: a shared file that was empty before nori first wrote to it is
+  deleted rather than restored to empty.
+- **Content is hashed as bytes with CRLF collapsed to LF**, not as decoded text. Decoding turns
+  invalid UTF-8 in a user-edited file into U+FFFD, which re-encodes to different bytes and would
+  report a file as unmodified precisely when it had been damaged.
+- **No provenance header is written into a block.** Spec §6.2 asks for one but the only description
+  of its contents anywhere — transcript line 1119, "naming its source skillset and commit" — was
+  written about _per-file_ headers, a construct §3.4 replaced with the manifest's `files[].layer`.
+  The sentinel already names the layer, the manifest already records the version and sha, and the
+  block body is whatever the caller hands over, so `switch` can add a header without this module
+  changing. Deferred to the increment that has a commit sha to put in one.

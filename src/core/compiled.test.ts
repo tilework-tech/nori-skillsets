@@ -55,18 +55,33 @@ describe("the compiled manifest", () => {
     expect(load.manifest).toEqual(SAMPLE);
   });
 
+  test("reads back the newer of two records rather than merging them", async () => {
+    await saveCompiledManifest(project.root, SAMPLE);
+
+    await saveCompiledManifest(project.root, { ...SAMPLE, agents: ["cursor"], files: [] });
+
+    const load = await loadCompiledManifest(project.root);
+    if (load.status !== "ok") {
+      throw new Error(`expected ok, got ${load.status}`);
+    }
+    expect(load.manifest.agents).toEqual(["cursor"]);
+    expect(load.manifest.files).toEqual([]);
+  });
+
   test("reports a project that has never been compiled as absent rather than as a problem", async () => {
     expect((await loadCompiledManifest(project.root)).status).toBe("absent");
   });
 
   test("survives being copied to another directory, the way a project folder is", async () => {
-    // The manifest is folder-local precisely so it outlives `cp -r`, a worktree, and a move. A
-    // global path table keyed on the old absolute path would answer for the wrong directory here.
+    // The manifest is folder-local precisely so it outlives `cp -r`, a worktree, and a move. The
+    // original is deleted first, so an implementation that searched upwards for a `.nori` would
+    // find nothing rather than quietly answering for the directory above.
     await saveCompiledManifest(project.root, SAMPLE);
     const elsewhere = path.join(project.root, "copy");
     await fs.cp(compiledStateDir(project.root), path.join(elsewhere, ".nori"), {
       recursive: true,
     });
+    await fs.rm(compiledStateDir(project.root), { recursive: true });
 
     const load = await loadCompiledManifest(elsewhere);
 
@@ -74,6 +89,26 @@ describe("the compiled manifest", () => {
       throw new Error(`expected ok, got ${load.status}`);
     }
     expect(load.manifest).toEqual(SAMPLE);
+  });
+
+  test("keeps a field a newer nori added, so it is not lost by a read and a write", async () => {
+    // Two clients sharing a folder is ordinary — a newer CLI in one shell, an older one in another.
+    // Stripping what it does not recognise makes the older client silently destructive.
+    await seedManifest(
+      project,
+      JSON.stringify({ ...SAMPLE, selected: { "skills/foo": { version: "2.0.0" } } }),
+    );
+    const load = await loadCompiledManifest(project.root);
+    if (load.status !== "ok") {
+      throw new Error(`expected ok, got ${load.status}`);
+    }
+
+    await saveCompiledManifest(project.root, load.manifest);
+
+    const written = JSON.parse(
+      await fs.readFile(compiledManifestPath(project.root), "utf8"),
+    ) as Record<string, unknown>;
+    expect(written.selected).toEqual({ "skills/foo": { version: "2.0.0" } });
   });
 
   describe("a manifest this version cannot understand", () => {
@@ -88,26 +123,26 @@ describe("the compiled manifest", () => {
       if (load.status !== "failed") {
         throw new Error(`expected failed, got ${load.status}`);
       }
+      expect(load.code).toBe("MANIFEST_TOO_NEW");
       expect(load.message).toContain(file);
-      expect(load.message).toContain(String(COMPILED_MANIFEST_VERSION));
-      expect(load.message).toContain(String(COMPILED_MANIFEST_VERSION + 1));
+      expect(load.message).toContain(`manifestVersion ${COMPILED_MANIFEST_VERSION + 1}`);
+      expect(load.message).toContain(`understands ${COMPILED_MANIFEST_VERSION}`);
     });
 
-    test("is a different failure from a manifest that is merely broken", async () => {
+    test("is refused even when the rest of it is nothing this version could parse", async () => {
       // The remedy differs: a newer manifest means upgrade the CLI, a broken one means delete it
-      // and recompile. A caller that cannot tell them apart can only offer one of those.
+      // and recompile. Deciding by shape first would send the reader to the wrong one.
       await seedManifest(
         project,
-        JSON.stringify({ ...SAMPLE, manifestVersion: COMPILED_MANIFEST_VERSION + 1 }),
+        JSON.stringify({ manifestVersion: COMPILED_MANIFEST_VERSION + 1, files: "no" }),
       );
-      const tooNew = await loadCompiledManifest(project.root);
-      await seedManifest(project, "{ not json");
-      const broken = await loadCompiledManifest(project.root);
 
-      if (tooNew.status !== "failed" || broken.status !== "failed") {
-        throw new Error("expected both to fail");
+      const load = await loadCompiledManifest(project.root);
+
+      if (load.status !== "failed") {
+        throw new Error(`expected failed, got ${load.status}`);
       }
-      expect(tooNew.code).not.toBe(broken.code);
+      expect(load.code).toBe("MANIFEST_TOO_NEW");
     });
   });
 
@@ -120,17 +155,22 @@ describe("the compiled manifest", () => {
       if (load.status !== "failed") {
         throw new Error(`expected failed, got ${load.status}`);
       }
+      expect(load.code).toBe("MANIFEST_UNPARSEABLE");
       expect(load.message).toContain(file);
     });
 
     test("names the file when it parses but is not a manifest", async () => {
-      const file = await seedManifest(project, JSON.stringify({ manifestVersion: 1, files: "no" }));
+      const file = await seedManifest(
+        project,
+        JSON.stringify({ manifestVersion: COMPILED_MANIFEST_VERSION, files: "no" }),
+      );
 
       const load = await loadCompiledManifest(project.root);
 
       if (load.status !== "failed") {
         throw new Error(`expected failed, got ${load.status}`);
       }
+      expect(load.code).toBe("MANIFEST_INVALID");
       expect(load.message).toContain(file);
     });
 
@@ -147,9 +187,9 @@ describe("the compiled manifest", () => {
     test("ignores itself instead of asking the user to ignore it", async () => {
       await saveCompiledManifest(project.root, SAMPLE);
 
-      expect(await fs.readFile(path.join(compiledStateDir(project.root), ".gitignore"), "utf8")).toBe(
-        "*\n",
-      );
+      expect(
+        await fs.readFile(path.join(compiledStateDir(project.root), ".gitignore"), "utf8"),
+      ).toBe("*\n");
     });
 
     test("leaves an existing ignore file alone rather than rewriting it every save", async () => {

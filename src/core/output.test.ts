@@ -4,13 +4,18 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { loadCompiledManifest } from "./compiled.js";
-import { applyOutputs, type ApplyRequest, type ApplyResult } from "./output.js";
+import { applyOutputs, type ApplyRequest, type ApplySuccess } from "./output.js";
 import { makeTmpProject, type TmpProject } from "../testing/tmpHome.js";
 
 const SKILL = ".claude/skills/foo/SKILL.md";
 const OTHER_SKILL = ".claude/skills/bar/SKILL.md";
 
-/** Every file in the project, as project-relative paths, sorted. Directories are not listed. */
+/**
+ * Every file in the project, as project-relative paths, sorted.
+ *
+ * Directories are not listed, so this cannot see a directory left behind empty. The tests that care
+ * about pruning read `fs.readdir` directly.
+ */
 const readTree = async (root: string): Promise<Array<string>> => {
   const names = await fs.readdir(root, { recursive: true });
   const files: Array<string> = [];
@@ -23,7 +28,7 @@ const readTree = async (root: string): Promise<Array<string>> => {
 };
 
 /** Applies an output set against a project, failing the test if the manifest could not be read. */
-const apply = async (root: string, request: Partial<ApplyRequest>): Promise<ApplyResult> => {
+const apply = async (root: string, request: Partial<ApplyRequest>): Promise<ApplySuccess> => {
   const outcome = await applyOutputs({
     root,
     layers: [{ name: "alpha", version: "1.0.0" }],
@@ -38,14 +43,18 @@ const apply = async (root: string, request: Partial<ApplyRequest>): Promise<Appl
   return outcome;
 };
 
-/** The paths the manifest currently claims nori wrote. */
-const claimedPaths = async (root: string): Promise<Array<string>> => {
+/** The manifest as recorded, failing the test if it could not be read. */
+const claims = async (root: string) => {
   const load = await loadCompiledManifest(root);
   if (load.status !== "ok") {
     throw new Error(`expected a manifest, got ${load.status}`);
   }
-  return load.manifest.files.map((record) => record.path).sort();
+  return load.manifest;
 };
+
+/** The paths the manifest currently claims nori wrote. */
+const claimedPaths = async (root: string): Promise<Array<string>> =>
+  (await claims(root)).files.map((record) => record.path).sort();
 
 describe("writing files nori owns", () => {
   let project: TmpProject;
@@ -73,6 +82,32 @@ describe("writing files nori owns", () => {
     expect(await claimedPaths(project.root)).toEqual([SKILL]);
   });
 
+  test("records which layer the file came from, so ownership can be answered later", async () => {
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "# foo\n", layer: "org-baseline" }],
+    });
+
+    expect((await claims(project.root)).files[0]?.layer).toBe("org-baseline");
+  });
+
+  test("records the stack and the targets it compiled for", async () => {
+    await apply(project.root, {
+      layers: [
+        { name: "org-baseline", version: "3.1.0", sha: "abc123" },
+        { name: "mine", version: "1.0.2" },
+      ],
+      agents: ["claude", "codex"],
+      files: [{ path: SKILL, contents: "# foo\n", layer: "org-baseline" }],
+    });
+
+    const manifest = await claims(project.root);
+    expect(manifest.layers).toEqual([
+      { name: "org-baseline", version: "3.1.0", sha: "abc123" },
+      { name: "mine", version: "1.0.2" },
+    ]);
+    expect(manifest.agents).toEqual(["claude", "codex"]);
+  });
+
   test("leaves an unchanged file alone instead of rewriting identical bytes", async () => {
     await apply(project.root, { files: [{ path: SKILL, contents: "# foo\n", layer: "alpha" }] });
     const before = await fs.stat(path.join(project.root, SKILL));
@@ -83,6 +118,16 @@ describe("writing files nori owns", () => {
 
     expect(result.unchanged).toEqual([SKILL]);
     expect((await fs.stat(path.join(project.root, SKILL))).ino).toBe(before.ino);
+  });
+
+  test("goes on claiming a file it had no reason to rewrite", async () => {
+    // A no-op run that dropped the claim would hand every file back to the user, and the run after
+    // it would refuse to touch any of them.
+    await apply(project.root, { files: [{ path: SKILL, contents: "# foo\n", layer: "alpha" }] });
+
+    await apply(project.root, { files: [{ path: SKILL, contents: "# foo\n", layer: "alpha" }] });
+
+    expect(await claimedPaths(project.root)).toEqual([SKILL]);
   });
 
   test("updates a file whose content the layer changed", async () => {
@@ -128,6 +173,8 @@ describe("a file nori did not write", () => {
 
   beforeEach(async () => {
     project = await makeTmpProject();
+    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
+    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
   });
 
   afterEach(async () => {
@@ -137,40 +184,36 @@ describe("a file nori did not write", () => {
   test("survives a compile that wanted the same path", async () => {
     // A hand-written skill sitting in `.claude/skills/` has to survive every switch, or the first
     // run of this tool destroys work the user did before installing it.
-    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
-    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
-
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
 
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("hand written\n");
   });
 
-  test("is reported with the path that stopped the compile", async () => {
-    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
-    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
-
+  test("is reported as a path that was already spoken for", async () => {
     const result = await apply(project.root, {
       files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(result.refusals[0]?.code).toBe("PATH_UNMANAGED");
     expect(result.refusals[0]?.message).toContain(path.join(project.root, SKILL));
   });
 
-  test("is never claimed by the manifest, so a later clear cannot delete it", async () => {
-    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
-    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
+  test("is still there after a later clear, because nori never claimed it", async () => {
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
 
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, { files: [] });
 
+    expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("hand written\n");
     expect(await claimedPaths(project.root)).toEqual([]);
   });
 
   test("does not stop the rest of the compile from happening", async () => {
     // Refusing the whole run would let one edited file block every other layer from updating.
-    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
-    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
-
     const result = await apply(project.root, {
       files: [
         { path: SKILL, contents: "generated\n", layer: "alpha" },
@@ -178,7 +221,9 @@ describe("a file nori did not write", () => {
       ],
     });
 
-    expect(await fs.readFile(path.join(project.root, OTHER_SKILL), "utf8")).toBe("also generated\n");
+    expect(await fs.readFile(path.join(project.root, OTHER_SKILL), "utf8")).toBe(
+      "also generated\n",
+    );
     expect(result.written).toEqual([OTHER_SKILL]);
   });
 });
@@ -188,7 +233,9 @@ describe("a generated file the user edited afterwards", () => {
 
   beforeEach(async () => {
     project = await makeTmpProject();
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
     await fs.writeFile(path.join(project.root, SKILL), "generated\nplus my edit\n", "utf8");
   });
 
@@ -197,20 +244,46 @@ describe("a generated file the user edited afterwards", () => {
   });
 
   test("is not overwritten by the next compile", async () => {
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated v2\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated v2\n", layer: "alpha" }],
+    });
 
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe(
       "generated\nplus my edit\n",
     );
   });
 
-  test("is reported so the edit can be promoted upstream rather than silently lost", async () => {
+  test("is reported as an edit, so it can be promoted upstream rather than silently lost", async () => {
     const result = await apply(project.root, {
       files: [{ path: SKILL, contents: "generated v2\n", layer: "alpha" }],
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(result.refusals[0]?.code).toBe("PATH_MODIFIED");
     expect(result.refusals[0]?.message).toContain(path.join(project.root, SKILL));
+  });
+
+  test("is reported even when the layer wanted exactly what was there before", async () => {
+    // Nothing needs writing, so it would be easy to pass over. But the user is now carrying an edit
+    // that no layer knows about, and the run that says nothing is the run that loses it.
+    const result = await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe(
+      "generated\nplus my edit\n",
+    );
+  });
+
+  test("stays claimed while its layer still wants the path, so the report stays precise", async () => {
+    // Releasing the claim here would downgrade the next run's message from "you edited this" to
+    // "something is in the way", which is the less useful of the two.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated v2\n", layer: "alpha" }],
+    });
+
+    expect(await claimedPaths(project.root)).toEqual([SKILL]);
   });
 
   test("is not deleted when its layer goes away", async () => {
@@ -225,6 +298,8 @@ describe("a generated file the user edited afterwards", () => {
     const result = await apply(project.root, { files: [] });
 
     expect(result.kept.map((entry) => entry.path)).toEqual([SKILL]);
+    expect(result.removed).toEqual([]);
+    expect(result.refusals).toEqual([]);
     expect(await claimedPaths(project.root)).toEqual([]);
   });
 
@@ -236,6 +311,7 @@ describe("a generated file the user edited afterwards", () => {
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(result.refusals[0]?.code).toBe("PATH_UNMANAGED");
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe(
       "generated\nplus my edit\n",
     );
@@ -254,7 +330,9 @@ describe("removing what a compile no longer produces", () => {
   });
 
   test("deletes the file and stops claiming it", async () => {
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
 
     const result = await apply(project.root, { files: [] });
 
@@ -264,7 +342,9 @@ describe("removing what a compile no longer produces", () => {
   });
 
   test("takes the directories it created away with it", async () => {
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
 
     await apply(project.root, { files: [] });
 
@@ -272,13 +352,90 @@ describe("removing what a compile no longer produces", () => {
   });
 
   test("leaves a directory that still holds something the user put there", async () => {
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
     const sibling = path.join(project.root, ".claude/skills/foo/notes.md");
     await fs.writeFile(sibling, "mine\n", "utf8");
 
     await apply(project.root, { files: [] });
 
     expect(await fs.readFile(sibling, "utf8")).toBe("mine\n");
+  });
+
+  test("prunes the empty directories below one the user has put a file in", async () => {
+    // The prune walks up from the file it deleted, so it meets directories that are nori's and
+    // directories that are not in the same climb. Only emptiness decides which go.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    const userFile = path.join(project.root, ".claude/notes.md");
+    await fs.writeFile(userFile, "mine\n", "utf8");
+
+    await apply(project.root, { files: [] });
+
+    expect(await fs.readdir(path.join(project.root, ".claude"))).toEqual(["notes.md"]);
+  });
+
+  test("leaves a directory whose last remaining entry is a dotfile", async () => {
+    // git cannot represent an empty directory, so a `.gitkeep` is somebody's deliberate decision.
+    // Deleting it to make a prune succeed trades a cosmetic tidy-up for a functional regression.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    const keep = path.join(project.root, ".claude/skills/foo/.gitkeep");
+    await fs.writeFile(keep, "", "utf8");
+
+    await apply(project.root, { files: [] });
+
+    expect(await fs.readFile(keep, "utf8")).toBe("");
+  });
+
+  test("treats a file the user already deleted as gone rather than as a problem", async () => {
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    await fs.rm(path.join(project.root, SKILL));
+
+    const result = await apply(project.root, { files: [] });
+
+    expect(result.refusals).toEqual([]);
+    expect(await claimedPaths(project.root)).toEqual([]);
+  });
+
+  test("refuses a recorded path the user has replaced with a directory of their own", async () => {
+    // A recursive delete would take the user's file with it and report success. Removing the exact
+    // path that was recorded is the only operation that cannot do that.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    const asDirectory = path.join(project.root, SKILL);
+    await fs.rm(asDirectory);
+    await fs.mkdir(asDirectory);
+    await fs.writeFile(path.join(asDirectory, "mine.md"), "the user's\n", "utf8");
+
+    const result = await apply(project.root, { files: [] });
+
+    expect(await fs.readFile(path.join(asDirectory, "mine.md"), "utf8")).toBe("the user's\n");
+    expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(result.refusals[0]?.code).toBe("PATH_NOT_A_FILE");
+  });
+
+  test("keeps a refused path's claim complete enough to be read back", async () => {
+    // A claim that survives a refusal has to survive it whole. A record rebuilt from the digest
+    // alone loses its layer, and the manifest then fails its own schema on the next run — which
+    // stops every later compile in that folder, for a refusal that was working as intended.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    const asDirectory = path.join(project.root, SKILL);
+    await fs.rm(asDirectory);
+    await fs.mkdir(asDirectory);
+    await apply(project.root, { files: [] });
+
+    const result = await apply(project.root, { files: [] });
+
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_NOT_A_FILE"]);
   });
 
   test("with nothing left to produce, removes everything it owns and nothing else", async () => {
@@ -300,6 +457,7 @@ describe("removing what a compile no longer produces", () => {
       path.join(".nori", "manifest.json"),
       "README.md",
     ]);
+    expect((await fs.readdir(project.root)).sort()).toEqual([".nori", "README.md"]);
   });
 
   test("takes away a shared file it had to create itself, rather than leaving an empty one", async () => {
@@ -310,6 +468,21 @@ describe("removing what a compile no longer produces", () => {
     await apply(project.root, { blocks: [] });
 
     await expect(fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).rejects.toThrow();
+  });
+
+  test("finds a hash-comment block to remove, in a file no layer wants any more", async () => {
+    // By the time a layer is gone, nothing in the request says which comment syntax that file
+    // used. Looking for the wrong sentinels would leave the block behind and report it removed.
+    await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n", "utf8");
+    await apply(project.root, {
+      blocks: [{ path: ".gitignore", style: "hash", layer: "alpha", body: ".claude/skills/" }],
+    });
+
+    await apply(project.root, { blocks: [] });
+
+    expect(await fs.readFile(path.join(project.root, ".gitignore"), "utf8")).toBe(
+      "node_modules/\n",
+    );
   });
 });
 
@@ -325,22 +498,41 @@ describe("writing blocks into a file the user also owns", () => {
   });
 
   test("keeps the prose already in the file, above and below", async () => {
+    const file = path.join(project.root, "CLAUDE.md");
+    await fs.writeFile(file, "rules above\n", "utf8");
+    await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
+    });
+    await fs.appendFile(file, "\nrules below\n", "utf8");
+
+    await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha v2" }],
+    });
+
+    expect(await fs.readFile(file, "utf8")).toBe(
+      "rules above\n\n<!-- BEGIN NORI MANAGED BLOCK: alpha -->\nfrom alpha v2\n" +
+        "<!-- END NORI MANAGED BLOCK: alpha -->\n\nrules below\n",
+    );
+  });
+
+  test("writes its region below prose the file already had", async () => {
     await fs.writeFile(path.join(project.root, "CLAUDE.md"), "my own rules\n", "utf8");
 
     await apply(project.root, {
       blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
     });
 
-    expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toContain(
-      "my own rules\n",
+    expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toBe(
+      "my own rules\n\n<!-- BEGIN NORI MANAGED BLOCK: alpha -->\nfrom alpha\n" +
+        "<!-- END NORI MANAGED BLOCK: alpha -->\n",
     );
   });
 
-  test("writes one block per layer, in the order the layers were stacked", async () => {
-    await apply(project.root, {
+  test("writes the blocks in the order it was given them, not the order the layers are listed", async () => {
+    const result = await apply(project.root, {
       layers: [
-        { name: "alpha", version: "1.0.0" },
         { name: "beta", version: "1.0.0" },
+        { name: "alpha", version: "1.0.0" },
       ],
       blocks: [
         { path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" },
@@ -350,9 +542,37 @@ describe("writing blocks into a file the user also owns", () => {
 
     const text = await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8");
     expect(text.indexOf("from alpha")).toBeLessThan(text.indexOf("from beta"));
+    expect(result.written).toEqual(["CLAUDE.md"]);
   });
 
-  test("records each layer's block separately, so one edit does not condemn the others", async () => {
+  test("writes into every shared file it was given, not just the first", async () => {
+    await apply(project.root, {
+      blocks: [
+        { path: "CLAUDE.md", style: "html", layer: "alpha", body: "for claude" },
+        { path: "AGENTS.md", style: "html", layer: "alpha", body: "for the rest" },
+      ],
+    });
+
+    expect(await fs.readFile(path.join(project.root, "AGENTS.md"), "utf8")).toContain(
+      "for the rest",
+    );
+    expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toContain("for claude");
+  });
+
+  test("uses hash comments in a file that has no markdown to hide them in", async () => {
+    await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n", "utf8");
+
+    await apply(project.root, {
+      blocks: [{ path: ".gitignore", style: "hash", layer: "alpha", body: ".claude/skills/" }],
+    });
+
+    expect(await fs.readFile(path.join(project.root, ".gitignore"), "utf8")).toBe(
+      "node_modules/\n\n# BEGIN NORI MANAGED BLOCK: alpha\n.claude/skills/\n" +
+        "# END NORI MANAGED BLOCK: alpha\n",
+    );
+  });
+
+  test("drops one layer's block from a shared file and leaves the other's in place", async () => {
     await apply(project.root, {
       blocks: [
         { path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" },
@@ -360,11 +580,37 @@ describe("writing blocks into a file the user also owns", () => {
       ],
     });
 
-    const load = await loadCompiledManifest(project.root);
-    if (load.status !== "ok") {
-      throw new Error(`expected a manifest, got ${load.status}`);
-    }
-    expect(load.manifest.files.filter((record) => record.block !== undefined)).toHaveLength(2);
+    await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "beta", body: "from beta" }],
+    });
+
+    const text = await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8");
+    expect(text).toContain("from beta");
+    expect(text).not.toContain("alpha");
+  });
+
+  test("names the layer whose block was edited rather than only the file", async () => {
+    // Hashing each layer's block on its own is what buys this. A per-file hash could only say that
+    // something in the file changed, which does not tell anyone where to promote the edit.
+    await apply(project.root, {
+      blocks: [
+        { path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" },
+        { path: "CLAUDE.md", style: "html", layer: "beta", body: "from beta" },
+      ],
+    });
+    const file = path.join(project.root, "CLAUDE.md");
+    const edited = (await fs.readFile(file, "utf8")).replace("from beta", "from beta, edited");
+    await fs.writeFile(file, edited, "utf8");
+
+    const result = await apply(project.root, {
+      blocks: [
+        { path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha v2" },
+        { path: "CLAUDE.md", style: "html", layer: "beta", body: "from beta v2" },
+      ],
+    });
+
+    expect(result.refusals[0]?.message).toContain("beta");
+    expect(result.refusals[0]?.message).not.toContain("alpha");
   });
 
   test("refuses the file when the user edited inside one of the blocks", async () => {
@@ -381,6 +627,7 @@ describe("writing blocks into a file the user also owns", () => {
 
     expect(await fs.readFile(file, "utf8")).toBe(edited);
     expect(result.refusals.map((refusal) => refusal.path)).toEqual(["CLAUDE.md"]);
+    expect(result.refusals[0]?.code).toBe("BLOCK_MODIFIED");
   });
 
   test("refuses a block bearing its sentinels that it has no record of writing", async () => {
@@ -396,6 +643,7 @@ describe("writing blocks into a file the user also owns", () => {
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual(["CLAUDE.md"]);
+    expect(result.refusals[0]?.code).toBe("BLOCK_UNMANAGED");
     expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toContain(
       "from nowhere",
     );
@@ -412,6 +660,7 @@ describe("writing blocks into a file the user also owns", () => {
       blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
     });
 
+    expect(result.refusals[0]?.code).toBe("BLOCK_MALFORMED");
     expect(result.refusals[0]?.message).toContain(path.join(project.root, "CLAUDE.md"));
   });
 
@@ -421,9 +670,29 @@ describe("writing blocks into a file the user also owns", () => {
       blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
     });
 
-    await apply(project.root, { blocks: [] });
+    const result = await apply(project.root, { blocks: [] });
 
     expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toBe("my own rules\n");
+    expect(result.removed).toEqual(["CLAUDE.md"]);
+  });
+
+  test("does not take an edited block away with its layer", async () => {
+    // Dropping a layer is not consent to discard what was written inside its block. Unlike a whole
+    // file, a block cannot be handed back — leaving its sentinels unclaimed would refuse the file
+    // forever — so nori keeps the claim and keeps saying what happened.
+    await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
+    });
+    const file = path.join(project.root, "CLAUDE.md");
+    const edited = (await fs.readFile(file, "utf8")).replace("from alpha", "my own wording");
+    await fs.writeFile(file, edited, "utf8");
+
+    const result = await apply(project.root, { blocks: [] });
+
+    expect(await fs.readFile(file, "utf8")).toBe(edited);
+    expect(result.refusals.map((refusal) => refusal.path)).toEqual(["CLAUDE.md"]);
+    expect(result.kept).toEqual([]);
+    expect(await claimedPaths(project.root)).toEqual(["CLAUDE.md"]);
   });
 });
 
@@ -439,16 +708,32 @@ describe("a desired path that does not belong to the project", () => {
   });
 
   test.each([
-    ["climbing out of the project", "../escaped.md"],
-    ["naming somewhere else outright", path.join(path.sep, "tmp", "escaped.md")],
-    ["reaching the parent through a subdirectory", ".claude/../../escaped.md"],
-  ])("is refused when it is %s", async (_label, escaping) => {
+    ["climbing out of the project", () => "../escaped.md"],
+    [
+      "naming somewhere else outright",
+      (root: string) => path.join(path.dirname(root), `${path.basename(root)}-escaped.md`),
+    ],
+    ["reaching the parent through a subdirectory", () => ".claude/../../escaped.md"],
+  ])("is refused when it is %s", async (_label, build) => {
+    const escaping = build(project.root);
+
     const result = await apply(project.root, {
       files: [{ path: escaping, contents: "no\n", layer: "alpha" }],
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual([escaping]);
+    expect(result.refusals[0]?.code).toBe("PATH_ESCAPES_PROJECT");
     expect(result.written).toEqual([]);
+    await expect(fs.stat(path.resolve(project.root, escaping))).rejects.toThrow();
+  });
+
+  test("is refused for a shared file too, not only a file nori would own", async () => {
+    const result = await apply(project.root, {
+      blocks: [{ path: "../CLAUDE.md", style: "html", layer: "alpha", body: "no" }],
+    });
+
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_ESCAPES_PROJECT"]);
+    await expect(fs.stat(path.join(path.dirname(project.root), "CLAUDE.md"))).rejects.toThrow();
   });
 
   test("does not reject a file whose name merely starts with dots", async () => {
@@ -487,6 +772,7 @@ describe("when a file cannot be written at all", () => {
     });
 
     expect(result.refusals.map((refusal) => refusal.path)).toEqual([SKILL]);
+    expect(result.refusals[0]?.code).toBe("PATH_UNWRITABLE");
     expect(await claimedPaths(project.root)).toEqual([OTHER_SKILL]);
   });
 });
@@ -496,6 +782,9 @@ describe("a manifest that cannot be trusted", () => {
 
   beforeEach(async () => {
     project = await makeTmpProject();
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
   });
 
   afterEach(async () => {
@@ -503,7 +792,6 @@ describe("a manifest that cannot be trusted", () => {
   });
 
   test("stops the compile rather than writing over files it can no longer account for", async () => {
-    await apply(project.root, { files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }] });
     await fs.writeFile(path.join(project.root, ".nori", "manifest.json"), "{ not json", "utf8");
 
     const outcome = await applyOutputs({
@@ -516,5 +804,39 @@ describe("a manifest that cannot be trusted", () => {
 
     expect(outcome.ok).toBe(false);
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("generated\n");
+  });
+
+  test("leaves the unreadable manifest exactly as it found it", async () => {
+    const file = path.join(project.root, ".nori", "manifest.json");
+    await fs.writeFile(file, "{ not json", "utf8");
+
+    await applyOutputs({
+      root: project.root,
+      layers: [{ name: "alpha", version: "1.0.0" }],
+      agents: ["claude"],
+      files: [],
+      blocks: [],
+    });
+
+    expect(await fs.readFile(file, "utf8")).toBe("{ not json");
+  });
+
+  test("stops for a manifest written by a newer nori, saying so", async () => {
+    const file = path.join(project.root, ".nori", "manifest.json");
+    const existing = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+    await fs.writeFile(file, JSON.stringify({ ...existing, manifestVersion: 99 }), "utf8");
+
+    const outcome = await applyOutputs({
+      root: project.root,
+      layers: [{ name: "alpha", version: "1.0.0" }],
+      agents: ["claude"],
+      files: [],
+      blocks: [],
+    });
+
+    if (outcome.ok) {
+      throw new Error("expected the compile to stop");
+    }
+    expect(outcome.code).toBe("MANIFEST_TOO_NEW");
   });
 });

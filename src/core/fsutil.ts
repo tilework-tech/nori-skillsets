@@ -38,22 +38,26 @@ const writeTarget = async (destination: string): Promise<string> => {
 };
 
 /**
- * Writes JSON by rendering to a sibling temp file and renaming over the target.
+ * Writes text by rendering to a sibling temp file and renaming over the target.
  *
  * The temp file must share a directory with the target so the rename stays within one filesystem,
  * and the contents are flushed before the rename so a crash cannot leave a correctly-named but
- * truncated file.
+ * truncated file. Because every individual write is all-or-nothing, a crash part way through a set
+ * of files leaves each one either entirely old or entirely new, which is what makes a journal
+ * unnecessary.
+ *
+ * The async `writeFile` is deliberate: the sync one silently drops `flush` when handed a string,
+ * on every Node since 20.11 (nodejs/node#60552).
  */
-export const writeJsonAtomic = async (destination: string, value: unknown): Promise<void> => {
+export const writeTextAtomic = async (destination: string, contents: string): Promise<void> => {
   const file = await writeTarget(destination);
-  const data = `${JSON.stringify(value, null, 2)}\n`;
   const tmp = path.join(
     path.dirname(file),
     `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`,
   );
 
   try {
-    await fs.writeFile(tmp, data, { encoding: "utf8", flush: true });
+    await fs.writeFile(tmp, contents, { encoding: "utf8", flush: true });
     await fs.rename(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true });
@@ -62,6 +66,9 @@ export const writeJsonAtomic = async (destination: string, value: unknown): Prom
     throw new Error(`could not write ${destination}: ${(err as Error).message}`, { cause: err });
   }
 };
+
+export const writeJsonAtomic = async (destination: string, value: unknown): Promise<void> =>
+  writeTextAtomic(destination, `${JSON.stringify(value, null, 2)}\n`);
 
 /**
  * Reads a JSON file, distinguishing the three ways it can fail to produce a value.

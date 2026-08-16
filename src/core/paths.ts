@@ -28,6 +28,35 @@ export const configPath = (env: NodeJS.ProcessEnv = process.env): string =>
   path.join(noriHome(env), "config.json");
 
 /**
+ * Where nori keeps its own state inside a project it has compiled into.
+ *
+ * Deliberately takes the project root rather than an env, and is therefore not redirectable by
+ * `NORI_HOME`: this state has to travel with the folder. A global table keyed on the absolute path
+ * answers for the wrong directory the moment anyone runs `cp -r`, adds a worktree, or moves a
+ * checkout, which is the failure spec §3.4 chose folder-local storage to avoid.
+ *
+ * The directory ignores itself — see {@link saveCompiledManifest} — rather than appending to the
+ * user's own `.gitignore`, following pytest, mypy, husky and Next.js.
+ */
+export const compiledStateDir = (root: string): string => path.join(root, ".nori");
+
+export const compiledManifestPath = (root: string): string =>
+  path.join(compiledStateDir(root), "manifest.json");
+
+/**
+ * Whether `target` names something strictly beneath `root`.
+ *
+ * `rel.startsWith("..")` is the obvious predicate and it is wrong: `path.relative` produces
+ * `"..foo"` for a legitimate file named `..foo`, so a real path gets rejected. Testing for the
+ * separator is what distinguishes the two. `isAbsolute` is not redundant either — a Windows drive
+ * change makes `path.relative` return the target unchanged, and nothing else here catches that.
+ */
+export const isInsideProject = (root: string, target: string): boolean => {
+  const rel = path.relative(root, target);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+};
+
+/**
  * Resolves a single unit's directory, refusing anything that would land outside the cache.
  *
  * This check is deliberately independent of {@link validateUnitName}: this is the join site where
