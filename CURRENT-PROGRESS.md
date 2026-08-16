@@ -51,6 +51,10 @@ verbs that depend on neither the registrar nor the compiler.
   rename, or the subcommand-help branch each makes the test named for it fail.
 - Noridocs for the root and every `src/` folder; README covering the agent-facing contract and
   the v1 upgrade story.
+- **CI**, which the repo had none of. Two jobs, because the two Node claims differ: lint/test/build
+  run on 20.19 and 22 (vite requires `^20.19.0 || >=22.12.0`), while a separate job builds on 22
+  and then runs the _built CLI_ on 20.10 — the only thing `engines` actually constrains. It also
+  asserts the pinned floor matches `package.json`, and that the tarball carries no test files.
 
 ### Decisions taken (and what they cost)
 
