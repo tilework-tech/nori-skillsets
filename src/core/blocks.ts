@@ -249,10 +249,10 @@ export const parseBlocks = (
   return { ok: true, blocks: result.blocks.map(({ name, body }) => ({ name, body })) };
 };
 
-/** A body's lines, without the empty one a trailing newline would otherwise produce. */
+/** A body's lines, without the empty ones a trailing newline would otherwise produce. */
 const bodyLines = (body: string): Array<string> => {
   const lines = body.split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
+  while (lines.length > 0 && lines[lines.length - 1] === "") {
     lines.pop();
   }
   return lines;
@@ -265,6 +265,11 @@ const bodyLines = (body: string): Array<string> => {
  * or every block refuses itself on the run after it was written. They do not agree by default:
  * compiled text ends with a newline, and reading it back cannot recover one because the closing
  * sentinel is on its own line. Hashing this instead of the raw body is what closes that.
+ *
+ * *Every* trailing blank line goes, not just the last, because this has to be a fixed point.
+ * Dropping one turns `"a\n\n"` into `"a\n"` on the way in and `"a"` on the way out, which is a
+ * digest the reader can never reproduce — and a body built by joining sections with a blank line
+ * and terminating with a newline is the ordinary shape, not an unusual one.
  */
 export const canonicalBody = (body: string): string => bodyLines(body).join("\n");
 
@@ -289,6 +294,17 @@ export const spliceBlocks = (
   const pattern = SENTINEL_PATTERNS[style];
   const wanted = new Set<string>();
   for (const block of desired) {
+    // A sentinel is matched by a pattern that stops at whitespace, so a name carrying any would be
+    // written and then never recognised: the file would read as having no region, and every run
+    // would append another copy with nothing to show for it. Refusing here means a caller cannot
+    // reach that state by forgetting to validate a name first.
+    if (block.name === "" || /\s/.test(block.name)) {
+      return malformed(
+        fileName,
+        `the block name ${JSON.stringify(block.name)} could not be read back from a sentinel; ` +
+          "layer names must not be empty or contain whitespace",
+      );
+    }
     if (wanted.has(block.name)) {
       return malformed(fileName, `the block for "${block.name}" was asked for more than once`);
     }

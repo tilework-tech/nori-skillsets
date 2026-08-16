@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { parseBlocks, spliceBlocks } from "./blocks.js";
+import { canonicalBody, parseBlocks, spliceBlocks } from "./blocks.js";
 
 const BEGIN_ALPHA = "<!-- BEGIN NORI MANAGED BLOCK: alpha -->";
 const END_ALPHA = "<!-- END NORI MANAGED BLOCK: alpha -->";
@@ -455,5 +455,28 @@ describe("reading back what was written", () => {
     expect(parsed(`${BEGIN_ALPHA}\nhello\n${END_ALPHA}`)).toEqual([
       { name: "alpha", body: "hello" },
     ]);
+  });
+});
+
+describe("a body that ends in a blank line", () => {
+  test("survives a write-then-read round trip with the same canonical form", () => {
+    // The obvious way to build an instruction block is to join per-layer sections with a blank line
+    // and terminate with a newline. Callers hash the canonical form on the way in and hash what
+    // `parseBlocks` hands back on the way out, so a canonical form the reader cannot reproduce means
+    // the block reports itself as edited on the very next run, and can then never be rewritten or
+    // removed.
+    const written = spliced("", [{ name: "alpha", body: "hello\n\n" }]);
+
+    const readBack = parsed(written)[0] as { name: string; body: string };
+    expect(canonicalBody(readBack.body)).toBe("hello");
+    expect(canonicalBody("hello\n\n")).toBe("hello");
+  });
+});
+
+describe("a layer name the sentinel pattern could never read back", () => {
+  test("is refused rather than written into a file it would silently duplicate in", () => {
+    // A sentinel carrying a space never matches on the next read, so the file reads as having no
+    // region at all and a second copy is appended — for ever, with no refusal to show for it.
+    expect(refusal("", [{ name: "my layer", body: "hi" }]).code).toBe("BLOCK_MALFORMED");
   });
 });

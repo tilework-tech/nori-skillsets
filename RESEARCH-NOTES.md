@@ -1202,3 +1202,263 @@ and the alternative is a second ownership ledger with its own drift problem.
   The sentinel already names the layer, the manifest already records the version and sha, and the
   block body is whatever the caller hands over, so `switch` can add a header without this module
   changing. Deferred to the increment that has a commit sha to put in one.
+
+---
+
+## 2026-08-16 — Increment 4: the cache IR, templating, the layer compiler, and `switch`/`layer`/`unlayer`/`clear`
+
+Increment 3 built the write half and left `applyOutputs` with no caller. This increment is the read
+half — spec §5.5 and all of §6 — plus the four verbs that drive it. Six things the spec leaves open
+had to be decided here rather than deferred again, because the compiler is the first thing that
+touches each of them.
+
+### The cache IR tree, settled
+
+Never drawn anywhere. The transcript pins two constraints (line 1354: the cache holds the
+"intermediate representation, with template markers and so on"; line 1139: it is "the _published
+version_, i.e. what you'd get from an npm install", explicitly not a git checkout) and spec §5.3
+pins a third: the entry is "repo source + deps materialized inline, with `nori.json` still recording
+the dep refs".
+
+Settled as a mirror of the §2.1 repo layout, plus the two trees materialization needs:
+
+```
+~/.nori/skillsets/<name>/
+  nori.json                                  # the unit's own manifest, §3.1
+  AGENTS.md                                  # agent-neutral instruction text, template markers unresolved
+  inlined-skills/<skill>/SKILL.md            # §2.1, authored inside this skillset
+  inlined-subagents/<sub>/SUBAGENT.md        # §2.1
+  commands/<command>.md                      # §6.2 names commands as a merged directory
+  skills/<skill>/{SKILL.md,nori.json}        # §5.3 materialized deps, mirroring the repo's top-level tree
+  subagents/<sub>/{SUBAGENT.md,nori.json}    # §5.3
+```
+
+Why this shape and not v1's flat `skills/`/`subagents/`: it makes §5.1's "IR → repo layout"
+transform, which is described nowhere, into the rule **"drop `skills/` and `subagents/`"**. Every
+other path is byte-identical between the cache and the repo. `submit` then needs no knowledge of
+which directories were materialized — the two tree names carry it — where the alternative (dropping
+deps into `inlined-*` and telling them apart by cross-referencing `nori.json`'s dependency keys)
+makes a rename in one place silently reclassify content in another.
+
+Cost, recorded rather than hidden: a skillset cannot author an inlined skill whose name collides
+with one of its own materialized deps. That is the same name occupying one slot in the compiled
+output either way, so the collision was always going to be reported; this makes it reportable one
+step earlier.
+
+`commands/` is not `inlined-commands/` because a command is not a publishable unit type in §2.1 —
+there is no top-level `commands/` tree in the repo for one to be promoted to, so "inlined" would
+name a distinction that does not exist.
+
+### Templating: v1's engine, minus the parts §6.5 forbids
+
+v1's `src/cli/features/template.ts` is 509 lines and does more than §6.5 permits to survive: block
+sections `{{#claude}}…{{else codex}}…{{else}}…{{/}}`, inline `{{claude X}}{{codex Y}}`, near-miss
+warnings, unclosed-section recovery, and four path placeholders (`skills_dir`, `profiles_dir`,
+`commands_dir`, `install_dir`). Spec §6.5 says keep "agent conditionals plus a small fixed set of
+hardcoded variables. No loops, no includes, no user-defined variables."
+
+Carried: block conditionals, inline conditionals, `{{else}}`, negation `{{^agent}}`, and the
+backtick escape (`` `{{skills_dir}}` `` stays literal). The escape is load-bearing and the reason is
+external: every template engine that runs before the markdown parser has the same bug, and Jekyll's
+is the canonical one — code fences do **not** protect Liquid tags, which is why `{% raw %}` exists
+(jekyll/jekyll#2002, #814, #6658). Handlebars answers it with `\{{…}}` plus `{{{{raw}}}}` blocks;
+Mustache answers it with stateful set-delimiter tags, which its own spec motivates by "languages
+like TeX, where double-braces may occur in the text". v1 picked the backtick form, which is the one
+that reads naturally in markdown, and it stays.
+
+Dropped: `profiles_dir` and `install_dir`, which named v1 concepts v2 does not have. The variable
+set is `skills_dir`, `subagents_dir`, `commands_dir`, `project_dir`, `skillsets_dir`.
+
+**A variable with no value on a target expands to nothing and is reported**, rather than expanding
+to a plausible path. Codex and Cursor have no commands directory, so `{{commands_dir}}` has no
+honest answer for them, and §6.6 forbids inventing one. This is the same rule the agent table
+already applies to `null` locations.
+
+### Two agents can share one output path, and the template pass is where that is resolved
+
+Codex and Cursor both read a root `AGENTS.md` (agents.ts rows, confirmed against both vendors'
+current docs). Compiling per agent and handing both results to `applyOutputs` produces two
+`DesiredBlock`s with the same `(path, layer)`, which `spliceBlocks` refuses outright with
+`BLOCK_MALFORMED` — so this is not a stylistic question, it is a precondition the compiler must
+satisfy.
+
+Resolved by templating **per audience** rather than per agent: the unit of compilation is an output
+path plus the set of agents that read it, and a conditional matches when _any_ member of that set
+matches. For every single-reader path the set is a singleton and the semantics are exactly v1's.
+For a shared `AGENTS.md` it means content marked `{{#codex}}` reaches a file Cursor also reads,
+which is a true statement about the file rather than a compromise — the two agents share a file
+because they agreed to, and no branch of the template can be delivered to one of them alone.
+
+The alternative — refusing when two agents' expansions differ — was rejected because a single
+`{{#codex}}` anywhere in a skillset would then make `agents = [codex, cursor]` uncompilable.
+
+### Selection: highest-wins for versioned units, last-wins for everything else
+
+§6.2 states two rules that look like they conflict. "Directories (`skills/`, `subagents/`,
+`commands/`): union across layers, last-wins on name collision" and "Version conflicts across
+layers … Selection is **highest-wins**". They are reconciled by what carries a version: a skill or
+subagent is a versioned unit with its own `nori.json`, so highest-wins applies and the manifest's
+`selected` records whose floor lost; a command is a bare markdown file with no version, so last-wins
+is the only rule available. A tie on version falls back to last-wins, which keeps §6.2's stated
+default reachable.
+
+A selected skill comes from the winning layer **whole**. Merging files across two layers' copies of
+the same skill would produce a version that neither layer tested and that no `nori.lock` describes.
+
+Go's MVS is the shape (max of the minimums), and Go is also the cautionary tale for the reporting
+half. `go mod why` explains why a _package_ is needed and never why a _version_ was selected;
+golang/go#28800 asked for exactly that and was closed without shipping it, leaving the documented
+workaround "use `go mod graph` … then `go mod why`". golang/go#27900 is the same gap from the other
+side. Eight years of that says: **emit the losing floor at resolution time**, because it cannot be
+cheaply reconstructed afterwards. `selected[unit].floors` is where it goes, and the compile report
+names it inline.
+
+Kustomize supplies the complementary lesson: `may not add resource with an already registered id:
+…` names the colliding resource and never the two overlays that contributed it, which is why every
+report of it is somebody grepping for the second one. **A collision message names both layers.**
+
+### Prior art for the union itself
+
+| system           | granularity                 | on collision                       | reported?            |
+| ---------------- | --------------------------- | ---------------------------------- | -------------------- |
+| OCI image layers | file; dirs merge attrs only | last layer wins, unlink + recreate | no                   |
+| overlayfs        | file; dirs merge            | upper wins                         | no                   |
+| Nix `buildEnv`   | file; dirs merge            | abort                              | yes, per pair        |
+| GNU Stow         | file, with dir folding      | abort, after a whole-tree pre-scan | yes, batched         |
+| Home Manager     | file                        | abort before any write             | yes                  |
+| Kustomize        | resource identity           | abort                              | yes, under-specified |
+| chezmoi          | file                        | no layering by design              | —                    |
+
+The split is clean: silent last-wins (union filesystems) versus hard fail (package environments).
+Spec §6.2 asks for a third thing — proceed _and_ report — which is the right call for prose that a
+fuzzy reader consumes, where a missing skill degrades an answer rather than breaking a build.
+
+Two details worth stealing. Stow collects every conflict in a pre-scan and writes nothing if any are
+found, which is the shape `applyOutputs` deliberately does **not** take (per-path refusals, run
+continues) — the difference is that Stow's target is a live `$HOME` where a half-applied state is
+unrecoverable, whereas here every refusal leaves the user's own file exactly where it was. Nix's
+`nix profile` collision message is the best available example of the _other_ failure: it tells the
+user to run a deprecated `nix-env` command that does not exist in their workflow (NixOS/nix#6406).
+Every collision message here names an action runnable with the verbs that exist.
+
+### Capability-gap reporting
+
+`@babel/preset-env`'s `debug: true` is the format worth copying: it echoes the **resolved** target
+set separately from the query, then lists each item annotated with the subset of targets that caused
+it, then closes with an explicit "none were added" line rather than silence. browserslist does the
+same echo-the-resolved-set trick. esbuild is the opposite pole — a hard error per site, quoting the
+whole resolved target list — and its most-filed complaint is that the offending syntax came from a
+dependency the user never wrote, which is the same shape as a capability gap coming from a layer
+the user merely layered.
+
+So: report per target, count per capability, name the layer that supplied the dropped content, and
+say nothing when a target drops nothing.
+
+**Gaps are reported only for content that exists.** No layer can ship MCP, hooks or a statusline
+until the IR reader reads them, so listing those as "dropped" would be reporting on the absence of a
+feature rather than on a degradation.
+
+### Agent facts re-verified for this increment
+
+- **Claude Code strips block-level HTML comments from `CLAUDE.md` before injecting it**, and this is
+  now documented outright on the memory page ("Use them to leave notes for human maintainers without
+  spending context tokens on them. Comments inside code blocks are preserved."). This is the
+  justification increment 3 assumed for the `html` sentinel style, and it now has a primary source.
+  It is documented for `CLAUDE.md` and `MEMORY.md` only — **not** for `SKILL.md`, agent files, or
+  either of the other two vendors, so a sentinel or provenance header anywhere else costs its tokens.
+  An open issue (anthropics/claude-code#83899) asserts the opposite; the docs postdate it.
+- **Claude Code has merged custom slash commands into skills.** `.claude/commands/*.md` still works
+  and still keys off the file name, and a skill wins a name collision against a command. The old
+  subdirectory namespacing (`frontend/component.md` → `/frontend:component`) is gone from the docs
+  and could not be confirmed, so nothing should depend on it.
+- **`name` in a Claude Code `SKILL.md` is optional and does not route** — the directory name does.
+  But the Agent Skills spec and Cursor both require `name` to match the parent directory. Compiled
+  output must therefore keep frontmatter and directory name in agreement, which copying a skill
+  directory verbatim does for free. Nothing here rewrites frontmatter.
+- **Cursor reads `.claude/skills/` and `.codex/skills/` as well as its own.** Compiling for both
+  Claude and Cursor therefore puts two copies of every skill in front of Cursor. Recorded as an open
+  question rather than acted on: deduplicating means the agent table stops describing where an agent
+  reads from and starts encoding pairwise interactions between rows.
+- **Codex's skill listing budget is 2% of the context window, or 8,000 characters when unknown**,
+  which openai/codex#24299 measures as a hard 5,440 characters — descriptions start truncating past
+  roughly 20 skills, and Codex has no per-skill opt-out. A layer stack that compiles to more than
+  ~20 skills is silently degraded by the agent itself, which is outside what this tool can report.
+- **Codex subagents are TOML with required `name`, `description` and `developer_instructions`.** The
+  agent table already records the format difference; converting markdown subagents to TOML is not in
+  this increment, so a subagent compiled for Codex is a capability gap, not a translation.
+
+### Three latent defects in increment 3's code, reproduced before being fixed
+
+Found by reading the write half against what a compiler would actually hand it. Each was reproduced
+against the built modules first.
+
+- **`canonicalBody` is not idempotent, so a body ending in a blank line refuses itself for ever.**
+  It strips exactly one trailing newline, so `"hello\n\n"` becomes `"hello\n"` — but the reader gets
+  `"hello\n"` back from `parseBlocks` and canonicalises it to `"hello"`. The two digests can never
+  agree, and after the first write the block can be neither updated nor cleared. This is the same
+  defect the pre-PR review fixed once for a _single_ trailing newline; the two-newline case survived
+  because no test had one. It matters now because joining per-layer sections with `"\n\n"` and
+  terminating with `"\n"` is the obvious way to build an instruction block. Fixed at the root by
+  making the canonical form drop _every_ trailing blank line, which makes it a fixed point.
+- **A layer name containing whitespace appends a duplicate block on every run.** The sentinel
+  pattern captures `(\S+)`, so a sentinel written for `my layer` never matches on read-back;
+  `parseBlocks` reports no blocks, nothing fires `BLOCK_UNMANAGED` because there is nothing on disk
+  to iterate, and the append branch runs again, for ever. `validateUnitName` already forbids
+  whitespace, so the fix is to make the block engine reject a name it cannot read back rather than
+  trusting every caller to have validated first.
+- **An empty `layer`, or an empty layer `name`/`version`, permanently wedges the folder.** The
+  schemas say `z.string().min(1)`, but `z.infer` erases refinements, so `layer: ""` type-checks, and
+  `saveCompiledManifest` writes whatever object it is handed. The next `loadCompiledManifest` fails
+  `MANIFEST_INVALID`, every later compile aborts before writing anything, and the only remedy is
+  deleting the file by hand. Fixed by validating on save: the manifest is parsed by its own schema
+  before it is written, so an invalid record throws at the point the bug is, not three runs later in
+  a different command.
+
+### Decisions taken for increment 4
+
+- The cache IR tree is the repo layout plus `skills/` and `subagents/` for materialized deps, and
+  the §5.1 transform is "drop those two".
+- Templating is per _audience_ — the set of agents that read an output path — not per agent.
+- The variable set is closed at five names; a variable with no value on a target expands to nothing
+  and is reported.
+- Skills and subagents select highest-wins by version with the losing floor recorded; commands and
+  any unversioned file are last-wins. Ties fall back to last-wins. `--strict` errors instead of
+  selecting, per §6.2.
+- A selected skill comes from one layer whole; files are never merged across two copies of it.
+- The provenance header §6.2 asks for is one comment line carrying `<layer>@<version>` at the top of
+  the block body, settling open question 9. The sentinel already names the layer, so the version is
+  the only new information, and a longer header would cost tokens on the two targets that do not
+  strip comments.
+- **Refusals do not fail the command.** `applyOutputs` returns `ok: true` with a populated
+  `refusals` list, and a refusal is the designed outcome of §6.4, not an error. Exiting non-zero for
+  an expected outcome teaches a caller to write `|| true`, which then also swallows the failures
+  that matter — the same argument increment 2 used for `config get` of an unset key. The count is
+  printed loudly on stderr and the array is in the `--json` payload.
+- **The `.gitignore` block is deferred**, and this is the one deferral in this increment that leaves
+  a spec line (§6.3) unimplemented. Reason: it is the only thing here that writes into a file the
+  user has committed, and the research turned up two credible alternatives to the root-file block
+  that had not been weighed — a nested `<dir>/.gitignore` containing `*`, which pytest and husky both
+  ship and which works without owning the parent directory, and `.git/info/exclude`, which `ruler`
+  offers as `--gitignore-local` precisely to avoid dirtying a tracked file. Root-file management has
+  a well-documented complaint history (iterative/dvc#7815 rewrites an entry a directory pattern
+  already covered, #1714 asks for an opt-out, #5213 asks for a delimited section, #3561 accumulates
+  duplicates) and one hard constraint that decides the design: git cannot re-include anything under
+  an excluded directory, so a directory-shaped rule forecloses negation for ever. The rule that does
+  fall out cleanly and should survive the next increment: **ignore paths nori owns outright, never a
+  path it only holds a block in** — ignoring `CLAUDE.md` because nori writes part of it would be
+  wrong.
+
+### Deliberately not adopted
+
+- **v1's `resetManagedDir`** — delete everything in the destination that is not a dotfile, then
+  re-copy. It is why v1 needs no per-file tracking, and it is exactly the silent data loss §6.3
+  forbids: a hand-written skill in `.claude/skills/` does not survive it. The manifest-claim model
+  replaces it wholesale.
+- **v1's instruction-file assembly**, which passes user content as the _replacement string_ of
+  `String.replace`. `$&`, `` $` ``, `$'` and `$n` in a skillset are interpreted, and the researcher
+  reproduced a file that grows on every install as `$&` re-expands the previous block into the new
+  one. v2 never builds text by regex replacement.
+- **v1's `skillResolver`**, which is dead code implementing _maximal_ selection, and whose live
+  replacement discards declared version ranges entirely and installs `dist-tags.latest`.
+- **A pre-scan that aborts the whole run on any collision** (Stow, Home Manager, Nix). Increment 3
+  already settled per-path refusals, and a collision here is resolved rather than fatal.

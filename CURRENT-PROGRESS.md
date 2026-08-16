@@ -16,7 +16,7 @@ architecture lives in the `docs.md` noridocs.
 | `config`                                                    | done (one key: `agents`)      |
 | `init`, `fork`                                              | not started                   |
 | `status`, `explain <path>`                                  | not started                   |
-| `switch`, `layer`, `unlayer`, `clear`                       | write half built, unwired     |
+| `switch`, `layer`, `unlayer`, `clear`                       | done                          |
 | `edit`                                                      | not started                   |
 | `login`, `logout`, `search`                                 | not started (needs registrar) |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar) |
@@ -361,6 +361,167 @@ deleted-file case when it also covers "the last of nori's blocks came out of a f
 
 ---
 
+## Increment 4 — 2026-08-16 — the cache IR, templating, the layer compiler, and `switch`/`layer`/`unlayer`/`clear`
+
+The read half of the compile pipeline, and the four verbs that drive it. Increment 3 left
+`applyOutputs` with no caller; this is the caller. Spec §5.5 and all of §6 are now implemented, and
+the client's local half — the part §14 says to build first — does something end to end for the first
+time.
+
+### Delivered
+
+- **`src/core/skillset.ts`** — reads `~/.nori/skillsets/<name>/` into an in-memory IR. The tree was
+  undescribed anywhere and is settled here as the §2.1 repo layout (`nori.json`, `AGENTS.md`,
+  `inlined-skills/`, `inlined-subagents/`, `commands/`) plus top-level `skills/` and `subagents/`
+  for §5.3's materialized dependencies — which makes §5.1's "IR → repo layout" transform the rule
+  **"drop those two trees"** and gives `submit` a test it can apply without cross-referencing
+  `nori.json`. `CLAUDE.md` is read as a fallback and reported when both exist.
+- **`src/core/template.ts`** — §6.5's closed language: block and inline agent conditionals, `{{else}}`,
+  negation, five path variables, backtick escaping, and nothing else. Expansion runs against an
+  **audience** rather than one agent.
+- **`src/core/compile.ts`** — merges an ordered stack into one `ApplyRequest` per target set:
+  highest-wins selection with the losing floor recorded, collisions reported naming both layers,
+  per-target capability gaps, and `describeReport` for the human form.
+- **`src/commands/stack.ts`** — `switchStack`, `addLayer`, `removeLayer`, `clearStack` over one
+  shared read-change-resolve-compile-apply path, so removal is not a separate code path from
+  writing. The stack is folder-local, in the compiled manifest.
+- **`src/cli/run.ts`** — the four verbs, each with `--project`, repeatable `--agent`, `--strict` and
+  `--json`. `Io` gained `cwd`.
+- **`compiled.ts` gained `selected`**, the §3.4 field recording what each versioned unit resolved to
+  and which layer's floor lost.
+- **527 tests**, lint and build clean, and the built CLI smoke-tested through switch → clear →
+  restore against a project with a hand-written `CLAUDE.md`. Fourteen behaviours were
+  mutation-checked; all fourteen are caught by the test named for them.
+
+### Decisions taken (and what they cost)
+
+- **The cache tree mirrors the repo tree.** Cost: a skillset cannot author an inlined skill whose
+  name collides with one of its own materialized dependencies. That name occupies one slot in the
+  compiled output either way, so the collision was always going to be reported; this reports it a
+  step earlier, where the two copies are still distinguishable. The authored copy wins.
+- **Templating is per audience, not per agent.** Codex and Cursor share a root `AGENTS.md`, so a
+  shared file has two readers and no branch of it can be delivered to one of them alone. Cost: a
+  variable whose value differs across the audience — `{{skills_dir}}` for exactly that pair —
+  expands to nothing and is reported, because picking one reader's value would put a path in front
+  of an agent that cannot use it.
+- **Selection is highest-wins for anything carrying a version, last-wins for anything that does
+  not**, which is how §6.2's two apparently conflicting rules reconcile. Ties fall back to
+  last-wins rather than becoming a third rule. A selected skill comes from the winning layer whole;
+  merging two layers' copies would produce a version neither author tested.
+- **The provenance header §6.2 asks for is one comment line carrying `<layer>@<version>`**, settling
+  open question 9. The sentinel already names the layer, so the version is the only new
+  information, and Claude Code strips block-level HTML comments from `CLAUDE.md` — now confirmed
+  against its own documentation — so it costs nothing there.
+- **Refusals do not fail the command.** A refusal is the designed outcome of §6.4, not an error, and
+  a non-zero exit for an expected outcome teaches a caller to write `|| true`, which then also
+  swallows the failures that matter. The count is loud on stderr and the array is in `--json`.
+- **Capability gaps are reported only for content that exists**, so no target is told it lost
+  something no layer was carrying. A subagent for Codex is a gap rather than a translation: Codex
+  reads TOML with required keys nori has nowhere to get, and a markdown file in `.codex/agents/`
+  would look installed and never be read.
+- **A malformed `nori.json` on a directly-addressed skillset is a refusal**, where one on a unit
+  inside it is a degradation. The compiled manifest records a layer's version, so a layer that
+  cannot say what version it is has nothing to record. This settles the case increment 1 deferred.
+- **The `.gitignore` block (§6.3) is deferred**, and it is the one spec line this increment leaves
+  unimplemented. It is the only thing here that writes into a file the user has committed, and the
+  research turned up two credible alternatives that had not been weighed — a nested `<dir>/.gitignore`
+  containing `*`, which pytest and husky both ship and which needs no ownership of the parent, and
+  `.git/info/exclude`. The rule that does fall out cleanly and should survive: ignore paths nori owns
+  outright, never a path it merely holds a block in.
+
+### Fixed at the root, in increment 3's code, before anything was built on it
+
+Each was reproduced against the built modules first, and each now fails when the fix is reverted.
+
+- **`canonicalBody` was not a fixed point, so a block body ending in a blank line refused itself for
+  ever.** It stripped one trailing newline, so `"hello\n\n"` became `"hello\n"` on the way in and
+  `"hello"` on the way out — a digest the reader can never reproduce, after which the block could be
+  neither updated nor cleared. Joining per-layer sections with a blank line is the obvious way to
+  build an instruction block, so this was the ordinary input. The same defect had been fixed once
+  for a _single_ trailing newline; the two-newline case survived because no test had one.
+- **A layer name containing whitespace appended a duplicate block on every run.** The sentinel
+  pattern stops at whitespace, so the sentinel written never matched on read-back, nothing fired
+  `BLOCK_UNMANAGED` because there was nothing on disk to iterate, and the append branch ran again
+  for ever. Now refused by the block engine rather than trusted to every caller.
+- **An empty `layer` name permanently wedged a folder.** `z.infer` erases refinements, so the record
+  type-checked, `saveCompiledManifest` wrote it, and the next load failed `MANIFEST_INVALID` —
+  aborting every later compile there until somebody deleted the file by hand. The manifest is now
+  parsed by its own schema before it is written.
+
+### Notable implementation traps, already handled
+
+- Two agents sharing an output path is not a nicety but a precondition: two blocks carrying one
+  layer name in a file is refused outright by `spliceBlocks`, and Codex and Cursor share
+  `AGENTS.md`. Output is grouped by path _before_ anything is expanded.
+- `applyOutputs` records the layer stack from the request, so `clear` cannot simply compile an empty
+  stack — the recorded layers have to be threaded past the compiler, or `switch` with no arguments
+  would have nothing to restore and §9's contract would quietly stop holding.
+- Node's recursive `readdir` does not follow directory symlinks, so a link inside a unit cannot pull
+  an unrelated tree into the compiled output. Nothing in the reader has to guard it.
+- A unit's own `nori.json` is left behind on the way into a project: the Agent Skills spec gives a
+  skill directory a fixed shape, and a file the agent has no use for inside it is noise.
+- `--strict` had to be checked before any output was built, not after, or a refusal would still have
+  paid for the whole compile.
+
+### Caught in the test-quality review, after the tests were green
+
+The pre-implementation review found seven tests that a stub could have satisfied — a damaged-manifest
+test whose fixture never had a manifest, an agents-from-the-setting test that never set the setting, a
+stdout assertion that ran against an empty array, two `toContain` assertions on a bare digit and on a
+version string every layer already carried, and a negative assertion against a word the implementation
+was free never to use. All seven were rewritten before any implementation existed. The post-TDD
+hygiene pass then removed thirteen scenarios that a stronger level already owned and added ten closing
+gaps it found, including the one exclusion rule in the reader that had no coverage at all.
+
+### Caught in the pre-PR review, all reproduced before being fixed
+
+The self-review found six defects the whole green suite had missed, two of them data loss. Each was
+reproduced against the built CLI before anything was changed, and each now fails when the fix is
+reverted.
+
+- **One mistyped `--agent` deleted every compiled file and reported success.** The flag was cast to
+  the agent type without being checked, so `switch base --agent clade` filtered down to no targets,
+  compiled an empty output set, and `applyOutputs` dutifully removed everything the manifest
+  claimed — exit 0, nothing on either stream. The manifest was then left naming `clade`, so every
+  later command in that folder compiled for nothing too. An explicitly named target is now checked
+  rather than filtered, with the same did-you-mean `config set agents` already gives. The related
+  case is separated rather than merged: a _stored_ list that survives the filter empty is a client
+  too old to read its own configuration and is refused, where a stored empty list stays what
+  increment 2 said it was — a deliberate "compile for nothing".
+- **A closed conditional nested inside an unclosed one was deleted outright.** On close, the frame's
+  literal lines were never handed to its parent, so when the parent turned out to be unclosed and
+  was emitted verbatim, the nested section had disappeared from both copies — the resolved one went
+  into a branch body nobody read. Three lines vanished from the compiled file with the only note
+  saying the outer tag "was left as literal text", which was untrue. It fires on a forgotten `{{/}}`,
+  which is exactly when the author is not looking.
+- **`$&` in a project path put the template marker back into the file.** Variable values were passed
+  as the replacement _string_ of `replaceAll`, so `$&`, `` $` `` and friends expanded against the
+  match — a directory named `p$&6` compiled to `Skills live in /tmp/p{{skills_dir}}6/...`. This is
+  the v1 defect the research notes had recorded as "deliberately not adopted", reintroduced through
+  a different API. Now a function replacement.
+- **`clear --agent` silently narrowed the recorded targets**, so the `switch`-with-no-arguments
+  restore that makes `clear` safe brought back only some of what had been removed. `clear` compiles
+  nothing and has no use for a target list; it no longer accepts one, nor `--strict`, which it also
+  advertised and ignored.
+- **A `selected` entry from a newer nori wedged the folder**, including `clear --purge`. The entry
+  schema was strict, which re-closed the door the top-level `looseObject` exists to hold open — and
+  the escape hatch was behind the same read. The entry is loose now, and **`clear --purge` no longer
+  requires a readable manifest**: it discards the state and says which files it could not account
+  for, because a verb whose job is "get me out of this state" cannot be blocked by that state.
+- **`unlayer` and `clear` in a folder nothing had been compiled into wrote a manifest**, converting
+  "never compiled here" into "an empty stack was chosen" and destroying the `NO_STACK` answer that
+  `switch` with no arguments depends on. Both are no-ops there now.
+
+Five smaller things from the same review: `src/core/template.ts` contained two literal NUL bytes in
+a sentinel constant, which made git treat the whole file as binary and every future diff of the
+template engine unreviewable; `sha` was dropped from the recorded stack on every recompile, latent
+until something writes one; `applyOutputs` erased `selected` for a caller that did not compute one;
+a subagent's unread extra files were reported once per target rather than once; and a symlink or a
+non-UTF-8 file inside a unit was dropped with no word said, which is the same silent-loss shape as
+the rest of this list — both are named now.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -375,17 +536,19 @@ reverse once more verbs exist.
    knows the interface pays for that line on every invocation.
 3. **Are the buckets really gone?** §2.1's no-cross-org-namespacing is about the _org repo_, not
    the local cache — and the cache is the one place a user legitimately holds units from several
-   origins at once. Confirm before `download` makes it costly to reverse.
+   origins at once. Confirm before `download` makes it costly to reverse. **Still open, and now
+   more expensive**: the compiler addresses a layer by its directory name, so two same-named units
+   from different origins cannot both be layered.
 4. **Starting version for a new unit** is `1.0.0`, matching v1. Nothing in the spec says.
 5. **Should `list` show only skillsets or all three unit types?** Currently all three, so the
    answer is visible rather than assumed — but §5.3 materializes deps inline, which suggests
    skills may never be top-level cache entries at all.
 
-Also unresolved by spec or transcript, and deferred until a verb needs them: the exact
-`~/.nori/skillsets/<name>/` tree (v1 used flat `skills/`/`subagents/`, the repo layout uses
-`inlined-skills/`/`inlined-subagents/` — that difference _is_ the "IR → repo layout" transform of
-§5.1 and is described nowhere), and client behavior when a directly-addressed unit has a
-malformed manifest (no verb addresses a single unit by name yet).
+Both of the two carried here since increment 1 are **settled in increment 4**: the
+`~/.nori/skillsets/<name>/` tree is the repo layout plus `skills/`/`subagents/` for materialized
+dependencies, making the §5.1 transform "drop those two"; and a directly-addressed unit with a
+malformed manifest is refused, because the compiled manifest records a layer version and a layer
+that cannot state one has nothing to record.
 
 Added by increment 2:
 
@@ -403,18 +566,46 @@ Added by increment 2:
 
 Added by increment 3:
 
-9. **What does a block's provenance header contain?** Spec §6.2 asks for one. The only description
-   anywhere — transcript line 1119, "naming its source skillset and commit" — was written about
-   _per-file_ headers, a construct §3.4 replaced with the manifest's `files[].layer`. `spliceBlocks`
-   writes the body it is handed and nothing else, so `switch` can add a header without this module
-   changing; the decision is deferred to the increment that has a commit sha to put in one.
+9. ~~**What does a block's provenance header contain?**~~ **Settled in increment 4**: one comment
+   line carrying `<layer>@<version>` at the top of the body. A sha joins it when `download` gives
+   layers one.
 10. **Should `parseBlocks` refuse interleaved prose the way `spliceBlocks` does?** It does not
     today: interleaving does not stop the blocks being readable, and refusing matters only when
     something is about to be written. But `status` and `explain` will read files through
     `parseBlocks` and will not see a problem the next `switch` will refuse on.
-11. **Two layers wanting the same owned path** is undefined here. §6.2's last-wins-and-report is
-    `switch`'s job, so `applyOutputs` sees one entry per path by construction — but nothing enforces
-    that, and a caller that passed two would get the second silently winning.
+11. ~~**Two layers wanting the same owned path** is undefined here.~~ **Settled in increment 4**:
+    `compile` groups by path before expanding anything, so `applyOutputs` sees one entry per path by
+    construction, and its `PATH_DUPLICATED` refusal is now a guard rather than an undocumented
+    precondition.
+
+Added by increment 4:
+
+12. **What goes in the `.gitignore` block, and when?** Spec §6.3 says nori manages one and increment
+    3 built the `hash` comment style for it, but nothing says which paths go in it, whether it is
+    written on every compile, or what happens outside a git work tree — and the user's own position
+    ("whether or not those are gitignored is sorta up to the end user") is in unreconciled tension
+    with the spec line. The research adds two alternatives to the root-file block that had not been
+    weighed: a nested `<dir>/.gitignore` containing `*`, which works without owning the parent
+    directory and is what pytest and husky ship, and `.git/info/exclude`, which dirties nothing
+    tracked. One rule is settled whichever form wins: ignore paths nori owns outright, never a path
+    it merely holds a block in — ignoring `CLAUDE.md` because nori writes part of it would be wrong.
+    **This is the first item of the next increment.**
+13. **Should compiling for Claude and Cursor together stop writing `.cursor/skills/`?** Cursor's
+    documentation says it also reads `.claude/skills/` and `.codex/skills/`, so a stack compiled for
+    both puts two copies of every skill in front of Cursor — the duplicate-description problem §6.2
+    explicitly warns about. Declined for now because deduplicating means the agent table stops
+    describing where each agent reads and starts encoding pairwise interactions between rows, on the
+    strength of one undated vendor doc line.
+14. **Should `{{skills_dir}}` expand to an absolute path?** v1 did, and published skillsets are
+    written against that, so it is kept. The cost is that compiled output is machine-specific and a
+    skillset compiled in a worktree names a path that stops existing when the worktree is removed.
+15. **Is exit 0 on a refusal right?** Argued from Principle 7 and increment 2's precedent, and
+    pinned by a test so a change would be deliberate. The alternative worth revisiting once agents
+    are parsing the output is a third code meaning "ran, reported, did not fully apply", which keeps
+    `|| true` from swallowing real failures while staying greppable.
+16. **Should a compile report be its own verb?** `describeReport` currently reaches the user only as
+    stderr notes on a compile. `status` and `explain <path>` are the verbs that want it, and they
+    will want the structured form rather than the prose one.
 
 ---
 
@@ -441,35 +632,24 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-**`switch`** — the read half of the compile pipeline plus the first verb that drives it. It reads a
-skillset from the cache, templates it, merges the layers, and calls `applyOutputs`. `layer`,
-`unlayer` and `clear` follow immediately; `clear` is `applyOutputs` with nothing wanted, which
-already works.
+**`status` and `explain <path>`, on top of the `.gitignore` block.** The block is the one spec line
+increment 4 left unimplemented, and it is the difference between a compile that pollutes a
+repository and one that does not, so it goes first. `status` and `explain` then need almost no new
+machinery: the manifest already records every path, its layer and its digest, and `parseBlocks`
+already reads back what is in a shared file. Two things to settle while doing it:
 
-Three things to settle first, the first two of which increment 3 deliberately left alone:
+- **`parseBlocks` does not report interleaved prose** (open question 10), so `status` would read a
+  file cleanly that the next `switch` refuses. Either it learns to, or `status` runs the splice it
+  is not going to write.
+- **The compile report has no structured consumer.** `describeReport` produces prose; `status --json`
+  wants the collisions, selections and gaps as data, which makes the report shape an interface
+  rather than an implementation detail.
 
-- **The `~/.nori/skillsets/<name>/` tree** is still undescribed anywhere, and the compiler is the
-  first thing that has to read it. That is open question 3 in the list above, and it stops being
-  deferrable now.
-- **Version selection from a floor** (RESEARCH-NOTES, increment 1) — floor resolution is
-  Go-MVS-shaped max-of-minimums, but what to install from that floor is a separate decision with
-  three candidate forms and no spec guidance.
-- **What goes in a `.gitignore` block, and when.** Spec §6.3 says nori manages one, and increment 3
-  built the `hash` comment style that makes it possible, but nothing anywhere says which paths go in
-  it, whether it is written on `init` only or on every compile, or what happens outside a git repo.
-  The transcript is silent and the user's own position ("whether or not those are gitignored is
-  sorta up to the end user") is in unreconciled tension with the spec line.
+After that, the verbs needing no registrar are `init` (adopt the agent config a folder already has),
+`fork` and `edit`. `init --assist` is the only one with an unresolved shape: §9 says "mechanical by
+default, `--assist` shells out to an agent for the fuzzy parts only", and what the mechanical part
+covers is described nowhere.
 
-Two things the writer's shape now forces a decision on, both of which are cheap now and expensive
-after `--json` output ships and agents start parsing it:
-
-- **Does a refusal make the command exit non-zero?** `applyOutputs` returns `ok: true` with a
-  non-empty `refusals` list. Principle 6 says every degradation is reported; principle 7 says
-  best-effort things log and continue. Together those argue for exit 0 with a report on stderr, but
-  nothing states it.
-- **Are five outcomes the right vocabulary to print?** `kept` and `refusals` are both "nori did not
-  touch this", split by whether nori still claims it afterwards. An agent may not need that
-  distinction, and merging them later is a breaking change.
-
-`unsupportedCapabilities` exists but still has no consumer. §6.6's per-target gap report is its
-first, and `switch` is where it lands — v1's equivalent flags were dead weight for the same reason.
+`download` is the first thing that needs the registrar, and it is what makes materialized
+dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
+only reachable by hand.

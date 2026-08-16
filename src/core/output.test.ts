@@ -532,6 +532,8 @@ describe("writing blocks into a file the user also owns", () => {
     });
 
     const text = await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8");
+    expect(text).toContain("from alpha");
+    expect(text).toContain("from beta");
     expect(text.indexOf("from alpha")).toBeLessThan(text.indexOf("from beta"));
     expect(result.written).toEqual(["CLAUDE.md"]);
   });
@@ -608,11 +610,15 @@ describe("writing blocks into a file the user also owns", () => {
     expect(result.refusals[0]?.code).toBe("BLOCK_MODIFIED");
   });
 
-  test("leaves a block alone across runs when its body ends with a newline", async () => {
-    // Compiled instruction text ends with a newline, so this is the ordinary input rather than an
-    // edge case. Recording a digest the reader can never reproduce refuses the block for ever —
-    // it cannot be updated, and it cannot be cleared either.
-    const block = { path: "CLAUDE.md", style: "html" as const, layer: "alpha", body: "hello\n" };
+  test.each([
+    ["a newline", "hello\n"],
+    ["a blank line", "hello\n\n"],
+  ])("leaves a block alone across runs when its body ends with %s", async (_name, body) => {
+    // Compiled instruction text ends with a newline, and a body assembled from several sections
+    // ends with a blank line, so both are the ordinary input rather than edge cases. Recording a
+    // digest the reader can never reproduce refuses the block for ever — it cannot be updated, and
+    // it cannot be cleared either.
+    const block = { path: "CLAUDE.md", style: "html" as const, layer: "alpha", body };
     await apply(project.root, { blocks: [block] });
 
     const result = await apply(project.root, { blocks: [block] });

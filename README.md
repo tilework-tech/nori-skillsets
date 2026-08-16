@@ -3,8 +3,9 @@
 Skillsets client v2 — local skillset management and cross-agent compilation. Will replace
 nori-skillsets.
 
-The client is useful with no registrar at all. `new`, `list`, `dir`, and `config` — and, as they
-land, `init`, `switch`, `layer`, and `clear` — all work offline against local files.
+The client is useful with no registrar at all. Creating and listing skillsets, choosing which agents
+to compile for, and compiling a stack of skillsets into a project all work offline against local
+files.
 
 ## Install
 
@@ -18,12 +19,16 @@ npm install -g nori-skillsets
 
 ## Commands
 
-| command               | what it does                                         |
-| --------------------- | ---------------------------------------------------- |
-| `new <name>`          | Create a new skillset in the local cache             |
-| `list`                | List the skillsets in the local cache                |
-| `dir`                 | Print the local cache directory                      |
-| `config <subcommand>` | Read and change settings that apply to every project |
+| command               | what it does                                               |
+| --------------------- | ---------------------------------------------------------- |
+| `new <name>`          | Create a new skillset in the local cache                   |
+| `list`                | List the skillsets in the local cache                      |
+| `dir`                 | Print the local cache directory                            |
+| `config <subcommand>` | Read and change settings that apply to every project       |
+| `switch [names...]`   | Replace this folder's layer stack and compile it           |
+| `layer <name>`        | Add a skillset on top of this folder's stack and recompile |
+| `unlayer <name>`      | Remove a skillset from this folder's stack and recompile   |
+| `clear`               | Remove the compiled output, keeping the stack that made it |
 
 Run `nori-skillsets --help` for the full interface, or `nori-skillsets <command> --help` for one
 command's options. Every command accepts `--json`.
@@ -33,6 +38,58 @@ sks new my-skillset --description "team baseline" --owner jane@corp.com
 sks list --json
 sks dir
 ```
+
+### Compiling skillsets into a project
+
+A skillset is stored once, agent-neutral, and compiled into whatever the agents you target actually
+read — `CLAUDE.md` or `AGENTS.md`, a skills directory, subagents, slash commands.
+
+```bash
+cd ~/code/my-project
+sks switch org-baseline            # compile one skillset here
+sks layer my-personal              # add another on top; it reads last
+sks unlayer my-personal            # take it back off
+sks clear                          # remove the compiled output, keep the stack
+sks switch                         # put it back
+sks clear --purge                  # forget the stack too
+```
+
+`switch`, `layer`, and `unlayer` share the same flags:
+
+| flag              | what it does                                                            |
+| ----------------- | ----------------------------------------------------------------------- |
+| `--project <dir>` | compile into that folder instead of the working directory               |
+| `--agent <name>`  | compile for this target only; repeat for several, remembered per folder |
+| `--strict`        | fail instead of choosing when two layers want the same skill or command |
+| `--json`          | emit the whole outcome as one machine-readable document                 |
+
+`clear` takes `--project`, `--purge`, and `--json`, and deliberately takes neither `--agent` nor
+`--strict`: it compiles nothing, so it has no use for either, and a narrowed target list would
+rewrite the very record that makes `sks switch` with no name restore what was there.
+
+A `--agent` naming a target this version does not know is refused before anything is compiled,
+with the nearest match suggested. Compiling for the empty remainder would delete every file in the
+folder and report success, so one typo would be indistinguishable from "compile for no targets".
+
+The layer stack is recorded in the project, at `<project>/.nori/manifest.json`, alongside a record
+of every file nori wrote and a digest of what it wrote there. There is no global "active skillset":
+copying a directory, adding a worktree, or moving a checkout takes the stack with it.
+
+Later layers win. Skills and subagents are versioned, so the highest version wins wherever it sits
+in the stack and the losing requirement is reported and recorded; commands carry no version, so the
+last layer wins. Every collision names **both** layers.
+
+Compilation writes files, so it is careful about what it did not write:
+
+- Nori deletes only paths its own manifest says it wrote. A hand-written skill sitting in
+  `.claude/skills/` survives every `switch` and every `clear`.
+- Shared files like `CLAUDE.md` get one delimited block per layer. Your own lines stay; the blocks
+  come and go.
+- A file edited since nori wrote it is left alone and reported, not overwritten. A refused path is
+  an expected outcome, not an error, so the run still exits `0` — check `refusals` in the `--json`
+  output, or read stderr.
+- Content a target cannot hold — Codex has no project slash commands, its subagents are TOML — is
+  dropped and reported per target, never written somewhere the agent will not look.
 
 ### Choosing which agents to compile for
 
@@ -55,8 +112,12 @@ default from a choice, and a no-op never turns a default into a choice.
 
 The supported agents are `claude`, `codex`, and `cursor`. They differ in more than directory
 names — Claude reads `CLAUDE.md` where the others read `AGENTS.md`, Codex subagents are TOML, and
-neither Codex nor Cursor has project-level slash commands — so compilation will report per-target
-gaps rather than writing files an agent never reads.
+neither Codex nor Cursor has project-level slash commands — so compilation reports per-target gaps
+rather than writing files an agent never reads.
+
+A compile verb's `--agent` flag overrides this setting for one folder and is remembered there, so a
+later `layer` in the same folder keeps compiling for the same targets without changing anything
+machine-wide.
 
 ## Designed for agents
 
@@ -74,8 +135,15 @@ The primary consumer of this CLI is a coding agent, so:
   valid JSON _and_ still exits non-zero.
 - Unknown commands, flags, config keys, and setting values all report what was not understood,
   suggest the nearest match, enumerate the valid set, and name the source file to go read.
-- An expected-but-empty answer is not an error. `list` on an empty cache and `config get` on a key
-  nobody has set both exit `0`.
+- An expected-but-empty answer is not an error. `list` on an empty cache, `config get` on a key
+  nobody has set, `clear` or `unlayer` in a folder nothing was compiled into, and a compile that
+  refused to overwrite an edited file all exit `0`. The two verbs that can only remove do nothing
+  at all in a folder that has never been compiled into, rather than recording an empty stack
+  there — that would turn "never compiled" into "an empty stack was chosen" and leave `sks switch`
+  with nothing to say.
+- A compile prints the paths it wrote on stdout, one per line, and everything it has to say —
+  collisions, per-target gaps, refusals — on stderr. `--json` carries all of it at once: the stack,
+  the targets, and the `written` / `unchanged` / `removed` / `kept` / `refusals` buckets.
 
 ## Where things live
 
@@ -93,6 +161,16 @@ resolved to an absolute path.
 ```bash
 NORI_HOME=/tmp/scratch-nori sks list
 ```
+
+What nori compiled into a project lives in that project, at `<project>/.nori/manifest.json`: the
+layer stack, the agents it was compiled for, and a digest of every file nori wrote. `NORI_HOME` does
+not move it, because it has to travel with the folder. That directory ignores itself — it writes its
+own `.gitignore` rather than touching yours, and your own additions to it are kept.
+
+Every verb refuses a manifest it cannot read rather than replacing it, because it is the record of
+what nori is allowed to delete. `sks clear --purge` is the exception and the way out: it discards
+`.nori/` and reports that the compiled files the manifest described were left where they are, so
+the next compile names each of them as something it did not write.
 
 ### Upgrading from v1
 

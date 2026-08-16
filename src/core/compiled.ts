@@ -39,6 +39,18 @@ const fileSchema = z.strictObject({
 });
 
 /**
+ * What one versioned unit resolved to, and which layer asked for what.
+ *
+ * Selection is highest-wins, and the floor that lost is recorded here because it cannot be
+ * reconstructed afterwards: Go resolves the same way and reports nothing, which is why "which
+ * requirement picked this version?" has been an open request against it for years.
+ */
+const selectionSchema = z.looseObject({
+  version: z.string().min(1).optional(),
+  floors: z.record(z.string(), z.string()),
+});
+
+/**
  * `looseObject` at the top level, `strictObject` inside.
  *
  * Two clients sharing a folder is ordinary — a newer CLI in one shell, an older one in another —
@@ -51,11 +63,14 @@ const compiledManifestSchema = z.looseObject({
   layers: z.array(layerSchema),
   agents: z.array(z.string()),
   files: z.array(fileSchema),
+  /** Optional so that a manifest written before selection existed still reads. */
+  selected: z.record(z.string(), selectionSchema).optional(),
 });
 
 export type CompiledManifest = z.infer<typeof compiledManifestSchema>;
 export type CompiledLayer = z.infer<typeof layerSchema>;
 export type CompiledFileRecord = z.infer<typeof fileSchema>;
+export type CompiledSelection = z.infer<typeof selectionSchema>;
 
 export type CompiledManifestFailureCode =
   "MANIFEST_UNREADABLE" | "MANIFEST_UNPARSEABLE" | "MANIFEST_INVALID" | "MANIFEST_TOO_NEW";
@@ -137,6 +152,18 @@ export const saveCompiledManifest = async (
   root: string,
   manifest: CompiledManifest,
 ): Promise<void> => {
+  // `z.infer` erases refinements, so a record carrying an empty layer name type-checks. Writing one
+  // means the *next* load fails its own schema and every later compile in the folder aborts before
+  // touching anything — a wedge nothing but deleting the file by hand can undo. Checking here puts
+  // the failure at the caller that built the bad record instead.
+  const checked = compiledManifestSchema.safeParse(manifest);
+  if (!checked.success) {
+    throw new Error(
+      `refusing to write a compiled manifest this version could not read back:\n` +
+        z.prettifyError(checked.error),
+    );
+  }
+
   const dir = compiledStateDir(root);
   await fs.mkdir(dir, { recursive: true });
 

@@ -81,10 +81,7 @@ describe("the compiled manifest", () => {
   test("keeps a field a newer nori added, so it is not lost by a read and a write", async () => {
     // Two clients sharing a folder is ordinary — a newer CLI in one shell, an older one in another.
     // Stripping what it does not recognise makes the older client silently destructive.
-    await seedManifest(
-      project,
-      JSON.stringify({ ...SAMPLE, selected: { "skills/foo": { version: "2.0.0" } } }),
-    );
+    await seedManifest(project, JSON.stringify({ ...SAMPLE, projectRequires: ["org-baseline"] }));
     const load = await loadCompiledManifest(project.root);
     if (load.status !== "ok") {
       throw new Error(`expected ok, got ${load.status}`);
@@ -95,7 +92,7 @@ describe("the compiled manifest", () => {
     const written = JSON.parse(
       await fs.readFile(compiledManifestPath(project.root), "utf8"),
     ) as Record<string, unknown>;
-    expect(written.selected).toEqual({ "skills/foo": { version: "2.0.0" } });
+    expect(written.projectRequires).toEqual(["org-baseline"]);
   });
 
   describe("a manifest this version cannot understand", () => {
@@ -188,5 +185,38 @@ describe("the compiled manifest", () => {
 
       expect(await fs.readFile(ignoreFile, "utf8")).toBe("*\n!keep-me\n");
     });
+  });
+});
+
+describe("a record that would not survive being read back", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("is refused at the moment of saving, leaving the previous manifest readable", async () => {
+    // The schema says every field is non-empty, but `z.infer` erases refinements, so a caller can
+    // hand over an empty layer name and type-check. Writing it means the *next* load fails, and
+    // every later compile in that folder aborts before touching anything — a working-as-intended
+    // save permanently wedging a folder, remediable only by deleting the file by hand.
+    await saveCompiledManifest(project.root, SAMPLE);
+
+    await expect(
+      saveCompiledManifest(project.root, {
+        ...SAMPLE,
+        files: [{ path: "CLAUDE.md", sha256: "c".repeat(64), layer: "" }],
+      }),
+    ).rejects.toThrow(/layer/);
+
+    const load = await loadCompiledManifest(project.root);
+    if (load.status !== "ok") {
+      throw new Error(`expected the previous manifest, got ${load.status}`);
+    }
+    expect(load.manifest).toEqual(SAMPLE);
   });
 });

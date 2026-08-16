@@ -5,9 +5,17 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { configPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
-import { makeTmpHome, permissionsApply, seedConfigFile, type TmpHome } from "../testing/tmpHome.js";
+import { writeSkillset } from "../testing/skillsets.js";
+import {
+  makeTmpHome,
+  makeTmpProject,
+  permissionsApply,
+  seedConfigFile,
+  type TmpHome,
+  type TmpProject,
+} from "../testing/tmpHome.js";
 
-const VERBS = ["new", "list", "dir", "config"];
+const VERBS = ["new", "list", "dir", "config", "switch", "layer", "unlayer", "clear"];
 
 const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
 
@@ -644,5 +652,203 @@ describe.skipIf(!permissionsApply())("config against an unwritable home", () => 
     await fs.chmod(tmp.home, 0o700);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain(configPath(tmp.env));
+  });
+});
+
+/** A project to compile into, plus a one-skill skillset called `alpha` in the cache. */
+const seedCompile = async (): Promise<TmpProject> => {
+  await writeSkillset(tmp, "alpha", {
+    instructions: "alpha instructions\n",
+    inlinedSkills: { alpha: { "SKILL.md": "alpha skill\n" } },
+  });
+  return makeTmpProject();
+};
+
+describe("switch", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("compiles into the folder named by --project", async () => {
+    const result = await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    await expect(
+      fs.readFile(path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"), "utf8"),
+    ).resolves.toBe("alpha skill\n");
+  });
+
+  test("lists the paths it wrote, one per line, so the output can be piped", async () => {
+    const result = await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    expect(stdoutLines(result).sort()).toEqual([".claude/skills/alpha/SKILL.md", "CLAUDE.md"]);
+  });
+
+  test("--json reports the stack and every outcome bucket in one document", async () => {
+    const result = await runCli(["switch", "alpha", "--project", project.root, "--json"], tmp.env);
+
+    expect(soleJsonDocument(result)).toMatchObject({
+      ok: true,
+      data: {
+        layers: ["alpha"],
+        written: [".claude/skills/alpha/SKILL.md", "CLAUDE.md"],
+        unchanged: [],
+        removed: [],
+        kept: [],
+        refusals: [],
+      },
+    });
+  });
+
+  test("--agent compiles for that target only", async () => {
+    await runCli(["switch", "alpha", "--project", project.root, "--agent", "codex"], tmp.env);
+
+    await expect(
+      fs.stat(path.join(project.root, ".agents", "skills", "alpha", "SKILL.md")),
+    ).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(project.root, ".claude", "skills", "alpha", "SKILL.md")),
+    ).rejects.toThrow();
+  });
+
+  test("--strict fails the run rather than choosing between two layers", async () => {
+    await writeSkillset(tmp, "beta", { inlinedSkills: { alpha: { "SKILL.md": "a rival\n" } } });
+
+    const result = await runCli(
+      ["switch", "alpha", "beta", "--project", project.root, "--strict", "--json"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe(
+      "STRICT_CONFLICT",
+    );
+  });
+
+  test("names a skillset that is not in the cache, and suggests the nearest", async () => {
+    const result = await runCli(["switch", "alpah", "--project", project.root, "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).suggestions).toEqual([
+      "alpha",
+    ]);
+  });
+
+  test("reports a refused path without failing the run", async () => {
+    // A refusal is the designed outcome of edit detection, not an error: exiting non-zero for an
+    // expected outcome teaches a caller to write `|| true`, which then swallows the real failures.
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "I changed this\n",
+      "utf8",
+    );
+
+    const result = await runCli(["switch", "alpha", "--project", project.root, "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const data = soleJsonDocument(result).data as Record<string, unknown>;
+    expect((data.refusals as Array<{ path: string }>).map((refusal) => refusal.path)).toEqual([
+      ".claude/skills/alpha/SKILL.md",
+    ]);
+  });
+
+  test("keeps a refusal on stderr, leaving stdout the list of paths it did write", async () => {
+    await writeSkillset(tmp, "beta", { inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } } });
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "I changed this\n",
+      "utf8",
+    );
+
+    const result = await runCli(["switch", "alpha", "beta", "--project", project.root], tmp.env);
+
+    expect(result.stderr).toContain("refused");
+    expect(stdoutLines(result)).toEqual([".claude/skills/beta/SKILL.md"]);
+  });
+});
+
+describe("clear", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("removes what switch wrote while leaving the stack able to restore it", async () => {
+    // The distinguishing assertion is the restore: a `clear` wired to an empty switch would pass
+    // the deletion half and then have nothing to put back.
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    const result = await runCli(["clear", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    await expect(
+      fs.stat(path.join(project.root, ".claude", "skills", "alpha", "SKILL.md")),
+    ).rejects.toThrow();
+
+    await runCli(["switch", "--project", project.root], tmp.env);
+    await expect(
+      fs.stat(path.join(project.root, ".claude", "skills", "alpha", "SKILL.md")),
+    ).resolves.toBeDefined();
+  });
+
+  test("--purge forgets the stack, so a later switch has nothing to restore", async () => {
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    await runCli(["clear", "--project", project.root, "--purge"], tmp.env);
+
+    const restored = await runCli(["switch", "--project", project.root, "--json"], tmp.env);
+    expect(restored.exitCode).toBe(1);
+    expect((soleJsonDocument(restored).error as Record<string, unknown>).code).toBe("NO_STACK");
+  });
+});
+
+describe("layer and unlayer", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+    await writeSkillset(tmp, "beta", { inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } } });
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("layer adds to what is already compiled there", async () => {
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    const result = await runCli(["layer", "beta", "--project", project.root, "--json"], tmp.env);
+
+    expect((soleJsonDocument(result).data as Record<string, unknown>).layers).toEqual([
+      "alpha",
+      "beta",
+    ]);
+    await expect(
+      fs.stat(path.join(project.root, ".claude", "skills", "alpha", "SKILL.md")),
+    ).resolves.toBeDefined();
+  });
+
+  test("unlayer takes one back off and deletes what it had contributed", async () => {
+    await runCli(["switch", "alpha", "beta", "--project", project.root], tmp.env);
+
+    const result = await runCli(["unlayer", "beta", "--project", project.root, "--json"], tmp.env);
+
+    expect((soleJsonDocument(result).data as Record<string, unknown>).layers).toEqual(["alpha"]);
+    await expect(
+      fs.stat(path.join(project.root, ".claude", "skills", "beta", "SKILL.md")),
+    ).rejects.toThrow();
   });
 });

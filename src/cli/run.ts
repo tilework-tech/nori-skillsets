@@ -15,12 +15,22 @@ import {
 import { cacheDir } from "../commands/dir.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
+import {
+  addLayer,
+  clearStack,
+  removeLayer,
+  switchStack,
+  type StackResult,
+} from "../commands/stack.js";
+import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { CONFIG_KEYS } from "../core/config.js";
 
 export type Io = {
   out: (text: string) => void;
   err: (text: string) => void;
   env: NodeJS.ProcessEnv;
+  /** Where a compile lands when `--project` is not given. */
+  cwd: string;
 };
 
 const EXIT_OK = 0;
@@ -150,6 +160,7 @@ const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
     });
 
   addConfigCommand(program, io, collect);
+  addStackCommands(program, io, collect);
 
   return program;
 };
@@ -268,6 +279,155 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
     .argument("<key>", `setting to clear; one of ${keys}`)
     .action(async (key: string) => {
       collect(configWrite(await configUnset(key, io.env)));
+    });
+};
+
+const STACK_SOURCE = `\nSource: ${sourceFile("commands/stack")}`;
+
+/**
+ * A compile's outcome, as both prose and JSON.
+ *
+ * stdout is the list of paths written, so it stays pipeable; everything the compile had to say —
+ * collisions, capability gaps, refusals — goes to stderr. A refusal does *not* fail the run: it is
+ * the designed outcome of edit detection rather than an error, and exiting non-zero for an expected
+ * outcome teaches a caller to write `|| true`, which then swallows the failures that matter.
+ */
+const stackOutcome = (result: StackResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/stack"),
+    };
+  }
+  const notes = [...result.notes];
+  for (const refusal of result.refusals) {
+    notes.push(`refused ${refusal.path}: ${refusal.message}`);
+  }
+  for (const handback of result.kept) {
+    notes.push(`kept ${handback.path}: ${handback.message}`);
+  }
+  if (result.refusals.length > 0) {
+    notes.push(`${result.refusals.length} path(s) refused; nothing there was overwritten`);
+  }
+  return {
+    ok: true,
+    lines: result.written,
+    data: {
+      layers: result.layers,
+      agents: result.agents,
+      written: result.written,
+      unchanged: result.unchanged,
+      removed: result.removed,
+      kept: result.kept,
+      refusals: result.refusals,
+      notes: result.notes,
+    },
+    notes,
+  };
+};
+
+type StackFlags = { project?: string; strict?: boolean; agent?: Array<string> };
+
+/** The targets a `--agent` flag asked for, or none to fall back to the folder and the setting. */
+const requestedAgents = (options: StackFlags): Array<AgentName> | undefined =>
+  options.agent === undefined || options.agent.length === 0
+    ? undefined
+    : (options.agent as Array<AgentName>);
+
+const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) => void): void => {
+  /** Every compile verb takes the same three flags, so none of them needs a working directory. */
+  const stackCommand = (name: string, description: string): Command =>
+    program
+      .command(name)
+      .description(description)
+      .option("--project <dir>", "project to compile into; defaults to the working directory")
+      .option(
+        "--agent <name>",
+        `compile for this target only, repeat for several; one of ${AGENT_NAMES.join(", ")}`,
+        (value: string, seen: Array<string>) => [...seen, value],
+        [] as Array<string>,
+      )
+      .option("--strict", "fail instead of choosing when two layers want the same name")
+      .option("--json", "emit machine-readable JSON on stdout")
+      .addHelpText("after", STACK_SOURCE);
+
+  stackCommand("switch", "Replace this folder's layer stack and compile it")
+    .argument(
+      "[names...]",
+      "skillsets to compile, earliest first; omit to recompile the recorded stack",
+    )
+    .action(async (names: Array<string>, options: StackFlags) => {
+      collect(
+        stackOutcome(
+          await switchStack(
+            {
+              root: options.project ?? io.cwd,
+              names: names.length > 0 ? names : undefined,
+              agents: requestedAgents(options),
+              strict: options.strict,
+            },
+            io.env,
+          ),
+        ),
+      );
+    });
+
+  stackCommand("layer", "Add a skillset on top of this folder's stack and recompile")
+    .argument("<name>", "skillset to add; its instructions read last")
+    .action(async (name: string, options: StackFlags) => {
+      collect(
+        stackOutcome(
+          await addLayer(
+            {
+              root: options.project ?? io.cwd,
+              name,
+              agents: requestedAgents(options),
+              strict: options.strict,
+            },
+            io.env,
+          ),
+        ),
+      );
+    });
+
+  stackCommand("unlayer", "Remove a skillset from this folder's stack and recompile")
+    .argument("<name>", "skillset to remove; removing one that is absent changes nothing")
+    .action(async (name: string, options: StackFlags) => {
+      collect(
+        stackOutcome(
+          await removeLayer(
+            {
+              root: options.project ?? io.cwd,
+              name,
+              agents: requestedAgents(options),
+              strict: options.strict,
+            },
+            io.env,
+          ),
+        ),
+      );
+    });
+
+  // `clear` deliberately takes neither `--agent` nor `--strict`: it compiles nothing, so it has no
+  // use for either, and passing a narrowed target list would rewrite the very record that makes a
+  // later `switch` with no arguments restore what was there.
+  program
+    .command("clear")
+    .description("Remove the compiled output, keeping the stack that produced it")
+    .option("--project <dir>", "project to clear; defaults to the working directory")
+    .option("--purge", "forget the stack too, so switch with no name has nothing to restore")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", STACK_SOURCE)
+    .action(async (options: { project?: string; purge?: boolean }) => {
+      collect(
+        stackOutcome(
+          await clearStack({ root: options.project ?? io.cwd, purge: options.purge }, io.env),
+        ),
+      );
     });
 };
 

@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { run } from "../cli/run.js";
 
 export type CliResult = {
@@ -10,6 +14,16 @@ export type CliResult = {
  * Drives the CLI exactly as the bin entry point does, but captures the streams instead of
  * writing to the real ones. This is the seam every CLI-surface test goes through.
  */
+/**
+ * A throwaway working directory, so a compile verb run without `--project` lands somewhere
+ * disposable.
+ *
+ * Defaulting to `process.cwd()` would point it at this checkout, which has a real `.claude/skills/`
+ * — the first test that forgot the flag would compile into the repository and the next `clear`
+ * would start deleting from it. The containment guard watches `~/.nori` and would not see it.
+ */
+const throwawayCwd = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "nori-cli-cwd-"));
+
 export const runCli = async (argv: Array<string>, env: NodeJS.ProcessEnv): Promise<CliResult> => {
   let stdout = "";
   let stderr = "";
@@ -21,6 +35,7 @@ export const runCli = async (argv: Array<string>, env: NodeJS.ProcessEnv): Promi
       stderr += s;
     },
     env,
+    cwd: throwawayCwd(),
   });
   return { exitCode, stdout, stderr };
 };
