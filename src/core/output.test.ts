@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -436,6 +437,9 @@ describe("removing what a compile no longer produces", () => {
     const result = await apply(project.root, { files: [] });
 
     expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_NOT_A_FILE"]);
+    expect((await claims(project.root)).files).toEqual([
+      { path: SKILL, sha256: expect.any(String), layer: "alpha" },
+    ]);
   });
 
   test("with nothing left to produce, removes everything it owns and nothing else", async () => {
@@ -604,6 +608,40 @@ describe("writing blocks into a file the user also owns", () => {
     expect(result.refusals[0]?.code).toBe("BLOCK_MODIFIED");
   });
 
+  test("leaves a block alone across runs when its body ends with a newline", async () => {
+    // Compiled instruction text ends with a newline, so this is the ordinary input rather than an
+    // edge case. Recording a digest the reader can never reproduce refuses the block for ever —
+    // it cannot be updated, and it cannot be cleared either.
+    const block = { path: "CLAUDE.md", style: "html" as const, layer: "alpha", body: "hello\n" };
+    await apply(project.root, { blocks: [block] });
+
+    const result = await apply(project.root, { blocks: [block] });
+
+    expect(result.refusals).toEqual([]);
+    expect(result.unchanged).toEqual(["CLAUDE.md"]);
+  });
+
+  test("refuses a block it has no record of writing even when no layer wants that name", async () => {
+    // The compiled manifest is gitignored but the instruction file is not, so a colleague cloning
+    // the repo has the blocks and none of the claims. Rewriting the region as a unit would take
+    // every block they have with it, and a layer name nobody asked about is the case that hides.
+    await fs.writeFile(
+      path.join(project.root, "CLAUDE.md"),
+      "user prose\n\n<!-- BEGIN NORI MANAGED BLOCK: org-baseline -->\nimportant org rules\n" +
+        "<!-- END NORI MANAGED BLOCK: org-baseline -->\n",
+      "utf8",
+    );
+
+    const result = await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "mine", body: "personal" }],
+    });
+
+    expect(await fs.readFile(path.join(project.root, "CLAUDE.md"), "utf8")).toContain(
+      "important org rules",
+    );
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["BLOCK_UNMANAGED"]);
+  });
+
   test("refuses a block bearing its sentinels that it has no record of writing", async () => {
     await fs.writeFile(
       path.join(project.root, "CLAUDE.md"),
@@ -718,6 +756,92 @@ describe("a desired path that does not belong to the project", () => {
     });
 
     expect(result.written).toEqual([oddButFine]);
+  });
+
+  test("is refused when a claim in the manifest names it, rather than deleted", async () => {
+    // Desired paths are checked on the way in, but a claim arrives from a file on disk that a user
+    // can hand-edit. The removal path is the one that deletes, so it cannot trust its input either.
+    const outside = path.join(path.dirname(project.root), `${path.basename(project.root)}-kept.md`);
+    await fs.writeFile(outside, "the user's\n", "utf8");
+    await apply(project.root, { files: [{ path: "inside.md", contents: "x\n", layer: "alpha" }] });
+    const manifestFile = path.join(project.root, ".nori", "manifest.json");
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as {
+      files: Array<{ path: string; sha256: string; layer: string }>;
+    };
+    const digest = createHash("sha256").update("the user's\n").digest("hex");
+    manifest.files = [{ path: `../${path.basename(outside)}`, sha256: digest, layer: "alpha" }];
+    await fs.writeFile(manifestFile, JSON.stringify(manifest), "utf8");
+
+    const result = await apply(project.root, { files: [] });
+
+    expect(await fs.readFile(outside, "utf8")).toBe("the user's\n");
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_ESCAPES_PROJECT"]);
+    await fs.rm(outside, { force: true });
+  });
+
+  test("is refused when it would write into nori's own state directory", async () => {
+    const result = await apply(project.root, {
+      files: [{ path: ".nori/manifest.json", contents: "no\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_ESCAPES_PROJECT"]);
+    expect(result.written).toEqual([]);
+  });
+});
+
+describe("a request that names the same path twice", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("refuses the file rather than letting one layer quietly win", async () => {
+    // Spec §6.2 makes collisions across layers loud, and resolving them belongs to whoever computes
+    // the desired set. Writing both here produces two manifest records for one path.
+    const result = await apply(project.root, {
+      files: [
+        { path: SKILL, contents: "from alpha\n", layer: "alpha" },
+        { path: SKILL, contents: "from beta\n", layer: "beta" },
+      ],
+    });
+
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_DUPLICATED"]);
+    expect(result.written).toEqual([]);
+  });
+});
+
+describe("a claimed path the user has turned into a symlink", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("is refused rather than unlinked, because the link is the user's", async () => {
+    // Keeping dotfiles in a repository and symlinking them into place is ordinary. The writer
+    // follows the link on the way in, so removal that deletes the link instead leaves nori's
+    // content in the target with nobody claiming it, and takes the user's link with it.
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    const target = path.join(project.root, "elsewhere.md");
+    const claimed = path.join(project.root, SKILL);
+    await fs.rename(claimed, target);
+    await fs.symlink(target, claimed);
+
+    const result = await apply(project.root, { files: [] });
+
+    expect((await fs.lstat(claimed)).isSymbolicLink()).toBe(true);
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_NOT_A_FILE"]);
   });
 });
 

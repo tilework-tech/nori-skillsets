@@ -316,6 +316,49 @@ desired output and hands it here. Nothing is wired into the CLI yet.
   multi-line block body in a CRLF file was getting LF endings, and nothing caught it because every
   CRLF test used a single-line body.
 
+### Caught in the pre-PR review, all reproduced before being fixed
+
+The self-review found six real defects that the whole green suite had missed. Each was reproduced
+against the built module before anything was changed, and each now has a test that fails when the fix
+is reverted.
+
+- **A block body ending in a newline refused itself for ever.** The writer hashed the raw body; the
+  reader gets it back with the trailing newline gone, because the closing sentinel is on its own
+  line. So the recorded digest was one the reader could never reproduce, and run 2 reported
+  `BLOCK_MODIFIED` — after which the block could be neither updated nor cleared. Compiled
+  instruction text always ends with a newline, so this was the _ordinary_ input, not an edge case;
+  the module's own test file says as much two lines above where it was missed. Both sides now go
+  through one `canonicalBody`.
+- **A managed block nori had no claim for was silently deleted.** The unmanaged-block check iterated
+  the _desired_ layers and asked whether each was on disk, never the reverse — so a block whose layer
+  nobody asked about was invisible to it, and the wholesale region rewrite dropped it with no
+  refusal. The compiled manifest is gitignored and the instruction file is not, so a colleague
+  cloning the repo and running `switch` is precisely the case: every block present, no claim for any
+  of them. This is the data loss §6.3 exists to prevent. The check now iterates what is on disk.
+- **A claim naming a path outside the project was deleted without a word.** Desired paths were
+  containment-checked; claims were not — and a claim comes from a file a user can hand-edit, while
+  being the input that drives deletion. Both are checked now, and nori's own `.nori/` is excluded
+  alongside, so a layer shipping `.nori/manifest.json` can no longer be written and then immediately
+  overwritten by the manifest save.
+- **An unclosed code fence produced a duplicate block on every single run.** A fence nobody closes
+  hides every sentinel below it, so an existing region reads as _no_ region and the append branch
+  fires — for ever. RESEARCH-NOTES had recorded this risk as "accepted, because the duplicate-name
+  check refuses it on the following run". That reasoning was wrong: the duplicate check runs inside
+  the same scan the fence mask blinds, so it never fires. Both a user file and a block body in that
+  state are now refused, which is markdown-toc's posture — fail diagnosably rather than corrupt.
+- **The same path from two layers** produced a bogus `PATH_UNMANAGED` on a file nori had written
+  milliseconds earlier, then on the next run put the path in two outcome buckets with two manifest
+  records. §6.2's collision resolution belongs to whoever computes the desired set, so this is now an
+  explicit `PATH_DUPLICATED` refusal rather than an undocumented precondition.
+- **Removal deleted a symlink the writer had deliberately followed.** `writeTextAtomic` resolves a
+  link to what it names, which is what makes a dotfiles-repo `CLAUDE.md` work — but removal unlinked
+  the path, taking the user's link and orphaning nori's content in the target. A claimed path that is
+  now a link is refused.
+
+Two smaller things from the same review: `PATH_UNWRITABLE` passed a bare errno through where every
+other refusal names a next action, and the `removed` bucket's documentation described only the
+deleted-file case when it also covers "the last of nori's blocks came out of a file that stays".
+
 ---
 
 ## Open questions carried forward

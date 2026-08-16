@@ -291,11 +291,59 @@ describe("text the user put between two blocks", () => {
 
 describe("a body carrying a sentinel of its own", () => {
   test("is refused rather than written out to be misread later", () => {
-    // A skillset that documents this CLI is exactly the case. Writing the body verbatim produces a
-    // file whose sentinels no longer pair up, so the damage surfaces one compile after the cause.
+    // Writing the body verbatim produces a file whose sentinels no longer pair up, so the damage
+    // surfaces one compile after the cause.
     const failure = refusal("", [{ name: "alpha", body: `intro\n${END_ALPHA}\nmore` }]);
 
     expect(failure.code).toBe("BLOCK_BODY_HAS_SENTINEL");
+    expect(failure.message).toContain("alpha");
+  });
+
+  test("is allowed through when the body quotes it inside a code fence of its own", () => {
+    // A skillset that documents this CLI is the case the fence scan exists for. Refusing it would
+    // mean the one thing the scanner was built to make possible cannot be compiled.
+    const body = `use these markers:\n\`\`\`\n${BEGIN_ALPHA}\n${END_ALPHA}\n\`\`\``;
+
+    const text = spliced("", [{ name: "alpha", body }]);
+
+    expect(parsed(text)).toEqual([{ name: "alpha", body }]);
+  });
+});
+
+describe("a body that opens a code fence and never closes it", () => {
+  test("is refused, because it would swallow its own closing sentinel", () => {
+    // Written out, the unclosed fence hides the END sentinel from the next scan, and the file is
+    // then permanently unreadable — refusable only by hand.
+    const failure = refusal("", [
+      { name: "alpha", body: "see the marker:\n```\n<!-- like this -->" },
+    ]);
+
+    expect(failure.code).toBe("BLOCK_BODY_HAS_SENTINEL");
+    expect(failure.message).toContain("alpha");
+  });
+});
+
+describe("a file whose own unclosed code fence hides nori's region", () => {
+  test("is refused rather than given a second region below the first", () => {
+    // The scanner cannot see a sentinel inside a fence, so a region that is hidden looks like no
+    // region at all — and appending would add a duplicate on every single run, for ever.
+    const before = `\`\`\`\n${BEGIN_ALPHA}\nold\n${END_ALPHA}\n`;
+
+    const failure = refusal(before, [{ name: "alpha", body: "new" }]);
+
+    expect(failure.code).toBe("BLOCK_MALFORMED");
+    expect(failure.message).toContain(FILE);
+  });
+});
+
+describe("the same layer asked for twice in one call", () => {
+  test("is refused rather than written as two blocks the next run cannot read", () => {
+    const failure = refusal("", [
+      { name: "alpha", body: "a" },
+      { name: "alpha", body: "b" },
+    ]);
+
+    expect(failure.code).toBe("BLOCK_MALFORMED");
     expect(failure.message).toContain("alpha");
   });
 });

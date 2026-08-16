@@ -37,7 +37,7 @@ const sentinel = (style: BlockStyle, edge: "BEGIN" | "END", name: string): strin
     ? `<!-- ${edge} NORI MANAGED BLOCK: ${name} -->`
     : `# ${edge} NORI MANAGED BLOCK: ${name}`;
 
-/** Anchored at column zero and covering the whole line; see {@link fenceMask} for why that matters. */
+/** Anchored at column zero and covering the whole line; see {@link scanFences} for why that matters. */
 const SENTINEL_PATTERNS: Record<BlockStyle, RegExp> = {
   html: /^<!-- (BEGIN|END) NORI MANAGED BLOCK: (\S+) -->$/,
   hash: /^# (BEGIN|END) NORI MANAGED BLOCK: (\S+)$/,
@@ -98,7 +98,7 @@ const dominantEol = (lines: ReadonlyArray<Line>): string => {
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 /**
- * Which lines are inside a fenced code block, and therefore cannot hold a real sentinel.
+ * Which lines are inside a fenced code block, and whether one is still open at the end.
  *
  * A skillset that documents this CLI quotes these markers, and the compiled instruction file then
  * contains them; reading the quoted copy as real corrupts the file it documents. doctoc shipped the
@@ -115,7 +115,7 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * line, and {@link SENTINEL_PATTERNS} matches neither. Loosening that anchoring would reintroduce
  * all of them at once.
  */
-const fenceMask = (lines: ReadonlyArray<Line>): Array<boolean> => {
+const scanFences = (lines: ReadonlyArray<Line>): { mask: Array<boolean>; endsOpen: boolean } => {
   const mask = new Array<boolean>(lines.length).fill(false);
   let open: { char: string; length: number } | undefined;
 
@@ -147,7 +147,7 @@ const fenceMask = (lines: ReadonlyArray<Line>): Array<boolean> => {
     }
   });
 
-  return mask;
+  return { mask, endsOpen: open !== undefined };
 };
 
 type FoundBlock = { name: string; body: string; start: number; end: number };
@@ -155,7 +155,9 @@ type FoundBlock = { name: string; body: string; start: number; end: number };
 type ScanResult =
   { ok: true; blocks: Array<FoundBlock> } | { ok: false; code: BlockFailureCode; message: string };
 
-const malformed = (fileName: string, detail: string): ScanResult => ({
+type BlockRefusal = { ok: false; code: BlockFailureCode; message: string };
+
+const malformed = (fileName: string, detail: string): BlockRefusal => ({
   ok: false,
   code: "BLOCK_MALFORMED",
   message:
@@ -171,7 +173,7 @@ const malformed = (fileName: string, detail: string): ScanResult => ({
  * they appear in the wrong order.
  */
 const scan = (lines: ReadonlyArray<Line>, style: BlockStyle, fileName: string): ScanResult => {
-  const mask = style === "html" ? fenceMask(lines) : undefined;
+  const mask = style === "html" ? scanFences(lines).mask : undefined;
   const pattern = SENTINEL_PATTERNS[style];
   const blocks: Array<FoundBlock> = [];
   const seen = new Set<string>();
@@ -257,6 +259,16 @@ const bodyLines = (body: string): Array<string> => {
 };
 
 /**
+ * A body in the form {@link parseBlocks} will report it back in.
+ *
+ * Callers hash a block's body to detect edits, and the two sides have to agree on the same string
+ * or every block refuses itself on the run after it was written. They do not agree by default:
+ * compiled text ends with a newline, and reading it back cannot recover one because the closing
+ * sentinel is on its own line. Hashing this instead of the raw body is what closes that.
+ */
+export const canonicalBody = (body: string): string => bodyLines(body).join("\n");
+
+/**
  * Rewrites nori's region so that it holds exactly `desired`, in the order given.
  *
  * The blocks form a single contiguous region running from the first opening sentinel to the last
@@ -275,15 +287,36 @@ export const spliceBlocks = (
   fileName: string,
 ): SpliceBlocksResult => {
   const pattern = SENTINEL_PATTERNS[style];
+  const wanted = new Set<string>();
   for (const block of desired) {
-    const offending = bodyLines(block.body).find((line) => pattern.test(line));
+    if (wanted.has(block.name)) {
+      return malformed(fileName, `the block for "${block.name}" was asked for more than once`);
+    }
+    wanted.add(block.name);
+
+    const body = toLines(canonicalBody(block.body));
+    const fences = style === "html" ? scanFences(body) : undefined;
+    // A sentinel the body quotes inside a fence of its own is fine, and is the case the fence scan
+    // exists for. One that reads as real is not: written out, the file's sentinels stop pairing up.
+    const offending = body.find(
+      (line, index) => fences?.mask[index] !== true && pattern.test(line.text),
+    );
     if (offending !== undefined) {
       return {
         ok: false,
         code: "BLOCK_BODY_HAS_SENTINEL",
         message:
-          `the block for "${block.name}" carries a nori sentinel of its own (${offending}), ` +
+          `the block for "${block.name}" carries a nori sentinel of its own (${offending.text}), ` +
           `so writing it into ${fileName} would produce sentinels that no longer pair up`,
+      };
+    }
+    if (fences?.endsOpen === true) {
+      return {
+        ok: false,
+        code: "BLOCK_BODY_HAS_SENTINEL",
+        message:
+          `the block for "${block.name}" opens a code fence it never closes, so writing it into ` +
+          `${fileName} would hide its own closing sentinel from the next read`,
       };
     }
   }
@@ -292,6 +325,20 @@ export const spliceBlocks = (
   const found = scan(lines, style, fileName);
   if (!found.ok) {
     return found;
+  }
+  // A fence the file never closes swallows everything after it, so an existing region reads as no
+  // region and a newly appended one would be invisible to the next run — which then appends
+  // another, for ever. This is the duplicate-block failure the sentinels exist to prevent, so it is
+  // refused rather than accepted. A *balanced* fence is not a problem: its sentinels really are
+  // quoted, and appending below it is correct.
+  if (found.blocks.length === 0 && desired.length > 0 && style === "html") {
+    if (scanFences(lines).endsOpen) {
+      return malformed(
+        fileName,
+        "it opens a code fence it never closes, so nori cannot tell a real sentinel from a quoted " +
+          "one anywhere below that point",
+      );
+    }
   }
 
   const eol = dominantEol(lines);

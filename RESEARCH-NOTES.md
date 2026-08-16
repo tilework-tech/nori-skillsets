@@ -1099,9 +1099,17 @@ every one of those cases.
 The residual risk is the other direction, and it is real: an unmatched fence lookalike (a fence
 opened on a bullet line, or a line of backticks inside a multi-line HTML comment) leaves the scanner
 believing a fence is open forever, and every later sentinel is then invisible — which is doctoc #340,
-duplicate-region-on-every-run. Accepted, because the region rewrite here is anchored on sentinels the
-scanner did find, and a missed region degrades to "append a second region", which the duplicate-name
-check then refuses on the following run rather than corrupting anything.
+duplicate-region-on-every-run.
+
+**This was first written down as "accepted, because the duplicate-name check refuses it on the
+following run". That was wrong, and the code shipped the bug before review caught it.** The
+duplicate-name check lives inside the same scan the fence mask blinds, so a hidden region produces no
+duplicate for it to see: three consecutive runs wrote three identical blocks. The mitigation the
+research had already identified is the one that actually holds — _"when the parse finds no existing
+block but a raw text search does find the sentinel, error out instead of appending"_, which is what
+markdown-toc and embedme both chose. v2 refuses whenever the scan finds no region and the file leaves
+a fence open, and refuses a block body in that state too, before it can be written. A _balanced_
+fence is untouched: its sentinels really are quoted, and appending below it is correct.
 
 **Fence scanning is gated on the comment style, not the filename.** `.gitignore` has no fence syntax,
 so a line of backticks there is just a line.
@@ -1174,6 +1182,20 @@ and the alternative is a second ownership ledger with its own drift problem.
 - **Content is hashed as bytes with CRLF collapsed to LF**, not as decoded text. Decoding turns
   invalid UTF-8 in a user-edited file into U+FFFD, which re-encodes to different bytes and would
   report a file as unmodified precisely when it had been damaged.
+- **A block's body is hashed in the form it reads back in, not the form it arrived in.** These are
+  not the same string and cannot be made so: the closing sentinel is on its own line, so a trailing
+  newline in the body is unrecoverable on read. Hashing the raw body records a digest the reader can
+  never reproduce, which refuses every block on the run after it was written — and compiled
+  instruction text ends with a newline, so that is the ordinary input. One canonicalising function is
+  used by both sides. Recorded because the same trap waits for anything else that is hashed after a
+  round trip through a format that normalises.
+- **Every managed block found on disk is checked, not only the ones a layer still wants.** The region
+  is rewritten as a unit, so an unclaimed block would vanish silently. The manifest is gitignored and
+  the instruction file is not, which makes "every block present, no claim for any of them" the state
+  of every fresh clone rather than an exotic one.
+- **A claim is untrusted input.** It arrives from a file on disk that a user can hand-edit, and it is
+  what drives deletion — so it is containment-checked exactly as a caller-supplied path is. This is
+  the one place where trusting the manifest would delete a file outside the project.
 - **No provenance header is written into a block.** Spec §6.2 asks for one but the only description
   of its contents anywhere — transcript line 1119, "naming its source skillset and commit" — was
   written about _per-file_ headers, a construct §3.4 replaced with the manifest's `files[].layer`.

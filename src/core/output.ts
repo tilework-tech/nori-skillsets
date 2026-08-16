@@ -2,7 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { parseBlocks, spliceBlocks, type BlockFailureCode, type BlockStyle } from "./blocks.js";
+import {
+  canonicalBody,
+  parseBlocks,
+  spliceBlocks,
+  type BlockFailureCode,
+  type BlockStyle,
+} from "./blocks.js";
 import {
   COMPILED_MANIFEST_VERSION,
   loadCompiledManifest,
@@ -13,7 +19,7 @@ import {
   type CompiledManifestFailureCode,
 } from "./compiled.js";
 import { writeTextAtomic } from "./fsutil.js";
-import { isInsideProject } from "./paths.js";
+import { compiledStateDir, isInsideProject } from "./paths.js";
 
 /** A file nori owns outright, because nori created it. */
 export type DesiredFile = { path: string; contents: string; layer: string };
@@ -33,6 +39,7 @@ export type ApplyRequest = {
 export type RefusalCode =
   | BlockFailureCode
   | "PATH_ESCAPES_PROJECT"
+  | "PATH_DUPLICATED"
   | "PATH_UNMANAGED"
   | "PATH_MODIFIED"
   | "PATH_NOT_A_FILE"
@@ -197,12 +204,25 @@ type Run = {
   deleted: Array<string>;
 };
 
+/**
+ * Whether nori may touch this path at all.
+ *
+ * Nori's own state directory is excluded alongside anything outside the project: a layer shipping a
+ * file at `.nori/manifest.json` would otherwise be written and then immediately overwritten by the
+ * manifest save, and reported as edited on every run afterwards.
+ */
+const mayTouch = (root: string, relative: string): boolean => {
+  const target = path.resolve(root, relative);
+  const state = compiledStateDir(root);
+  return isInsideProject(root, target) && target !== state && !isInsideProject(state, target);
+};
+
 const escapes = (root: string, relative: string): Refusal => ({
   path: relative,
   code: "PATH_ESCAPES_PROJECT",
   message:
-    `refusing to write ${JSON.stringify(relative)}: it resolves outside ${root}, and nori only ` +
-    "writes inside the project it was pointed at",
+    `refusing to touch ${JSON.stringify(relative)}: it resolves outside ${root}, or into nori's ` +
+    `own state at ${compiledStateDir(root)}`,
 });
 
 const applyFile = async (
@@ -275,7 +295,7 @@ const applyFile = async (
     run.refusals.push({
       path: desired.path,
       code: "PATH_UNWRITABLE",
-      message: (err as Error).message,
+      message: unwritable(absolute, err),
     });
     keepClaim();
     return;
@@ -285,14 +305,43 @@ const applyFile = async (
   claimWritten(wanted);
 };
 
+/** Every other refusal states a next action, so a bare errno would be the one that does not. */
+const unwritable = (absolute: string, err: unknown): string =>
+  `nori could not write ${absolute}: ${(err as Error).message}. ` +
+  "Clear whatever is in the way, or fix the permissions on the directory, and compile again";
+
+const notAFile = (relative: string, absolute: string, detail: string, run: Run) => {
+  run.refusals.push({
+    path: relative,
+    code: "PATH_NOT_A_FILE",
+    message: `${absolute} ${detail}, so nori left it alone rather than deleting it`,
+  });
+};
+
 const removeFile = async (root: string, claimed: CompiledFileRecord, run: Run) => {
   const relative = claimed.path;
   const absolute = path.resolve(root, relative);
+
+  // The writer follows a symlink to what it names, so a link at a claimed path means nori's content
+  // is in the target. Deleting the link would take the user's link and orphan the content.
+  const link = await fs.lstat(absolute).catch(() => undefined);
+  if (link?.isSymbolicLink() === true) {
+    notAFile(relative, absolute, "is a symlink rather than the file nori wrote", run);
+    run.records.push(claimed);
+    return;
+  }
+
   const disk = await readPath(absolute);
 
   if (disk.kind === "absent") {
     run.removed.push(relative);
     run.deleted.push(relative);
+    return;
+  }
+
+  if (disk.kind === "directory") {
+    notAFile(relative, absolute, "is a directory rather than the file nori wrote", run);
+    run.records.push(claimed);
     return;
   }
 
@@ -314,13 +363,9 @@ const removeFile = async (root: string, claimed: CompiledFileRecord, run: Run) =
       run.deleted.push(relative);
       return;
     }
-    // A recorded path that has become a directory is the case a recursive delete gets wrong: it
-    // takes whatever the user put inside away with it and reports success.
-    run.refusals.push({
-      path: relative,
-      code: "PATH_NOT_A_FILE",
-      message: `${absolute} is no longer the file nori wrote, so it was left alone`,
-    });
+    // `unlink` is the narrowest primitive on purpose. A recursive delete here would take whatever
+    // the user put at this path away with it and report success.
+    notAFile(relative, absolute, "is no longer the file nori wrote", run);
     run.records.push(claimed);
     return;
   }
@@ -384,7 +429,7 @@ const applyBlocks = async (
   let refused = false;
   for (const [layer, claim] of claims) {
     const body = onDisk.get(layer);
-    if (body !== undefined && hashText(body) !== claim.sha256) {
+    if (body !== undefined && hashText(canonicalBody(body)) !== claim.sha256) {
       run.refusals.push({
         path: relative,
         code: "BLOCK_MODIFIED",
@@ -395,13 +440,17 @@ const applyBlocks = async (
       refused = true;
     }
   }
-  for (const block of desired) {
-    if (!claims.has(block.layer) && onDisk.has(block.layer)) {
+  // Every block on disk, not only the ones a layer currently wants. The region is rewritten as a
+  // unit, so a block nori has no claim for would simply vanish — and the manifest is gitignored
+  // while the instruction file is not, so a fresh clone is exactly the state where every block is
+  // present and no claim is.
+  for (const layer of onDisk.keys()) {
+    if (!claims.has(layer)) {
       run.refusals.push({
         path: relative,
         code: "BLOCK_UNMANAGED",
         message:
-          `${absolute} already carries a block for "${block.layer}" that nori has no record of ` +
+          `${absolute} already carries a block for "${layer}" that nori has no record of ` +
           "writing, so the file was left alone. Remove that block if you want the compiled one",
       });
       refused = true;
@@ -428,7 +477,7 @@ const applyBlocks = async (
     for (const block of desired) {
       run.records.push({
         path: relative,
-        sha256: hashText(block.body),
+        sha256: hashText(canonicalBody(block.body)),
         layer: block.layer,
         block: block.layer,
         style: block.style,
@@ -460,7 +509,11 @@ const applyBlocks = async (
     await fs.mkdir(path.dirname(absolute), { recursive: true });
     await writeTextAtomic(absolute, spliced.text);
   } catch (err) {
-    run.refusals.push({ path: relative, code: "PATH_UNWRITABLE", message: (err as Error).message });
+    run.refusals.push({
+      path: relative,
+      code: "PATH_UNWRITABLE",
+      message: unwritable(absolute, err),
+    });
     keepClaims();
     return;
   }
@@ -522,10 +575,35 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     deleted: [],
   };
 
+  // Two layers wanting the same file is spec §6.2's collision, and resolving it belongs to whoever
+  // computed the desired set. Writing both here would leave the path in two outcome buckets with
+  // two manifest records, and report the second as "already exists and nori did not write it".
+  const seen = new Set<string>();
+  const duplicated = new Set<string>();
+  for (const desired of request.files) {
+    if (seen.has(desired.path)) {
+      duplicated.add(desired.path);
+    }
+    seen.add(desired.path);
+  }
+
   const wanted = new Set<string>();
   for (const desired of request.files) {
-    if (!isInsideProject(root, path.resolve(root, desired.path))) {
+    if (!mayTouch(root, desired.path)) {
       run.refusals.push(escapes(root, desired.path));
+      continue;
+    }
+    if (duplicated.has(desired.path)) {
+      if (!wanted.has(desired.path)) {
+        wanted.add(desired.path);
+        run.refusals.push({
+          path: desired.path,
+          code: "PATH_DUPLICATED",
+          message:
+            `more than one layer wants to write ${desired.path}, so nori wrote none of them. ` +
+            "Decide which layer owns it before compiling again",
+        });
+      }
       continue;
     }
     wanted.add(desired.path);
@@ -534,7 +612,7 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
 
   const desiredBlocks = new Map<string, Array<DesiredBlock>>();
   for (const block of request.blocks) {
-    if (!isInsideProject(root, path.resolve(root, block.path))) {
+    if (!mayTouch(root, block.path)) {
       run.refusals.push(escapes(root, block.path));
       continue;
     }
@@ -543,11 +621,28 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     desiredBlocks.set(block.path, perPath);
   }
   // A shared file whose last layer has gone away still has to be visited, or its block would be
-  // left behind with nobody claiming it.
+  // left behind with nobody claiming it. A claim comes off disk, where a user can hand-edit it, so
+  // it is checked exactly as a desired path is — this is the arm that deletes.
   const blockPaths = [
     ...desiredBlocks.keys(),
-    ...[...claimedBlocks.keys()].filter((relative) => !desiredBlocks.has(relative)),
+    ...[...claimedBlocks.keys()].filter(
+      (relative) => !desiredBlocks.has(relative) && mayTouch(root, relative),
+    ),
   ];
+  for (const [relative, claims] of claimedBlocks) {
+    if (!desiredBlocks.has(relative) && !mayTouch(root, relative)) {
+      run.refusals.push(escapes(root, relative));
+      for (const [layer, claim] of claims) {
+        run.records.push({
+          path: relative,
+          sha256: claim.sha256,
+          layer: claim.layer,
+          block: layer,
+          style: claim.style,
+        });
+      }
+    }
+  }
   for (const relative of blockPaths) {
     await applyBlocks(
       root,
@@ -559,9 +654,15 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
   }
 
   for (const [relative, claimed] of claimedFiles) {
-    if (!wanted.has(relative)) {
-      await removeFile(root, claimed, run);
+    if (wanted.has(relative)) {
+      continue;
     }
+    if (!mayTouch(root, relative)) {
+      run.refusals.push(escapes(root, relative));
+      run.records.push(claimed);
+      continue;
+    }
+    await removeFile(root, claimed, run);
   }
 
   await pruneEmptyDirectories(root, run.deleted);
