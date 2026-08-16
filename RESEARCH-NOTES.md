@@ -1462,3 +1462,262 @@ against the built modules first.
   replacement discards declared version ranges entirely and installs `dist-tags.latest`.
 - **A pre-scan that aborts the whole run on any collision** (Stow, Home Manager, Nix). Increment 3
   already settled per-path refusals, and a collision here is resolved rather than fatal.
+
+---
+
+## 2026-08-16 — Increment 5: the `.gitignore` block, `status`, and `explain <path>`
+
+Increment 4 shipped the compile pipeline and left exactly one spec line unimplemented: §6.3's "Nori
+manages its own block in `.gitignore`, since it's generating gitignored output." It is the only thing
+the compiler writes into a file the user has **committed**, which is why it was held back for its own
+research. `status` and `explain <path>` (spec §9) come with it because both are read-only views over
+state the manifest already holds, and both are the verbs a user reaches for after a compile writes
+into a file they did not expect.
+
+### The one git rule that decides the whole design
+
+**Git cannot re-include anything under an excluded directory.** gitignore(5): "It is not possible to
+re-include a file if a parent directory of that file is excluded. Git doesn't list excluded
+directories for performance reasons, so any patterns on contained files have no effect, no matter
+where they are defined." Reproduced locally on git 2.43.0:
+
+```
+$ printf '/.claude/\n!/.claude/skills/mine/SKILL.md\n' > .gitignore
+$ git check-ignore -v .claude/skills/mine/SKILL.md
+.gitignore:1:/.claude/	.claude/skills/mine/SKILL.md      # the negation on line 2 is dead
+```
+
+So a directory-shaped rule forecloses negation **for ever**, and the directory nori would want to
+name is `.claude/skills/` — the same directory §6.3 promises a hand-written skill survives in. Under
+`/.claude/skills/` that skill still exists, but it becomes invisible to git and can never be
+committed, which is the same loss by a different route.
+
+The v1 client's own `.gitignore` is the demonstration that this is not a theoretical trap. It
+contains `.claude/` on line 43 and `!.claude/skills/` on line 50 under a comment reading
+"Track repo specific skills". The negation is inert; the skills that are tracked survive only
+because they were added before the rule.
+
+**So: enumerate exact file paths, never a directory.** That is also the rule the design already had
+from the manifest — nori records files, never directories (increment 3, pip's `RECORD`) — so the
+ignore block is a projection of `files`, not a new ownership statement.
+
+### Pattern escaping is not optional, and it fails in both directions
+
+Verified on git 2.43.0, because a compiled path can contain glob metacharacters:
+
+```
+$ printf '/d/a[1].md\n' > .gitignore
+$ git check-ignore -v 'd/a[1].md' ; echo $?      # 1 — the file it names is NOT ignored
+$ git check-ignore -v 'd/a1.md'                  # .gitignore:1:/d/a[1].md	d/a1.md  — a different file IS
+```
+
+`[1]` is a bracket expression, so the entry both misses its target and silently captures a
+neighbour. Escaping fixes both directions (`/d/a\[1\].md` matches `a[1].md` and stops matching
+`a1.md`). The escape set is `\`, `*`, `?`, `[` — `]` cannot start a range once `[` is escaped — plus
+a trailing space, which gitignore strips unless backslash-quoted. A leading `#` or `!` needs no
+handling because every entry is anchored with a leading `/`.
+
+### Where the entries go: the committed file, not `.git/info/exclude`
+
+The field splits four ways, and every camp has a cost:
+
+| approach                                 | who ships it                | cost                                           |
+| ---------------------------------------- | --------------------------- | ---------------------------------------------- |
+| append to the root `.gitignore`          | DVC, Nx (in a migration)    | the complaint history below                    |
+| nested `<dir>/.gitignore` containing `*` | pytest, mypy, husky         | only works for a directory the tool owns whole |
+| `.git/info/exclude`                      | ruler (`--gitignore-local`) | invisible, not cloned, shared across worktrees |
+| nothing, document it                     | Terraform, Turborepo        | the first run is a wall of untracked files     |
+
+DVC is the cautionary tale for the committed-file route and every failure it hit is documented:
+duplicate accumulation across runs (iterative/dvc#3561), a _textual_ already-present check that adds
+`/data` when `/data/` is already there (#7815, closed not-planned), no delimited section so entries
+appear to belong to whichever comment preceded them (#5213), and a standing request for an opt-out
+(#1714). The fix that landed for the last of these is the interesting one: PR #3284 did not add a
+config key, it added a `check_ignore()` call so DVC asks **git** whether a path is already ignored
+rather than diffing strings. ruler reimplements DVC's bug — its filter drops a path only on an exact
+trimmed string match, so a user's `.claude/` does not suppress ruler's `/.claude/skills/foo`.
+
+`.git/info/exclude` was the researcher's recommendation and is rejected here for two reasons that are
+specific to this tool. It does not survive `git clone`, so a colleague gets a flood of untracked
+compiled files with nothing in the repo explaining them — and the compiled manifest is gitignored
+too, so there would be no artifact at all to point at. More concretely, it lives at
+`$GIT_COMMON_DIR/info/exclude`, which is **shared by every linked worktree of a repo**: two worktrees
+compiling different stacks would write one file and stomp each other. This project's own development
+happens in worktrees. Spec §6.3 says `.gitignore`, and it is right.
+
+Two ruler behaviours are worth copying and one is not: sort the entries (so reordering the layer
+stack does not churn the diff), anchor with a leading `/`, always terminate with a newline — and do
+**not** copy its `content.replace(/\n{3,}/g, '\n\n')` on the removal path, which rewrites blank lines
+the user wrote outside the block.
+
+### What the block does not contain
+
+- **`.nori/` is absent.** It self-ignores from the inside, via the `.nori/.gitignore` containing `*`
+  that `saveCompiledManifest` already writes (pytest's shape). Listing it in the root block as well
+  would be a second statement of the same fact in a place the user has to review.
+- **`CLAUDE.md`, `AGENTS.md` and `.gitignore` itself are absent**, which is the rule increment 4
+  recorded and this increment keeps: **ignore paths nori owns outright, never a path it merely holds
+  a block in.** Those files are the user's; nori writes one delimited region inside them.
+
+### Detecting a git work tree without a subprocess
+
+The robust answer is `git rev-parse --show-toplevel`, which picks up `GIT_DIR`/`GIT_WORK_TREE`,
+`core.excludesFile` and `safe.directory` for free. It is not adopted: this CLI has no subprocess
+anywhere today, and adding one to the compile path buys a fact used for exactly one decision.
+
+What is adopted is the walk, with the trap the walk usually gets wrong. **`.git` is a file, not a
+directory, in every linked worktree and every submodule** — gitrepository-layout(5): "you can have a
+plain text file `.git` at the root of your working tree, containing `gitdir: <path>`". Confirmed
+against this very worktree, whose `.git` is a 105-byte file. So the probe is "a `.git` entry of any
+kind, walking up to the filesystem root", and an `isDirectory()` check would have silently disabled
+the feature for every worktree user, which is this project's own daily setup.
+
+Two consequences accepted rather than hidden: a `GIT_WORK_TREE` set to a directory with no `.git`
+entry is not detected, and nori does not ask git whether an entry is redundant (DVC #3284's fix), so
+a project already ignoring `.claude/` gets entries it does not need. Both are inside nori's own
+delimited block, which is the difference between this and DVC's complaints — nothing the user wrote
+is touched, and `clear` takes the whole region back out.
+
+**Anchoring is relative to the file that holds the pattern**, so writing `<project>/.gitignore` is
+correct whether or not the project root is the repository root — nested `.gitignore` files are
+ordinary git, and a deeper one overrides a shallower one.
+
+### Tracked files are unaffected, and nori cannot fix that
+
+gitignore(5): "Files already tracked by Git are not affected." A user who committed
+`.claude/skills/foo/SKILL.md` before layering keeps it tracked, and the new entry does nothing. The
+remedy is `git rm --cached`, which is a destructive index change nori must not run for them.
+Detecting the situation needs `git ls-files`, so it is not detected either; it is recorded here as a
+known limitation rather than designed around.
+
+### `status`: the vocabulary is an enum, not a bitfield
+
+Prior art splits on a detail that matters. rpm's `S.5....T.` is nine _independent_ predicates (size,
+mode, digest, …), which is why it is positional — a file can fail several at once. Nori's states are
+mutually exclusive, so a column string would buy nothing and cost a legend. debsums uses words
+(`OK`, `FAILED`, `REPLACED`) and that is the right shape here.
+
+chezmoi is the closest structural match and supplies the one idea worth stealing: two independent
+axes — "the actual state differs from what I last wrote" (drift) and "the target state differs from
+the actual state" (what a compile would do). This increment implements **only the first**. The second
+requires re-reading the cache and re-running the compiler, which turns a read-only inspection of a
+folder into something that fails when a cached skillset has been deleted. Recorded as the natural
+shape for a later `--dry-run`, not built now.
+
+Terraform's drift reporting supplies the presentation rule: drift is a **separate, clearly headed
+section** from "what I will do", and each item is named by address with past-tense phrasing
+("has been changed").
+
+**States**: `unchanged`, `edited`, `missing`, `unmanaged`, `unreadable`. They are exactly the
+outcomes `applyOutputs` already distinguishes, named as observations rather than refusals — `edited`
+is what would refuse `PATH_MODIFIED`/`BLOCK_MODIFIED`, `unmanaged` is `BLOCK_UNMANAGED`, `unreadable`
+covers `PATH_NOT_A_FILE` and a file whose sentinels no longer parse. Reusing the existing vocabulary
+rather than inventing a second one was an explicit recommendation, and it is also what keeps
+`status` honest about what the next `switch` will do.
+
+**`status` does not walk the filesystem for unclaimed files.** `unmanaged` is reported for a _block_
+in a file nori already had to open, which costs nothing, and not for a stray file in
+`.claude/skills/`, which would mean walking every target directory in a large repo. The asymmetry is
+recorded rather than papered over: the walk is what a later `--unmanaged` flag would add.
+
+### Exit codes: drift stays exit 0
+
+The survey is unambiguous that tools designed for scripting make findings-are-nonzero **opt-in**:
+`terraform plan -detailed-exitcode` (2 = non-empty diff), `git diff --exit-code`, `rpm -V`. npm is
+the counterexample — `npm outdated` exits 1 whenever anything is outdated — and it is a live sore
+(npm/rfcs#473 argues "exit status code must be 0 if there is no execution error"; npm/cli#1109 asks
+that `--json` always exit cleanly).
+
+So `status` exits 0 whether or not it found drift, which is the same argument increment 2 used for
+`config get` of an unset key and increment 4 used for a refusal: a non-zero exit for an expected
+outcome teaches a caller to write `|| true`, which then also swallows the failures that matter. A
+`--exit-code` flag returning a **third** code was considered and declined as having no caller yet;
+note that copying Terraform's 2 literally would be wrong here, because 2 already means bad usage.
+
+`git check-ignore`'s inversion (0 = found, 1 = not found) is a grep convention and is flatly
+incompatible with this CLI's 1 = the command failed. `explain` therefore exits 0 for a path nori does
+not own, and puts the answer in the payload.
+
+### `explain <path>`: the bug not to reproduce is `dpkg -S`'s
+
+Verified: `dpkg-query -S` gives byte-identical output and exit status for "this file exists and no
+package owns it" and "this file does not exist" — both are
+`dpkg-query: no path found matching pattern <x>`, exit 1. An agent deciding whether to _create_ a
+file cannot use that. So `explain` carries `exists` alongside `owners`, and the two cases are
+distinct in both the prose and the JSON.
+
+The second `dpkg -S` failure is the shared-file case: multiple owners come back comma-joined on one
+line, which on this machine produced a ~250-package line for `/usr/share/man/man1`. `explain` emits
+**one line per owner** instead, which is what `git check-ignore -v` does and what makes the shared
+instruction file (one block per layer) answerable at all.
+
+`go mod why`'s stanza format is the other reference, and Go is also the cautionary tale already
+recorded in increment 4: it explains why a _package_ is needed and never why a _version_ was
+selected. The floors are recorded at resolution time here precisely because of that.
+
+### Settling open question 10: `parseBlocks` learns to report interleaving
+
+`status` reads shared files through `parseBlocks`, which did not report interleaved prose, while
+`spliceBlocks` refuses it. So `status` would report a file clean that the next `switch` refuses —
+the exact disagreement that makes an inspection verb worse than useless. Resolved by moving the
+check into the shared `scan`, so both sides see it. This changes nothing for `applyOutputs`: the code
+and message are identical, and the refusal simply fires one step earlier, on the same branch that
+already keeps the claims.
+
+One divergence remains and is recorded rather than fixed: a file with an **unclosed code fence**
+hides every sentinel below it, so `parseBlocks` reports no blocks (and `status` reports the claimed
+blocks as `missing`) where `spliceBlocks` refuses `BLOCK_MALFORMED`. Making parse refuse there too
+would refuse files that splice accepts, because splice only applies that check when there is no
+existing region.
+
+### Agent-facing output shape
+
+Anthropic's tool-writing guidance (Sep 2025) is the primary source that matters here, and two of its
+findings apply directly: prefer semantically meaningful names over opaque identifiers, and make error
+text state the actionable next step rather than an opaque code. Both are already this CLI's posture.
+Its third — a `concise`/`detailed` response-format enum, measured at ~72 vs ~206 tokens — is
+deliberately not adopted: `status` output is one line per claimed path, and a folder with enough
+compiled paths for that to matter has a different problem.
+
+On format, the independent evidence cuts against cleverness. Kutschka & Geiger (arXiv:2605.29676,
+May 2026) measure the compact serialisation formats losing 9–14 accuracy points against plain JSON in
+multi-turn agent loops, with "cascading multi-turn parsing failures". Single-shot QA benchmarks
+flatter those formats; agentic loops punish them. So: line-oriented text on stdout with the path
+**last** (paths contain spaces), standard JSON under `--json`, and no invented format.
+
+### Decisions taken for increment 5
+
+- The `.gitignore` block is a **single block** listing every path nori owns outright, sorted, each
+  anchored with `/` and escaped, rather than one block per layer. Sorting globally is what keeps the
+  diff stable when the stack is reordered; per-layer blocks would move whole regions on every
+  reorder, in a file the user reviews.
+- The block's name is `compiled-output`, which is the one place a block name is not a layer name.
+  No collision is reachable: layers only ever write blocks into an instruction file.
+- Never a directory pattern, never a path nori merely holds a block in, and never `.nori/`.
+- The block is written only inside a git work tree, detected by walking up for a `.git` entry of
+  **either kind**. Outside one, the block is not written and the compile says so once.
+- `status` reports recorded state plus per-path drift, and never recompiles. Exit 0 either way.
+- `explain <path>` reports one line per owner, distinguishes "not ours" from "not there", and exits
+  0 for both.
+- `parseBlocks` reports `BLOCK_INTERLEAVED`, settling open question 10.
+- `hashBytes`/`hashText`/`readPath` move out of `output.ts` into `src/core/digest.ts`. Two modules
+  deciding independently whether a file on disk is what nori wrote is the silent-divergence bug this
+  design cannot afford — the LF-normalisation rule has to be stated once.
+
+### Deliberately not adopted
+
+- **`.git/info/exclude`** (ruler's `--gitignore-local`), for the clone and worktree reasons above.
+- **A nested `.claude/.gitignore` containing `*`** (pytest, mypy, husky). It only works for a
+  directory the tool owns whole, and `.claude/` is co-owned by construction — it holds the user's
+  own settings and hand-written skills. pytest's own version of this has a standing complaint
+  (pytest-dev/pytest#4886): a self-ignoring directory is invisible to `git status` and confuses
+  tooling that expects the working tree to be clean.
+- **Shelling out to `git check-ignore`** to skip entries a user rule already covers (DVC PR #3284).
+  Correct, and the reason DVC's textual check is wrong — but it needs a subprocess this CLI does not
+  otherwise have, to remove a redundant line from inside nori's own delimited block.
+- **A `--no-gitignore` flag or a config key.** ruler ships three flags and DVC has a standing request
+  for one (#1714), so this will probably be wanted. It is not built yet because a scalar config key
+  needs a kind discriminant added to increment 2's descriptor table, and a per-invocation flag that
+  does not stick is nearly useless to an agent that will run `switch` without it.
+- **A `--exit-code`/third exit code on `status`**, and **rpm's positional column string**.
+- **Recompiling inside `status`** to report what a compile _would_ change (chezmoi's second column).

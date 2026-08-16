@@ -225,7 +225,51 @@ const scan = (lines: ReadonlyArray<Line>, style: BlockStyle, fileName: string): 
   if (open !== undefined) {
     return malformed(fileName, `the block for "${open.name}" is opened and never closed`);
   }
+
+  // Reported here rather than only where the file is rewritten, so that a reader and a writer
+  // cannot disagree about it: a `status` that called this file clean would say nothing is wrong
+  // right up until the next compile refuses it.
+  const interleaved = interleavedLine(lines, blocks);
+  if (interleaved !== undefined) {
+    return {
+      ok: false,
+      code: "BLOCK_INTERLEAVED",
+      message:
+        `${fileName} has text of its own between two nori blocks, and rewriting them would ` +
+        "move it. Move that text above or below nori's blocks and compile again",
+    };
+  }
   return { ok: true, blocks };
+};
+
+/**
+ * The first line of the user's own text sitting between two blocks, if there is one.
+ *
+ * Nori's blocks form one contiguous region that is replaced as a unit, so anything inside it that
+ * nori did not write would be moved by a rewrite. Blank lines do not count: nothing is lost by
+ * moving one.
+ */
+const interleavedLine = (
+  lines: ReadonlyArray<Line>,
+  blocks: ReadonlyArray<FoundBlock>,
+): number | undefined => {
+  const first = blocks[0];
+  const last = blocks[blocks.length - 1];
+  if (first === undefined || last === undefined) {
+    return undefined;
+  }
+  const covered = new Set<number>();
+  for (const block of blocks) {
+    for (let index = block.start; index <= block.end; index += 1) {
+      covered.add(index);
+    }
+  }
+  for (let index = first.start; index <= last.end; index += 1) {
+    if (!covered.has(index) && (lines[index] as Line).text.trim() !== "") {
+      return index;
+    }
+  }
+  return undefined;
 };
 
 /**
@@ -234,8 +278,9 @@ const scan = (lines: ReadonlyArray<Line>, style: BlockStyle, fileName: string): 
  * Bodies come back joined with `\n` whatever the file uses, because callers hash them: a body that
  * read as CRLF on a Windows checkout and LF everywhere else would report an edit nobody made.
  *
- * Interleaved user prose is not reported here. It does not stop the blocks being readable, and it
- * only matters when something is about to be written, which is {@link spliceBlocks}' problem.
+ * Everything {@link spliceBlocks} would refuse the file for is refused here too, interleaved user
+ * prose included. A reader that was more permissive than the writer would report a file as healthy
+ * that the next compile then refuses, which is the one thing an inspection verb must not do.
  */
 export const parseBlocks = (
   text: string,
@@ -384,23 +429,6 @@ export const spliceBlocks = (
 
   const regionStart = (found.blocks[0] as FoundBlock).start;
   const regionEnd = (found.blocks[found.blocks.length - 1] as FoundBlock).end;
-  const covered = new Set<number>();
-  for (const block of found.blocks) {
-    for (let index = block.start; index <= block.end; index += 1) {
-      covered.add(index);
-    }
-  }
-  for (let index = regionStart; index <= regionEnd; index += 1) {
-    if (!covered.has(index) && (lines[index] as Line).text.trim() !== "") {
-      return {
-        ok: false,
-        code: "BLOCK_INTERLEAVED",
-        message:
-          `${fileName} has text of its own between two nori blocks, and rewriting them would ` +
-          "move it. Move that text above or below nori's blocks and compile again",
-      };
-    }
-  }
 
   const before = lines.slice(0, regionStart);
   const after = lines.slice(regionEnd + 1);

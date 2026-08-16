@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -38,6 +39,9 @@ const exists = async (relative: string): Promise<boolean> =>
 
 const readProject = (relative: string): Promise<string> =>
   fs.readFile(path.join(project.root, relative), "utf8");
+
+/** Whether git can be run here, for the one test that checks its entries against git itself. */
+const gitIsInstalled = (): boolean => spawnSync("git", ["--version"]).status === 0;
 
 /** A skillset in the cache whose only content is one skill and one line of instructions. */
 const seed = async (name: string): Promise<void> => {
@@ -363,4 +367,195 @@ describe("purging a folder whose manifest cannot be read", () => {
     expect(result.notes.join("\n")).toContain("manifest");
     expect(await exists(".nori/manifest.json")).toBe(false);
   });
+});
+
+describe("ignoring the compiled output", () => {
+  /** Makes the project look like a repository, which is what the ignore block is gated on. */
+  const asGitWorkTree = async (): Promise<void> => {
+    await fs.mkdir(path.join(project.root, ".git"));
+  };
+
+  /** A skillset carrying two owned files, so "every file" is a claim a test can actually check. */
+  const seedTwo = async (name: string): Promise<void> => {
+    await writeSkillset(tmp, name, {
+      instructions: `${name} instructions\n`,
+      inlinedSkills: { [name]: { "SKILL.md": `${name} skill\n` } },
+      commands: { [`${name}-hello`]: `say hello\n` },
+    });
+  };
+
+  /** The lines nori put in the ignore file, without the user's own or the sentinels. */
+  const entries = async (): Promise<Array<string>> =>
+    (await readProject(".gitignore")).split("\n").filter((line) => line.startsWith("/"));
+
+  test("adds every file it wrote, not just the first", async () => {
+    await asGitWorkTree();
+    await seedTwo("alpha");
+
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(await entries()).toEqual([
+      "/.claude/commands/alpha-hello.md",
+      "/.claude/skills/alpha/SKILL.md",
+    ]);
+  });
+
+  test("never ignores a file it only holds a block in", async () => {
+    // Spec §6.3 gives nori one delimited region inside an instruction file and leaves the rest to
+    // the user. Ignoring the whole file because nori writes part of it would take the user's own
+    // text out of their repository. Both instruction files exist here, one per target.
+    await asGitWorkTree();
+    await seed("alpha");
+
+    ok(
+      await switchStack(
+        { root: project.root, names: ["alpha"], agents: ["claude", "codex"] },
+        tmp.env,
+      ),
+    );
+
+    expect(await readProject("CLAUDE.md")).toContain("alpha instructions");
+    expect(await readProject("AGENTS.md")).toContain("alpha instructions");
+    const ignored = await entries();
+    expect(ignored).toContain("/.claude/skills/alpha/SKILL.md");
+    expect(ignored).not.toContain("/CLAUDE.md");
+    expect(ignored).not.toContain("/AGENTS.md");
+    expect(ignored).not.toContain("/.gitignore");
+  });
+
+  test("never ignores a whole directory, which would bury a skill the user wrote by hand", async () => {
+    // git cannot re-include anything under an excluded directory, so `/.claude/skills/` would make
+    // a hand-written skill in there permanently uncommittable — verified against git 2.43.0.
+    await asGitWorkTree();
+    await seedTwo("alpha");
+
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    const ignored = await entries();
+    expect(ignored.length).toBe(2);
+    expect(ignored.filter((line) => line.endsWith("/"))).toEqual([]);
+  });
+
+  test("never ignores its own state directory, which ignores itself from the inside", async () => {
+    await asGitWorkTree();
+    await seed("alpha");
+
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(await readProject(".nori/.gitignore")).toBe("*\n");
+    expect(await readProject(".gitignore")).not.toContain(".nori");
+  });
+
+  test("leaves the lines the user already had exactly where they were", async () => {
+    await asGitWorkTree();
+    await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n*.log\n", "utf8");
+    await seed("alpha");
+
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    const ignored = await readProject(".gitignore");
+    expect(ignored).toContain("/.claude/skills/alpha/SKILL.md");
+    expect(ignored).toMatch(/^node_modules\/\n\*\.log\n/);
+  });
+
+  test("writes the same bytes when the same stack is compiled again", async () => {
+    // Every surveyed tool that appends to .gitignore accumulated duplicates across runs. The
+    // second compile has to converge, not grow.
+    await asGitWorkTree();
+    await seedTwo("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const first = await readProject(".gitignore");
+    expect(first).toContain("/.claude/skills/alpha/SKILL.md");
+
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(await readProject(".gitignore")).toBe(first);
+  });
+
+  test("stops ignoring what a layer removed from the stack was contributing", async () => {
+    await asGitWorkTree();
+    await seed("alpha");
+    await seed("beta");
+    ok(await switchStack({ root: project.root, names: ["alpha", "beta"] }, tmp.env));
+
+    ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
+
+    expect(await entries()).toEqual(["/.claude/skills/beta/SKILL.md"]);
+  });
+
+  test("takes its entries back out when the folder is cleared", async () => {
+    await asGitWorkTree();
+    await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n", "utf8");
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    expect(await readProject(".gitignore")).toContain("/.claude/skills/alpha/SKILL.md");
+
+    ok(await clearStack({ root: project.root }, tmp.env));
+
+    expect(await readProject(".gitignore")).toBe("node_modules/\n");
+  });
+
+  test("removes a .gitignore it created once there is nothing left to ignore", async () => {
+    await asGitWorkTree();
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    expect(await readProject(".gitignore")).toContain("/.claude/skills/alpha/SKILL.md");
+
+    ok(await clearStack({ root: project.root }, tmp.env));
+
+    expect(await exists(".gitignore")).toBe(false);
+  });
+
+  test("writes no .gitignore for a stack that owns no files outright", async () => {
+    // A skillset carrying only instructions produces one managed block and nothing nori owns, so
+    // there is nothing to ignore and no empty block to leave behind.
+    await asGitWorkTree();
+    await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
+
+    ok(await switchStack({ root: project.root, names: ["wordsonly"] }, tmp.env));
+
+    expect(await readProject("CLAUDE.md")).toContain("just words");
+    expect(await exists(".gitignore")).toBe(false);
+  });
+
+  test("writes no .gitignore at all when the folder is not under git", async () => {
+    await seed("alpha");
+
+    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
+    expect(await exists(".gitignore")).toBe(false);
+    expect(result.notes.join("\n")).toContain("git");
+  });
+
+  test.skipIf(!gitIsInstalled())(
+    "writes entries git really reads as naming those files and no others",
+    async () => {
+      // The only test here that can catch a wrong escape: every other one asserts nori's chosen
+      // encoding against itself. An unescaped `a[1]` is a bracket expression, so git would leave
+      // the compiled file tracked and silently ignore a hand-written `a1` instead.
+      execFileSync("git", ["init", "-q", project.root]);
+      await writeSkillset(tmp, "alpha", {
+        inlinedSkills: { "a[1]": { "SKILL.md": "bracketed\n" }, plain: { "SKILL.md": "plain\n" } },
+      });
+      ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+      await fs.mkdir(path.join(project.root, ".claude", "skills", "a1"), { recursive: true });
+      await fs.writeFile(
+        path.join(project.root, ".claude", "skills", "a1", "SKILL.md"),
+        "mine\n",
+        "utf8",
+      );
+
+      const ignoredByGit = (relative: string): boolean => {
+        const outcome = spawnSync("git", ["check-ignore", "-q", "--", relative], {
+          cwd: project.root,
+        });
+        return outcome.status === 0;
+      };
+
+      expect(ignoredByGit(".claude/skills/a[1]/SKILL.md")).toBe(true);
+      expect(ignoredByGit(".claude/skills/plain/SKILL.md")).toBe(true);
+      expect(ignoredByGit(".claude/skills/a1/SKILL.md")).toBe(false);
+    },
+  );
 });

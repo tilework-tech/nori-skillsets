@@ -13,6 +13,13 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
+import {
+  explainPath,
+  statusOf,
+  type ExplainResult,
+  type InspectFailure,
+  type StatusResult,
+} from "../commands/inspect.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
 import {
@@ -161,6 +168,7 @@ const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
 
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
+  addInspectCommands(program, io, collect);
 
   return program;
 };
@@ -428,6 +436,118 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
           await clearStack({ root: options.project ?? io.cwd, purge: options.purge }, io.env),
         ),
       );
+    });
+};
+
+const INSPECT_SOURCE = `\nSource: ${sourceFile("commands/inspect")}`;
+
+const inspectFailure = (failure: InspectFailure): Outcome => ({
+  ok: false,
+  code: failure.code,
+  message: failure.message,
+  exit: failure.usage ? EXIT_USAGE : EXIT_FAILED,
+  source: sourceFile("commands/inspect"),
+});
+
+/** One record per line, path last, because a path may contain a space and nothing else may. */
+const record = (fields: Array<string>): string => fields.join("\t");
+
+/**
+ * What a folder holds, as both prose and JSON.
+ *
+ * The per-path records go to stdout so they stay pipeable and the summary goes to stderr, matching
+ * every other verb. Finding drift is a successful answer: it is what the verb is for.
+ */
+const statusOutcome = (result: StatusResult): Outcome => {
+  if (!result.ok) {
+    return inspectFailure(result);
+  }
+  if (!result.compiled) {
+    return {
+      ok: true,
+      lines: [],
+      data: { compiled: false, layers: [], agents: [], selected: {}, entries: [], counts: {} },
+      notes: ["nothing has been compiled into this folder"],
+    };
+  }
+
+  const notes = [
+    `layers: ${result.layers.map((layer) => `${layer.name}@${layer.version}`).join(", ")}`,
+    `agents: ${result.agents.join(", ")}`,
+    ...Object.entries(result.counts)
+      .filter(([, count]) => count > 0)
+      .map(([state, count]) => `${count} ${state}`),
+  ];
+  return {
+    ok: true,
+    lines: result.entries.map((entry) => record([entry.state, entry.layer ?? "-", entry.path])),
+    data: {
+      compiled: true,
+      layers: result.layers,
+      agents: result.agents,
+      selected: result.selected,
+      entries: result.entries,
+      counts: result.counts,
+    },
+    notes,
+  };
+};
+
+/** Who owns one path, as one line per owner rather than one joined line for all of them. */
+const explainOutcome = (result: ExplainResult): Outcome => {
+  if (!result.ok) {
+    return inspectFailure(result);
+  }
+  if (result.owners.length === 0) {
+    return {
+      ok: true,
+      lines: [],
+      data: { path: result.path, exists: result.exists, owners: [] },
+      notes: [
+        result.exists
+          ? `${result.path} is here, but no layer compiled it; nori will not touch it`
+          : `${result.path} is not here, and no layer compiled it`,
+      ],
+    };
+  }
+  return {
+    ok: true,
+    lines: result.owners.map((owner) =>
+      record([
+        owner.version === undefined ? owner.layer : `${owner.layer}@${owner.version}`,
+        owner.block === undefined ? "file" : "block",
+        owner.state,
+        result.path,
+      ]),
+    ),
+    data: { path: result.path, exists: result.exists, owners: result.owners },
+  };
+};
+
+const addInspectCommands = (
+  program: Command,
+  io: Io,
+  collect: (outcome: Outcome) => void,
+): void => {
+  program
+    .command("status")
+    .description("Report what is compiled into this folder, and what has changed since")
+    .option("--project <dir>", "project to inspect; defaults to the working directory")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", INSPECT_SOURCE)
+    .action(async (options: { project?: string }) => {
+      collect(statusOutcome(await statusOf({ root: options.project ?? io.cwd })));
+    });
+
+  program
+    .command("explain")
+    .description("Report which layer owns a path, or which layers hold a block in it")
+    .argument("<path>", "file to account for, relative to the project or absolute")
+    .option("--project <dir>", "project the path belongs to; defaults to the working directory")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", INSPECT_SOURCE)
+    .action(async (target: string, options: { project?: string }) => {
+      collect(explainOutcome(await explainPath({ root: options.project ?? io.cwd, target })));
     });
 };
 

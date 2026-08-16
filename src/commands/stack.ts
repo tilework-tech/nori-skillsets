@@ -21,6 +21,7 @@ import {
   type CompiledManifestFailureCode,
 } from "../core/compiled.js";
 import { CONFIG_KEY_INFO, loadConfig, type ConfigFailureCode } from "../core/config.js";
+import { isInGitWorkTree } from "../core/gitignore.js";
 import { applyOutputs, type Handback, type Refusal } from "../core/output.js";
 import { compiledStateDir } from "../core/paths.js";
 import { nearestMatches } from "../core/suggest.js";
@@ -192,6 +193,7 @@ const applyStack = async (
     layers: resolved.layers,
     agents: agents.agents,
     strict: options.strict === true,
+    inGitWorkTree: await isInGitWorkTree(options.root),
     env,
   });
   if (!compiled.ok) {

@@ -24,6 +24,7 @@ import {
   type AgentTarget,
 } from "./agents.js";
 import type { CompiledSelection } from "./compiled.js";
+import { gitignoreBlockBody, GITIGNORE_BLOCK_NAME } from "./gitignore.js";
 import { validateUnitName } from "./names.js";
 import { skillsetsDir } from "./paths.js";
 import type { ApplyRequest, DesiredBlock, DesiredFile } from "./output.js";
@@ -74,6 +75,13 @@ export type CompileArgs = {
   agents: ReadonlyArray<AgentName>;
   /** Error on a conflict instead of resolving it, per spec §6.2. */
   strict?: boolean;
+  /**
+   * Whether the project sits inside a git working tree, which decides the §6.3 ignore block.
+   *
+   * Passed in rather than probed, because this module touches no filesystem — and because the one
+   * caller that compiles already has to read the disk anyway.
+   */
+  inGitWorkTree?: boolean;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -439,6 +447,25 @@ export const compile = (args: CompileArgs): CompileResult => {
         // otherwise get without opening the manifest.
         body: `<!-- nori: ${layer.name}@${layer.manifest.version} -->\n${expanded.text}`,
       });
+    }
+  }
+
+  // Spec §6.3: nori ignores what it owns outright, and never a file it merely holds a block in —
+  // ignoring CLAUDE.md because nori writes part of it would take the user's own text out of their
+  // repository. `.nori/` is absent too: it already ignores itself from the inside.
+  if (files.length > 0) {
+    if (args.inGitWorkTree === true) {
+      blocks.push({
+        path: ".gitignore",
+        style: "hash",
+        layer: GITIGNORE_BLOCK_NAME,
+        body: gitignoreBlockBody(files.map((file) => file.path)),
+      });
+    } else {
+      problems.push(
+        `${root} is not inside a git working tree, so the compiled output was not added to a ` +
+          ".gitignore",
+      );
     }
   }
 

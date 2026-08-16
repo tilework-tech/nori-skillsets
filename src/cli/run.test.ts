@@ -15,7 +15,18 @@ import {
   type TmpProject,
 } from "../testing/tmpHome.js";
 
-const VERBS = ["new", "list", "dir", "config", "switch", "layer", "unlayer", "clear"];
+const VERBS = [
+  "new",
+  "list",
+  "dir",
+  "config",
+  "switch",
+  "layer",
+  "unlayer",
+  "clear",
+  "status",
+  "explain",
+];
 
 const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
 
@@ -850,5 +861,128 @@ describe("layer and unlayer", () => {
     await expect(
       fs.stat(path.join(project.root, ".claude", "skills", "beta", "SKILL.md")),
     ).rejects.toThrow();
+  });
+});
+
+describe("status", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("puts one record per compiled path on stdout, with the path last", async () => {
+    // Paths can contain spaces, so anything after the path in a line cannot be parsed reliably.
+    const result = await runCli(["status", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toContain("unchanged\talpha\t.claude/skills/alpha/SKILL.md");
+  });
+
+  test("keeps the summary off stdout so the records stay parseable", async () => {
+    const result = await runCli(["status", "--project", project.root], tmp.env);
+
+    expect(result.stdout).not.toContain("alpha@1.0.0");
+    expect(result.stderr).toContain("alpha@1.0.0");
+  });
+
+  test("--json reports the stack, the targets and every path in one document", async () => {
+    const result = await runCli(["status", "--project", project.root, "--json"], tmp.env);
+
+    const data = soleJsonDocument(result).data as Record<string, unknown>;
+    expect(data).toMatchObject({ compiled: true, agents: ["claude"] });
+    expect((data.layers as Array<{ name: string }>).map((layer) => layer.name)).toEqual(["alpha"]);
+    expect(data.entries).toContainEqual(
+      expect.objectContaining({ path: ".claude/skills/alpha/SKILL.md", state: "unchanged" }),
+    );
+  });
+
+  test("still succeeds after somebody edits a compiled file", async () => {
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "I changed this\n",
+      "utf8",
+    );
+
+    const result = await runCli(["status", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toContain("edited\talpha\t.claude/skills/alpha/SKILL.md");
+  });
+});
+
+describe("explain", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("names the layer that owns a compiled file", async () => {
+    const result = await runCli(
+      ["explain", ".claude/skills/alpha/SKILL.md", "--project", project.root],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual([
+      "alpha@1.0.0\tfile\tunchanged\t.claude/skills/alpha/SKILL.md",
+    ]);
+  });
+
+  test("succeeds with nothing on stdout for a path nori did not write", async () => {
+    await fs.writeFile(path.join(project.root, "README.md"), "mine\n", "utf8");
+
+    const result = await runCli(["explain", "README.md", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual([]);
+    expect(result.stderr).toContain("README.md");
+  });
+
+  test("--json says whether an unowned path is even there", async () => {
+    const result = await runCli(
+      ["explain", "nowhere.md", "--project", project.root, "--json"],
+      tmp.env,
+    );
+
+    expect(soleJsonDocument(result)).toMatchObject({
+      ok: true,
+      data: { exists: false, owners: [] },
+    });
+  });
+
+  test("prints one line per layer holding a block in a shared file", async () => {
+    await writeSkillset(tmp, "beta", {
+      instructions: "beta instructions\n",
+      inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } },
+    });
+    await runCli(["switch", "alpha", "beta", "--project", project.root], tmp.env);
+
+    const result = await runCli(["explain", "CLAUDE.md", "--project", project.root], tmp.env);
+
+    expect(stdoutLines(result)).toEqual([
+      "alpha@1.0.0\tblock\tunchanged\tCLAUDE.md",
+      "beta@1.0.0\tblock\tunchanged\tCLAUDE.md",
+    ]);
+  });
+
+  test("is a usage error when no path is given", async () => {
+    const result = await runCli(["explain", "--project", project.root], tmp.env);
+
+    // Asserting the reason, not just the code: an `explain` that was never registered would also
+    // exit 2, as an unknown command.
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("missing required argument");
   });
 });

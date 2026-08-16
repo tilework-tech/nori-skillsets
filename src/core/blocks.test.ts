@@ -274,6 +274,17 @@ describe("text the user put between two blocks", () => {
     expect(failure.message).toContain(FILE);
   });
 
+  test("is reported when the file is only being read, too", () => {
+    // A reader that called this file clean would tell the user nothing is wrong right up until the
+    // next compile refuses it. The two have to agree about what is wrong with a file.
+    const before = `${BEGIN_ALPHA}\na\n${END_ALPHA}\nmy own note\n${BEGIN_BETA}\nb\n${END_BETA}\n`;
+
+    const result = parseBlocks(before, "html", FILE);
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? undefined : result.code).toBe("BLOCK_INTERLEAVED");
+  });
+
   test.each([
     ["a blank line", ""],
     ["a line of spaces", "   "],

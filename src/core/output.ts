@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -19,6 +18,7 @@ import {
   type CompiledManifestFailureCode,
   type CompiledSelection,
 } from "./compiled.js";
+import { hashBytes, hashText, readPath } from "./digest.js";
 import { writeTextAtomic } from "./fsutil.js";
 import { compiledStateDir, isInsideProject } from "./paths.js";
 
@@ -73,69 +73,6 @@ export type ApplySuccess = {
 
 export type ApplyResult =
   ApplySuccess | { ok: false; code: CompiledManifestFailureCode; message: string };
-
-const CR = 0x0d;
-const LF = 0x0a;
-
-/**
- * Collapses CRLF to LF without decoding, so that only line endings are normalised.
- *
- * Decoding to a string first would turn invalid UTF-8 in a file the user damaged into U+FFFD,
- * which re-encodes to different bytes — so the file would hash as unmodified precisely when
- * something had gone wrong with it.
- */
-const withUnixEndings = (bytes: Buffer): Buffer => {
-  const out = Buffer.allocUnsafe(bytes.length);
-  let length = 0;
-  for (let index = 0; index < bytes.length; index += 1) {
-    if (bytes[index] === CR && bytes[index + 1] === LF) {
-      continue;
-    }
-    out[length] = bytes[index] as number;
-    length += 1;
-  }
-  return out.subarray(0, length);
-};
-
-/**
- * sha256, not md5.
- *
- * The usual "md5 is fine for non-adversarial change detection" argument does not apply: the
- * protected files *are* the agent's instructions, so this check is a prompt-injection boundary and
- * md5 chosen-prefix collisions are practical.
- *
- * Line endings are normalised first because `core.autocrlf` and a Windows checkout both rewrite
- * files nobody touched, and reporting that as an edit refuses to compile for a change the user did
- * not make. The cost is recorded rather than hidden: this is a text-only rule, and binary assets
- * would have to hash raw bytes.
- */
-const hashBytes = (bytes: Buffer): string =>
-  crypto.createHash("sha256").update(withUnixEndings(bytes)).digest("hex");
-
-const hashText = (text: string): string => hashBytes(Buffer.from(text, "utf8"));
-
-type DiskRead = { kind: "absent" } | { kind: "file"; bytes: Buffer } | { kind: "directory" };
-
-/**
- * Reads a path, separating "nothing there" from "something that is not a file".
- *
- * `ENOTDIR` counts as absent: it means a component of the path is a file, so nothing can be at the
- * path itself. Any other error is left to bubble, because it is not a case this can act on.
- */
-const readPath = async (file: string): Promise<DiskRead> => {
-  try {
-    return { kind: "file", bytes: await fs.readFile(file) };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      return { kind: "absent" };
-    }
-    if (code === "EISDIR") {
-      return { kind: "directory" };
-    }
-    throw err;
-  }
-};
 
 /**
  * Directory removal stops for any of these and carries on with the next candidate.
