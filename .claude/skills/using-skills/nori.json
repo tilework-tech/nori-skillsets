@@ -1,0 +1,7 @@
+{
+  "name": "using-skills",
+  "version": "1.0.7",
+  "type": "skill",
+  "description": "Describes how to use abilities. Read before any conversation.",
+  "registryURL": "http://noriskillsets.dev"
+}
