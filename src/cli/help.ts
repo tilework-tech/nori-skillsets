@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { installRoot } from "./sourceLocation.js";
+import { installRoot } from "../core/pkg.js";
 
 export const LEARN_MORE = `To learn more, run \`nori-skillsets --help\`, or read the source at ${installRoot}`;
 

@@ -24,6 +24,7 @@ import {
 } from "../core/compiled.js";
 import { CONFIG_KEY_INFO, loadConfig, type ConfigFailureCode } from "../core/config.js";
 import { isInGitWorkTree } from "../core/gitignore.js";
+import { loadMetaSkill, type MetaSkillLoad } from "../core/metaSkill.js";
 import { applyOutputs, type Handback, type Refusal } from "../core/output.js";
 import { compiledStateDir } from "../core/paths.js";
 import { nearestMatches } from "../core/suggest.js";
@@ -192,9 +193,16 @@ export const applyStack = async (
     return resolved;
   }
 
+  // Nori's own meta-skill goes in exactly while nori is managing this folder. An empty stack is
+  // `clear` and unlayering the last layer, and both have to come out through the ordinary removal
+  // path rather than leaving one orphaned file claiming nori is still in charge here.
+  const meta: MetaSkillLoad = names.length > 0 ? await loadMetaSkill(env) : { problems: [] };
+  notes.push(...meta.problems);
+
   const compiled = compile({
     root: options.root,
     layers: resolved.layers,
+    builtin: meta.layer,
     agents: agents.agents,
     strict: options.strict === true,
     inGitWorkTree: await isInGitWorkTree(options.root),

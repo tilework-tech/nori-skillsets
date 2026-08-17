@@ -80,7 +80,16 @@ copying a directory, adding a worktree, or moving a checkout takes the stack wit
 
 Later layers win. Skills and subagents are versioned, so the highest version wins wherever it sits
 in the stack and the losing requirement is reported and recorded; commands carry no version, so the
-last layer wins. Every collision names **both** layers.
+last layer wins. Every collision names **both** layers. `--strict` refuses to choose between two
+layers you assembled; it stays quiet about nori's own skill losing to a layer that replaces it,
+since that is never a decision anyone has to make.
+
+Nori also compiles in one skill of its own, `nori-skillsets`, wherever it is managing a folder. It
+tells the agent working in that project what is compiled, how to find the layer that owns a file,
+and how to make a change that survives the next compile — by calling this CLI rather than by reading
+its state files. It is an ordinary compiled file in every other respect: a skillset that ships a
+skill of that name overrides it, `sks clear` removes it, and editing it in place is refused like
+anything else. `nori` is reserved as a skillset name because it is the layer that carries it.
 
 Compilation writes files, so it is careful about what it did not write:
 
@@ -131,17 +140,21 @@ nori owns what was there. Compiling back is not optional: without it every adopt
 where the next `switch` wants to write with nothing recording that nori put it there, and your first
 compile would refuse all of it.
 
-Nothing is destroyed on the way. A file is claimed where it lies, only when its bytes already match
-what would have been written. Instruction prose is the one thing that moves rather than being
-claimed — the file is emptied and the same run puts the same text back inside nori's block — and the
-skillset is written and durable before anything is removed.
+Nothing is destroyed on the way. A file is claimed where it lies, only when its contents already
+match what would have been written, and it is left exactly as it is. Instruction prose is the one
+thing that moves rather than being claimed — the file is emptied and the same run puts the same text
+back inside nori's block. The skillset is written and durable before anything is removed, and
+anything the compile does not put back is restored as it was, so a compile that refuses your
+`CLAUDE.md` cannot leave it empty. A run that does not finish takes its half-made skillset back out
+of the cache, so the obvious retry works.
 
 `init` adds itself to the stack rather than replacing it, and what nori already owns is not
 adoptable, so running it in a folder nori manages cannot swallow its own output or delete an earlier
 layer. It reads only the directories belonging to the targets in force, and takes `--agent` and
 `--project` for the same reasons the compile verbs do. Anything it had to leave behind — two agents
-holding different copies of one skill, Codex's TOML subagents, MCP or hooks files, a template marker
-in your prose that compilation would rewrite — is reported rather than silently changed.
+holding different copies of one skill, Codex's TOML subagents, a subagent filed in a subdirectory
+that has nowhere to go in the flat compiled layout, MCP or hooks files, a template marker in your
+prose that compilation would rewrite — is reported rather than silently changed.
 
 ### Choosing which agents to compile for
 
@@ -197,6 +210,10 @@ The primary consumer of this CLI is a coding agent, so:
 - A compile prints the paths it wrote on stdout, one per line, and everything it has to say —
   collisions, per-target gaps, refusals — on stderr. `--json` carries all of it at once: the stack,
   the targets, and the `written` / `unchanged` / `removed` / `kept` / `refusals` buckets.
+- Every folder nori manages gets the `nori-skillsets` skill compiled into it, so the agent already
+  working there can find out what is compiled and change it without being told about this tool
+  first. The skill points at the commands, not at `.nori/manifest.json`: the verbs are the contract,
+  the file is an implementation detail whose shape will change.
 
 ## Where things live
 

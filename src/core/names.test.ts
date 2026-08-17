@@ -72,4 +72,29 @@ describe("validateUnitName", () => {
   test("suggests the lowercase form when case is the only problem", () => {
     expect(validateUnitName("MySkillset").join(" ")).toContain("myskillset");
   });
+
+  test("rejects the name the CLI's own built-in layer occupies", () => {
+    // Reserving it is what turns a name clash into a message at the moment the user picks the
+    // name, instead of an unactionable duplicate-layer refusal at compile time.
+    const reasons = validateUnitName("nori").join(" ");
+
+    expect(reasons.length).toBeGreaterThan(0);
+    expect(reasons).toMatch(/reserved|built-in/i);
+  });
+
+  test("does not offer a lowercase form that is itself reserved", () => {
+    // Otherwise the reader is sent round twice: "try nori", then "nori is reserved".
+    const reasons = validateUnitName("Nori").join(" ");
+
+    expect(reasons).toMatch(/lowercase/i);
+    expect(reasons).toMatch(/reserved/i);
+    expect(reasons).not.toMatch(/try "nori"/);
+  });
+
+  test.each(["nori-skillsets", "norite", "nor", "my-nori"])(
+    "accepts %j, which only resembles the reserved name",
+    (name) => {
+      expect(validateUnitName(name)).toEqual([]);
+    },
+  );
 });

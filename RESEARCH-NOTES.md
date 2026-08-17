@@ -1926,3 +1926,250 @@ scan, not a parse.
 - **`fork`.** Spec §9 lists it beside `new` and `init`, but never says what it takes: §5.1's "forked
   download" is a remote operation, while the obvious local reading is "copy a cache entry under a new
   name". Building the wrong one is worse than waiting.
+
+---
+
+## 2026-08-16 — Increment 7: the bundled meta-skill
+
+Spec §14 lists the client's local half as "`new`, `init`, `switch`, `layer`, `clear`, the compile, the
+manifest, hash-on-write, and the meta-skill". The meta-skill is the only item left. §9 defines it in
+one paragraph — it "teaches agents to drive the CLI … It calls the CLI rather than reading the
+manifest directly, so the manifest stays an implementation detail and the agent learns one tool
+instead of a file format plus a tool" — and §6.4 leans on it a second time, as where a refusal points
+the user. The transcript (Q29, Q19) adds the four questions it must answer and one constraint:
+"this also makes the meta-skill short, which matters because it's loaded into every session's
+context."
+
+### The Agent Skills format is now a published standard, and it constrains the name
+
+`agentskills.io/specification` (retrieved 2026-08-16) fixes six portable frontmatter fields —
+`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools` — and Anthropic's
+packaging validator hard-errors on anything else, so a Claude-Code-only extension such as
+`when_to_use` or `argument-hint` makes the skill unpackageable elsewhere. Constraints that bind here:
+
+- `name`: max 64 chars, lowercase letters/numbers/hyphens only, no leading, trailing or doubled
+  hyphen, and **must match the parent directory name**. Anthropic adds that it may not contain the
+  reserved words `anthropic` or `claude`.
+- `description`: max 1024 chars.
+
+Note this is _narrower_ than `validateUnitName`, which also allows `.` and `_`. A cache entry name is
+not automatically a legal skill name; `nori-skillsets` happens to satisfy both.
+
+### Progressive disclosure decides how long the body may be
+
+- **Level 1, always resident**: `name` + `description` only, ~100 tokens per skill.
+- **Level 2, on trigger**: the body, recommended under 5k tokens / 500 lines.
+- Claude Code caps each listing entry at **1,536 characters** and the whole listing at **1% of the
+  context window**, dropping the least-invoked descriptions first when it overflows. Codex uses **2%,
+  or 8,000 characters** when the window is unknown, and "shortens skill descriptions first".
+
+Two consequences. First, an over-long description is not merely wasteful, it actively evicts _other_
+skills' descriptions in a project that has many — so front-load the trigger terms, which is also
+Codex's own advice ("so a host can still match the skill if descriptions are shortened"). Second,
+Claude Code states that once a skill loads, "the rendered SKILL.md content enters the conversation as
+a single message and stays there for the rest of the session… every line is a recurring token cost."
+The transcript's "it's loaded into every session's context" is therefore slightly wrong about the
+mechanism and exactly right about the conclusion.
+
+### Discovery: a flat directory is the only layout all three agents provably read
+
+| agent       | project root                                                                       | recursion inside it                                      |
+| ----------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Claude Code | `.claude/skills/`                                                                  | **no** — anthropics/claude-code#28266, closed 2026-03-07 |
+| Codex CLI   | `.agents/skills/`                                                                  | undocumented                                             |
+| Cursor      | `.cursor/skills/`, and also `.agents/skills/`, `.claude/skills/`, `.codex/skills/` | yes                                                      |
+
+All three discover by filesystem alone — no registration, no enabling flag. The agent table already
+produces `<root>/<skill-name>/SKILL.md`, which is the intersection, so nothing here needs to change.
+
+Two things worth recording rather than acting on. Cursor reading `.claude/skills/` is now confirmed
+against vendor documentation, which is **open question 13** — a stack compiled for Claude and Cursor
+puts two copies of every skill in front of Cursor. It stays declined for the reason already recorded,
+but the evidence is no longer one undated line. And Claude Code lets a user suppress any skill from
+`.claude/settings.local.json` via `skillOverrides` (`on` / `name-only` / `off`) without editing the
+file, which is a real opt-out that costs nori nothing to provide.
+
+### Writing the description: third person, then a trigger clause
+
+Anthropic's authoring guide is explicit — "**Always write in third person**. The description is
+injected into the system prompt, and inconsistent point-of-view can cause discovery problems" — and
+its own shipped examples are a third-person capability clause followed by an imperative trigger
+clause ("Extract text and tables from PDF files… **Use when** working with PDF files or when the user
+mentions PDFs, forms, or document extraction"). agentskills.io adds "err on the side of being pushy"
+and a warning that matters here: "agents typically only consult skills for tasks that require
+knowledge or capabilities beyond what they can handle alone", so the description has to name the
+literal artefacts a user would mention — `nori-skillsets`, skillset, layer, `.claude/skills`,
+`CLAUDE.md`, `AGENTS.md`, compiled.
+
+### v1 shipped this exact feature, and it is the best single piece of prior art
+
+v1 has `src/cli/features/bundled-skillsets/skills/nori-info/SKILL.md`, added 2026-02-22, copied into
+every installation for every agent by `copyBundledSkills` — which checks `fs.access(destPath)` first
+and skips, with the comment "Skip if skillset already provides a skill with this name". Four things
+carry over:
+
+- **It is a pointer document, not an enumeration.** 25 lines, and its operative instruction is "Run
+  `nori-skillsets --help`". A skill that lists verbs goes stale the moment a verb is added; one that
+  says where to look does not. This is the single most important shape decision, and it is confirmed
+  by two other sources: the CLI's own help is generated from the registered commands, and
+  `agentskills.io` says "`--help` output is the primary way an agent learns your script's interface".
+- **It contains no template markers at all**, which was necessary rather than incidental — see below.
+- **The skillset's copy wins the name.** v2 gets that for free by putting the built-in at the bottom
+  of the stack, and gets a _reported_ collision on top, where v1 was silent.
+- **Its guard test was vacuous.** `installer.test.ts` asserts only `not.toContain("{{skills_dir}}")`
+  after substitution, which passes for a body that never mentioned it and would not catch a
+  conditional that had been eaten.
+
+### The trap v1 documented and worked around: fences protect nothing
+
+v1's own noridoc, `src/cli/commands/syntax/docs.md:26`: "**This reference is CLI output, not
+shippable skill content.** Neither template pass exempts fenced code blocks … every example here …
+would be consumed if this text were installed as a skill. Keep it on the printing path." v2 inherits
+the property deliberately — `template.ts`'s own comment says a fence protects nothing because the
+engine runs before the markdown parser, and backticks are the escape.
+
+So the bundled body must not contain a live marker, and the guard must be stronger than v1's. The one
+that cannot pass vacuously: **compile the built-in and assert the written bytes equal the asset's
+bytes**. That fails if any marker is ever introduced, whether or not the test author thought of it.
+
+### Shipping the asset: package-root `assets/`, resolved from `import.meta.url`
+
+Verified empirically by the researcher against npm 10.9.3 / Node 22.20.0:
+
+- **`tsc` will not copy a `.md` into `dist/`** — by design, microsoft/TypeScript#6435 and #30835. The
+  repo already demonstrates it: `src/docs.md` exists and is absent from the tarball. So `dist/` is out
+  without adding a copy tool.
+- **Text import attributes are unusable at this floor.** `import … with { type: "text" }` landed in
+  Node v26.5.0 (2026-07-08) behind `--experimental-import-text`; at `node >=20.10.0` it is
+  `ERR_UNKNOWN_FILE_EXTENSION`. JSON modules only became stable at v20.18.3.
+- **`import.meta.dirname` needs Node ≥ 20.11**, which is _above_ this package's declared floor of
+  20.10.0. `fileURLToPath(import.meta.url)` is stable since v8.5.0 and is what `sourceLocation.ts`
+  already uses. Keep using it.
+- **Depth is the thing that makes it work in both trees.** `rootDir: src` / `outDir: dist` puts
+  `src/core/x.ts` and `dist/core/x.js` at the same depth below the package root, so one relative
+  expression resolves identically under vitest and after a build. `packageVersion()` already relies on
+  exactly this invariant to find `package.json`.
+- **Symlinks are fine.** Node realpaths module specifiers, so `import.meta.url` is the physical path
+  even under `npm link` or a symlinked global bin; only `--preserve-symlinks-main` breaks it, where
+  `process.argv[1]` would break in the ordinary case too. Yarn PnP patches `fs`, so a plain read
+  works.
+- **A nested ignore file silently wins over `files`.** npm's docs say a root `.npmignore` cannot
+  override `files` "but in subdirectories it will", and the probe confirms it: an `assets/.gitignore`
+  containing `sub/` drops `assets/sub/NESTED.md` from the tarball with no diagnostic. So: no ignore
+  file anywhere under `assets/`, and assert the packed result in CI instead of assuming it.
+
+Prior art for the same mechanism: husky 9.1.7 ships one shell script and does
+`copyFileSync(new URL('husky', import.meta.url), …)`; create-vite ships ~200 template files under
+`template-*` and resolves them with `path.resolve(fileURLToPath(import.meta.url), '../..', …)`.
+Counter-example worth knowing: create-next-app bundles with `ncc` and its templates are _not_ in the
+published tarball.
+
+### Built-in layers: the repeated findings across ten systems
+
+- **Always surface the built-in in whatever command answers "what is in force here".** systemd ships
+  `systemd-delta`, labelling entries `[OVERRIDDEN]`/`[MASKED]`; Yocto ships `bitbake-layers
+show-layers`; VS Code lists built-in extensions behind an `@builtin` filter; Maven's Super POM is
+  invisible in the build and visible in `mvn help:effective-pom`. Nobody warns on the hot path;
+  everybody provides an inspection verb. `status` and `explain` already are that verb.
+- **Override beats disable.** The systems that never grew a disable switch — Maven's Super POM,
+  Terraform's built-in provider — are the ones whose _override_ story is complete. The systems that
+  shipped a coarse one collected complaints that it is too coarse: Rust's `#![no_implicit_prelude]`
+  has three open issues (#106518, #138756, #14969). A disable switch becomes necessary when the
+  built-in content has side effects; inert data that a higher layer can overwrite does not need one.
+- **The worst outcome is an opt-out that does not opt out.** ESLint's implicit `node_modules` ignore
+  is followed "even if the `--no-ignore` flag is passed", and the warning text recommended
+  `--no-ignore` anyway — eslint#12348, #16602, PR #17196. Do not document an escape hatch that is not
+  real.
+- **Reserve a namespace, not a common noun, and fail at naming time.** Terraform reserved the
+  _address_ `terraform.io/builtin/terraform` specifically so error messages can "unambiguously refer
+  to the built-in provider, as opposed to a hypothetical third-party provider with the type name
+  'terraform'". Ansible reserved the `ansible.*` namespace and then went further, shipping two
+  addressing schemes: `ansible.builtin.copy` always means the shipped module, `ansible.legacy.copy`
+  prefers a user override, and a bare `copy` resolves through the latter.
+- **The counterexample is Python**, which reserved nothing: shadowing a stdlib module is silent, has
+  been a beginner trap for thirty years, and was addressed only in 3.13 — by improving the _message_:
+  "consider renaming '/random.py' since it has the same name as the standard library module named
+  'random' and prevents importing that standard library module". That message shape — state the
+  conflict, state the consequence, propose the action — is the one to copy.
+- **Docker's `scratch` shows the reserved name leaking**: Docker Hub rendered a `docker pull scratch`
+  button that could never work (docker/hub-feedback#1137). If a reserved name exists, every code path
+  that prints or accepts a name has to know about it.
+- **CSS Cascade Layers is the one dissent** on ordering: the CSSWG put _unlayered_ author content at
+  the **highest** precedence, reasoning that content written without thinking about layering should
+  not be silently beaten. That argument does not transfer — nori's built-in is contributed by the
+  tool, not written by a user who was unaware of layering — but it is the reason to state the choice
+  rather than assume it.
+- **On writing documentation into a user's project**: the accepted shape is inert content under a
+  path the tool owns (`git init`'s `.git/hooks/*.sample`, ~20 years and essentially no complaints;
+  husky's `.husky/_/`). The complained-about shape is taking a filename the user would plausibly want
+  (create-react-app renaming the user's `README.md`, facebook/create-react-app#6461) or writing into a
+  file the user owns (`conda init` into `~/.bashrc` — conda#10297, #8072, #11830, #13864). A skill
+  directory named for the tool is the first shape.
+
+### The pattern is now common, and Anthropic does it too
+
+Claude Code's own `/verify` "writes what worked to `.claude/skills/verify/SKILL.md` at the repo
+root", and `/run-skill-generator` "commits it as a per-project skill at `.claude/skills/run-<name>/`".
+Laravel Boost's `boost:install` "will generate the relevant agent guideline and skill files for the
+coding agents you selected", supports Cursor/Claude/Codex/Gemini/Copilot/Junie, tells users to
+gitignore the generated files "as these files are automatically regenerated", and lets a user
+override by name. Prisma ships skills "versioned with the product". No vendor calls the pattern an
+anti-pattern.
+
+One maintenance lesson from Claude Code's changelog is worth taking literally: before v2.1.205 its
+bundled skill told Claude to fold in anything a run learned, "which caused frequent merge conflicts",
+and the fix was to make the file change only when it was actually wrong. A generated skill must be
+**byte-stable across runs**. Ours is a copied asset, so it is — and the byte-equality test pins it.
+
+### Decisions taken for increment 7
+
+- The meta-skill ships as **`assets/meta-skill/SKILL.md`**, read through the existing `readTextTree`,
+  so a skill that later grows reference files needs no new reader and degrades — symlinks, non-UTF-8
+  — exactly as a cached unit does.
+- It is injected as a **built-in layer named `nori`**, first in the stack and therefore lowest
+  precedence, contributing one skill named `nori-skillsets` and **no instruction block**. A block
+  would be writing into a file the user owns, for content a skill already delivers to all three
+  targets.
+- Modelling it as a _layer_ rather than as a bare desired file is load-bearing: it then flows through
+  the existing selection pass, so a skillset shipping a skill of the same name simply wins and the
+  collision is reported. A bare `DesiredFile` would collide into `PATH_DUPLICATED` and write neither.
+- It is **excluded from the recorded stack** (`ApplyRequest.layers`), because `switch` with no
+  arguments restores by resolving those names from the cache and `nori` has no cache entry. This is
+  not new ground: `compiled-output` is already a record-level layer name that never appears in
+  `manifest.layers`. The cost is that `explain` prints `nori` without a version, exactly as it already
+  does for `compiled-output`. The alternative — recording it and filtering it back out — needs the
+  filter at five separate sites, which is the shape of bug increment 4's review already found once.
+- It is included **exactly when the stack is non-empty**, so `clear` and unlayering the last layer
+  remove it through the ordinary removal path rather than a special case.
+- **`nori` becomes a reserved unit name** in `validateUnitName`, the one place all four callers
+  already go through, so the conflict is reported when the user _names_ the thing rather than at merge
+  time. The message follows Python 3.13's shape.
+- A missing or unreadable asset **degrades to a reported problem**, per Principle 7, rather than
+  failing every compile in every folder over a packaging defect. The defect is caught where it belongs
+  instead: CI asserts the packed tarball carries the asset.
+- **No config key and no `--no-meta-skill` flag.** The content is inert data, a user layer already
+  overrides it by name, and Claude Code offers `skillOverrides` for suppressing it without touching
+  the file. Shipping a coarse flag now is the mistake Rust's prelude issues record.
+- `installRoot` and `packageVersion` move from `src/cli/sourceLocation.ts` into `src/core/pkg.ts`, so
+  that `core/` does not import from `cli/` to find its own package.
+
+### Deliberately not adopted
+
+- **Copying the asset into `dist/` at build time.** It needs a copy tool `tsc` does not have, and
+  create-next-app is the cautionary tale for what goes wrong when the build pipeline owns the assets.
+- **Embedding the body as a TypeScript string constant.** Bundler-proof, but the skill stops being a
+  file that can be diffed, linted against the Agent Skills spec, or read by a contributor, and the
+  markdown would have to be escaped inside a template literal whose backtick is also the template
+  engine's escape character.
+- **`import.meta.resolve`.** Release-candidate stability, gives nothing over `new URL` for a relative
+  specifier, and self-referencing by package name would require adding an `exports` field — which Node
+  itself calls "likely a breaking change" for a package that has none.
+- **`allowed-tools` in the frontmatter.** Flagged experimental in the spec, undocumented in Codex, and
+  absent from Cursor's supported set; in Claude Code it is also a self-granted permission that the
+  docs warn reviewers about. The command goes in prose and the user's own permission rules decide.
+- **Dynamic context injection** (`` !`command` `` in the body). Claude-Code-only, and fail-closed: "A
+  failed command aborts the entire skill invocation, not just its own placeholder."
+- **Recording the built-in in `manifest.layers`**, and **a `--builtin`-style filter on `status`** —
+  the entries already carry the layer name.
+- **Enumerating the verb surface in the skill body.** v1's `nori-info` delegates to `--help` and has
+  needed one content edit in six months; an enumeration would need one per increment.

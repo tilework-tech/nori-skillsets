@@ -72,6 +72,14 @@ export type CompileArgs = {
   root: string;
   /** The stack, earlier layers first. Later text wins on recency. */
   layers: ReadonlyArray<Skillset>;
+  /**
+   * The layer the CLI contributes itself, merged below everything the user chose.
+   *
+   * It takes part in selection, so a skillset shipping a skill of the same name wins the ordinary
+   * way and the collision is reported. It stays out of the recorded stack: `switch` with no
+   * arguments restores by resolving those names from the cache, and this one has no cache entry.
+   */
+  builtin?: Skillset;
   agents: ReadonlyArray<AgentName>;
   /** Error on a conflict instead of resolving it, per spec §6.2. */
   strict?: boolean;
@@ -245,6 +253,8 @@ const sharedVariables = (
 type PendingFile = {
   path: string;
   layer: string;
+  /** Whether this came from the layer nori contributes itself, which has no cache entry. */
+  builtin: boolean;
   source: string;
   agents: Set<AgentName>;
   variables: Array<Partial<Record<TemplateVariable, string>>>;
@@ -263,7 +273,7 @@ export const compile = (args: CompileArgs): CompileResult => {
   const { root, layers, agents } = args;
   const env = args.env ?? process.env;
 
-  const seenLayers = new Set<string>();
+  const seenLayers = new Set<string>(args.builtin === undefined ? [] : [args.builtin.name]);
   for (const layer of layers) {
     const problems = validateUnitName(layer.name);
     if (problems.length > 0) {
@@ -283,13 +293,23 @@ export const compile = (args: CompileArgs): CompileResult => {
     seenLayers.add(layer.name);
   }
 
-  const collisions: Array<Collision> = [];
-  const skills = select(layers, (layer) => layer.skills, "skill", collisions);
-  const subagents = select(layers, (layer) => layer.subagents, "subagent", collisions);
-  const commands = selectCommands(layers, collisions);
+  // The built-in goes first, so the last-wins tie-break hands any name it shares to the user.
+  const stack = args.builtin === undefined ? layers : [args.builtin, ...layers];
 
-  if (args.strict === true && collisions.length > 0) {
-    const named = collisions
+  const collisions: Array<Collision> = [];
+  const skills = select(stack, (layer) => layer.skills, "skill", collisions);
+  const subagents = select(stack, (layer) => layer.subagents, "subagent", collisions);
+  const commands = selectCommands(stack, collisions);
+
+  // A collision with the built-in is exempt from `--strict`, which exists so a user can refuse to
+  // let nori choose between layers *they* assembled. This one is always settled the same way and
+  // needs no decision from anybody, so failing here would make a skillset that deliberately
+  // overrides the meta-skill impossible to compile at all under `--strict`.
+  const chosen = collisions.filter(
+    (one) => one.winner !== args.builtin?.name && one.loser !== args.builtin?.name,
+  );
+  if (args.strict === true && chosen.length > 0) {
+    const named = chosen
       .map((one) => `${one.kind} "${one.name}" (${one.winner} and ${one.loser})`)
       .join(", ");
     return {
@@ -302,7 +322,7 @@ export const compile = (args: CompileArgs): CompileResult => {
   }
 
   const problems: Array<string> = [];
-  for (const layer of layers) {
+  for (const layer of stack) {
     for (const problem of layer.problems) {
       problems.push(`${layer.name}: ${problem}`);
     }
@@ -352,6 +372,7 @@ export const compile = (args: CompileArgs): CompileResult => {
       pendingFiles.set(file, {
         path: file,
         layer,
+        builtin: layer === args.builtin?.name,
         source,
         agents: new Set([target.name]),
         variables: [variablesFor(root, target, env)],
@@ -415,7 +436,12 @@ export const compile = (args: CompileArgs): CompileResult => {
     for (const problem of expanded.problems) {
       problems.push(`${pending.path}: ${problem}`);
     }
-    files.push({ path: pending.path, contents: expanded.text, layer: pending.layer });
+    files.push({
+      path: pending.path,
+      contents: expanded.text,
+      layer: pending.layer,
+      ...(pending.builtin ? { builtin: true } : {}),
+    });
   }
 
   // One block per (file, layer), never one per agent: a file with several readers still holds one
@@ -431,7 +457,7 @@ export const compile = (args: CompileArgs): CompileResult => {
   for (const [file, readers] of byInstructionFile) {
     const audience = new Set(readers.map((target) => target.name));
     const variables = sharedVariables(readers.map((target) => variablesFor(root, target, env)));
-    for (const layer of layers) {
+    for (const layer of stack) {
       if (layer.instructions === undefined) {
         continue;
       }
@@ -476,7 +502,7 @@ export const compile = (args: CompileArgs): CompileResult => {
     ["subagents", subagents],
   ] as const) {
     for (const [name, { unit }] of chosen) {
-      const floors = floorsFor(layers, kind, name);
+      const floors = floorsFor(stack, kind, name);
       selected[`${kind}/${name}`] = {
         ...(unit.version === undefined ? {} : { version: unit.version }),
         floors,

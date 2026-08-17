@@ -9,7 +9,8 @@
     "sks": "./dist/cli/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "assets"
   ],
   "keywords": [
     "claude",

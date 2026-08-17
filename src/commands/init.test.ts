@@ -7,7 +7,7 @@ import { configSet } from "./config.js";
 import { initProject, type InitResult, type InitSuccess } from "./init.js";
 import { clearStack, switchStack } from "./stack.js";
 import { type AgentName } from "../core/agents.js";
-import { skillsetDir } from "../core/paths.js";
+import { compiledStateDir, skillsetDir } from "../core/paths.js";
 import { readSkillset } from "../core/skillset.js";
 import { projectSnapshot, projectTree, writeProjectFiles } from "../testing/projects.js";
 import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
@@ -345,5 +345,51 @@ describe("adopted prose the compiler would rewrite", () => {
 
     expect(result.notes.join("\n")).toContain("{{skills_dir}}");
     expect(await read(".claude/skills/alpha/SKILL.md")).toBe("Skills live in {{skills_dir}}.\n");
+  });
+});
+
+describe("init in a folder nori has already compiled the meta-skill into", () => {
+  const META = ".claude/skills/nori-skillsets/SKILL.md";
+
+  test("does not copy nori's own meta-skill into the new skillset", async () => {
+    // The built-in is nori's output, not the user's configuration. Adopting it would freeze a copy
+    // of the CLI's own documentation inside a package the user is going to share and publish.
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "Always run the tests.\n",
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+    });
+    await init("first");
+    expect(await projectTree(project.root)).toContain(META);
+    await writeProjectFiles(project.root, { ".claude/skills/beta/SKILL.md": "# beta\n" });
+
+    const second = await init("second");
+
+    expect(second.adopted.skills).toEqual(["beta"]);
+  });
+
+  test("does not adopt it even when nothing on disk records that nori owns it", async () => {
+    // Both ownership records can be gone at once: `clear --purge` on a damaged manifest deletes the
+    // state directory and leaves the files, and outside a git work tree there is no ignore block
+    // either. Adopting then freezes a copy of the CLI's own documentation inside a skillset the
+    // user will share, which afterwards outranks the real one on every upgrade.
+    await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
+    await init("first");
+    await fs.rm(compiledStateDir(project.root), { recursive: true, force: true });
+    expect(await projectTree(project.root)).toContain(META);
+
+    const second = await init("second");
+
+    expect(second.adopted.skills).toEqual(["alpha"]);
+  });
+});
+
+describe("init given the name of the built-in layer", () => {
+  test("is refused, and makes no cache entry", async () => {
+    await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
+
+    const result = await refused("nori");
+
+    expect(result.message).toMatch(/reserved|built-in/i);
+    expect(await inCache("nori", "nori.json")).toBe(false);
   });
 });

@@ -41,6 +41,7 @@ import { loadCompiledManifest, type CompiledManifestFailureCode } from "../core/
 import { writeJsonAtomic, writeTextAtomic } from "../core/fsutil.js";
 import { ownedFromGitignore } from "../core/gitignore.js";
 import { parseManifest } from "../core/manifest.js";
+import { META_SKILL_NAME } from "../core/metaSkill.js";
 import { validateUnitName } from "../core/names.js";
 import { skillsetDir } from "../core/paths.js";
 import { DEFAULT_VERSION } from "./new.js";
@@ -223,11 +224,27 @@ export const initProject = async (
   }
 
   const targets = agents.agents.map((name) => findAgent(name) as AgentTarget);
-  const config = await readProjectConfig({
+  const read = await readProjectConfig({
     root: options.root,
     targets,
     owned: await ownedPaths(options.root, previous?.files ?? []),
   });
+
+  // Nori's own meta-skill is never the user's configuration, whatever the ownership records say.
+  // Both of those records can be gone at once — `clear --purge` on a damaged manifest deletes the
+  // state directory and leaves the files, and outside a git work tree there is no ignore block
+  // either — and adopting it then freezes a copy of this CLI's documentation inside a skillset the
+  // user is going to share, which afterwards outranks the real one on every upgrade.
+  const takenFromNori = read.skills.some((unit) => unit.name === META_SKILL_NAME);
+  const config: ProjectConfig = takenFromNori
+    ? { ...read, skills: read.skills.filter((unit) => unit.name !== META_SKILL_NAME) }
+    : read;
+  if (takenFromNori) {
+    config.problems.push(
+      `${META_SKILL_NAME} is nori's own skill rather than configuration you wrote, so it was ` +
+        "not adopted",
+    );
+  }
 
   const adopted: AdoptionReport = {
     instructions: config.instructions !== undefined,

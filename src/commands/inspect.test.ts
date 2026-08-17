@@ -381,3 +381,26 @@ describe("asking which layer owns a file", () => {
     expect(result.ok ? undefined : result.code).toBe("PATH_ESCAPES_PROJECT");
   });
 });
+
+describe("accounting for the meta-skill nori itself contributes", () => {
+  const META = ".claude/skills/nori-skillsets/SKILL.md";
+
+  test("status accounts for it the way it accounts for a skill a layer supplied", async () => {
+    await compileInto("alpha");
+
+    const result = status(await statusOf({ root: project.root }));
+
+    expect(stateOf(result, META)).toBe("unchanged");
+  });
+
+  test("explain names the CLI itself as the owner, not one of the user's layers", async () => {
+    // `nori` is the only place that name reaches a reader, so this is what tells somebody staring
+    // at an unfamiliar skill where it came from and that no layer of theirs is responsible.
+    await compileInto("alpha");
+
+    const result = explained(await explainPath({ root: project.root, target: META }));
+
+    expect(result.exists).toBe(true);
+    expect(result.owners.map((owner) => owner.layer)).toEqual(["nori"]);
+  });
+});

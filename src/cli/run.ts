@@ -1,7 +1,8 @@
 import { Command, CommanderError, Help } from "commander";
 
 import { LEARN_MORE, rootHelp } from "./help.js";
-import { packageVersion, sourceFile } from "./sourceLocation.js";
+import { sourceFile } from "./sourceLocation.js";
+import { packageVersion } from "../core/pkg.js";
 import {
   configAdd,
   configGet,

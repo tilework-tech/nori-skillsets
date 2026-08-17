@@ -22,8 +22,15 @@ import { hashBytes, hashText, readPath } from "./digest.js";
 import { writeTextAtomic } from "./fsutil.js";
 import { compiledStateDir, isInsideProject } from "./paths.js";
 
-/** A file nori owns outright, because nori created it. */
-export type DesiredFile = { path: string; contents: string; layer: string };
+/**
+ * A file nori owns outright, because nori created it.
+ *
+ * `builtin` marks the one layer that is not a cache entry — nori's own meta-skill. It changes
+ * nothing about how the file is written, claimed or removed; it exists so that a refusal names a
+ * remedy the reader can actually perform, since "promote the change into that layer" is a dead end
+ * for a layer `dir` cannot show them and `switch` will not accept.
+ */
+export type DesiredFile = { path: string; contents: string; layer: string; builtin?: boolean };
 
 /** One layer's block inside a file the user also owns. */
 export type DesiredBlock = { path: string; style: BlockStyle; layer: string; body: string };
@@ -236,8 +243,11 @@ const applyFile = async (
       path: desired.path,
       code: "PATH_MODIFIED",
       message:
-        `${absolute} has been edited since nori wrote it, so it was left alone. Promote the ` +
-        `change into the "${desired.layer}" layer, or discard it, and compile again`,
+        `${absolute} has been edited since nori wrote it, so it was left alone. ` +
+        (desired.builtin === true
+          ? "It is nori's own, so there is no layer to promote it into: discard the edit and " +
+            "compile again, or ship a skill of that name in one of your own layers to replace it"
+          : `Promote the change into the "${desired.layer}" layer, or discard it, and compile again`),
     });
     keepClaim();
     return;

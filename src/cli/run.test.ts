@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -699,7 +700,11 @@ describe("switch", () => {
   test("lists the paths it wrote, one per line, so the output can be piped", async () => {
     const result = await runCli(["switch", "alpha", "--project", project.root], tmp.env);
 
-    expect(stdoutLines(result).sort()).toEqual([".claude/skills/alpha/SKILL.md", "CLAUDE.md"]);
+    expect(stdoutLines(result).sort()).toEqual([
+      ".claude/skills/alpha/SKILL.md",
+      ".claude/skills/nori-skillsets/SKILL.md",
+      "CLAUDE.md",
+    ]);
   });
 
   test("--json reports the stack and every outcome bucket in one document", async () => {
@@ -709,7 +714,11 @@ describe("switch", () => {
       ok: true,
       data: {
         layers: ["alpha"],
-        written: [".claude/skills/alpha/SKILL.md", "CLAUDE.md"],
+        written: [
+          ".claude/skills/alpha/SKILL.md",
+          ".claude/skills/nori-skillsets/SKILL.md",
+          "CLAUDE.md",
+        ],
         unchanged: [],
         removed: [],
         kept: [],
@@ -1046,5 +1055,70 @@ describe("explain", () => {
     // exit 2, as an unknown command.
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("missing required argument");
+  });
+});
+
+describe("the bundled meta-skill", () => {
+  /** Every `nori-skillsets <verb>` the shipped skill body tells an agent to run. */
+  const verbsMentioned = async (): Promise<Array<string>> => {
+    const body = await fs.readFile(
+      fileURLToPath(new URL("../../assets/meta-skill/SKILL.md", import.meta.url)),
+      "utf8",
+    );
+    return [
+      ...new Set([...body.matchAll(/nori-skillsets ([a-z][a-z-]*)/g)].map((m) => m[1] as string)),
+    ];
+  };
+
+  test("only tells an agent to run verbs this CLI actually has", async () => {
+    // The reason the body is a pointer document rather than an enumeration: a skill that names a
+    // verb the CLI does not have sends the agent down a path that exits 2, and nothing else in the
+    // suite would notice. Checked by invoking each one rather than against a list kept here.
+    const verbs = await verbsMentioned();
+
+    expect(verbs.length).toBeGreaterThan(0);
+    for (const verb of verbs) {
+      const result = await runCli([verb, "--help"], tmp.env);
+
+      expect({ verb, exitCode: result.exitCode }).toEqual({ verb, exitCode: 0 });
+    }
+  });
+});
+
+describe("explain, asked about the skill nori compiles in itself", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await seedCompile();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("names nori as the owner, with no version, since it is not a cache entry", async () => {
+    // The one owner that ever takes the no-version branch of the rendered line, and the path the
+    // shipped skill most invites an agent to run `explain` on.
+    await runCli(["switch", "alpha", "--project", project.root], tmp.env);
+
+    const result = await runCli(
+      ["explain", ".claude/skills/nori-skillsets/SKILL.md", "--project", project.root],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual([
+      "nori\tfile\tunchanged\t.claude/skills/nori-skillsets/SKILL.md",
+    ]);
+  });
+});
+
+describe("the name of the built-in layer", () => {
+  test("is refused as a skillset name, with the reason a reader can act on", async () => {
+    const result = await runCli(["new", "nori", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(String(error.message)).toMatch(/reserved|built-in/i);
   });
 });

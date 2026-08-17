@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { compile, describeReport, type CompileReport } from "./compile.js";
+import { loadMetaSkill } from "./metaSkill.js";
 import { applyOutputs } from "./output.js";
 import { readSkillset, type Skillset } from "./skillset.js";
 import { writeSkillset, type SkillsetSpec } from "../testing/skillsets.js";
@@ -34,8 +35,12 @@ const layer = async (name: string, spec: SkillsetSpec): Promise<Skillset> => {
 };
 
 /** Compiles a stack, failing the test if the compile was refused. */
-const compiled = (layers: Array<Skillset>, agents: Array<AgentName> = ["claude"]) => {
-  const result = compile({ root: project.root, layers, agents, strict: false });
+const compiled = (
+  layers: Array<Skillset>,
+  agents: Array<AgentName> = ["claude"],
+  builtin?: Skillset,
+) => {
+  const result = compile({ root: project.root, layers, agents, strict: false, builtin });
   if (!result.ok) {
     throw new Error(`expected a compile, got ${result.code}: ${result.message}`);
   }
@@ -43,8 +48,12 @@ const compiled = (layers: Array<Skillset>, agents: Array<AgentName> = ["claude"]
 };
 
 /** Compiles a stack and writes it into the project, returning every file that ended up there. */
-const build = async (layers: Array<Skillset>, agents: Array<AgentName> = ["claude"]) => {
-  const { request, report } = compiled(layers, agents);
+const build = async (
+  layers: Array<Skillset>,
+  agents: Array<AgentName> = ["claude"],
+  builtin?: Skillset,
+) => {
+  const { request, report } = compiled(layers, agents, builtin);
   const outcome = await applyOutputs(request);
   if (!outcome.ok) {
     throw new Error(`expected an apply, got ${outcome.code}: ${outcome.message}`);
@@ -478,5 +487,153 @@ describe("two layers shipping the same version of a skill", () => {
 
     expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("my copy\n");
     expect(said(report)).toContainEqual(expect.stringMatching(/quux.*later layer/));
+  });
+});
+
+describe("the built-in layer the CLI contributes", () => {
+  /** The bundled meta-skill, as the only production caller supplies it. */
+  const builtin = async (): Promise<Skillset> => {
+    const loaded = await loadMetaSkill();
+    if (loaded.layer === undefined) {
+      throw new Error(`expected the bundled meta-skill: ${loaded.problems.join("; ")}`);
+    }
+    return loaded.layer;
+  };
+
+  const shippedBody = async (): Promise<string> => {
+    const body = (await builtin()).skills[0]?.files.find(
+      (file) => file.relative === "SKILL.md",
+    )?.contents;
+    if (body === undefined) {
+      throw new Error("expected the bundled meta-skill to carry a SKILL.md");
+    }
+    return body;
+  };
+
+  test("puts its skill where every configured agent reads one", async () => {
+    const only = await layer("base", { instructions: "text\n" });
+
+    const { files } = await build([only], ["claude", "cursor"], await builtin());
+
+    expect(files).toContain(".claude/skills/nori-skillsets/SKILL.md");
+    expect(files).toContain(".cursor/skills/nori-skillsets/SKILL.md");
+  });
+
+  test("delivers the shipped body unchanged, marker for marker", async () => {
+    // Everything compiled goes through template expansion, and a fence is no protection from it.
+    // Comparing against what was loaded is what makes an accidentally-live marker a failing test
+    // rather than a silent rewrite of what the agent reads.
+    const only = await layer("base", { instructions: "text\n" });
+
+    await build([only], ["claude"], await builtin());
+
+    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe(await shippedBody());
+  });
+
+  test("loses the name to a skillset that ships a skill of its own by that name", async () => {
+    // The reason it is a layer and not an injected file: it goes through the ordinary selection
+    // pass, so an override resolves and is reported instead of colliding into two writes of one
+    // path, which the writer refuses outright.
+    const only = await layer("base", {
+      inlinedSkills: { "nori-skillsets": { "SKILL.md": "my own version\n" } },
+    });
+
+    const { report } = await build([only], ["claude"], await builtin());
+
+    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("my own version\n");
+    expect(said(report)).toContainEqual(expect.stringMatching(/nori-skillsets.*base wins/));
+  });
+
+  test("loses to a skillset's own copy however old that copy says it is", async () => {
+    // Selection is highest-wins, so a built-in carrying the CLI's version would beat an override
+    // pinned at 0.0.1 and quietly reinstate itself over the copy the author chose.
+    const only = await layer("base", {
+      skills: { "nori-skillsets": { version: "0.0.1", files: { "SKILL.md": "ancient\n" } } },
+    });
+
+    await build([only], ["claude"], await builtin());
+
+    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("ancient\n");
+  });
+
+  test("does not make --strict refuse a stack the user has no conflict in", async () => {
+    // --strict exists so a user can refuse to let nori choose between *their* layers. A collision
+    // with the built-in is always settled the same way and needs no decision, so erroring would
+    // make a skillset that deliberately overrides the meta-skill uncompilable under --strict.
+    const only = await layer("base", {
+      inlinedSkills: { "nori-skillsets": { "SKILL.md": "my own version\n" } },
+    });
+
+    const result = compile({
+      root: project.root,
+      layers: [only],
+      agents: ["claude"],
+      strict: true,
+      builtin: await builtin(),
+    });
+
+    if (!result.ok) {
+      throw new Error(`expected a compile, got ${result.code}: ${result.message}`);
+    }
+    expect(result.request.files.map((file) => file.path)).toContain(
+      ".claude/skills/nori-skillsets/SKILL.md",
+    );
+  });
+
+  test("still lets --strict refuse two layers fighting over the meta-skill's own name", async () => {
+    // The exemption is scoped to the built-in *layer*, not to the name it happens to use. Scoping
+    // it to the name instead is a natural mis-edit that nothing else here would catch, and it would
+    // silently drop a conflict between two layers the user really does have to choose between.
+    const first = await layer("org", {
+      inlinedSkills: { "nori-skillsets": { "SKILL.md": "org\n" } },
+    });
+    const second = await layer("mine", {
+      inlinedSkills: { "nori-skillsets": { "SKILL.md": "mine\n" } },
+    });
+
+    const result = compile({
+      root: project.root,
+      layers: [first, second],
+      agents: ["claude"],
+      strict: true,
+      builtin: await builtin(),
+    });
+
+    if (result.ok) {
+      throw new Error("expected a refusal");
+    }
+    expect(result.code).toBe("STRICT_CONFLICT");
+  });
+
+  test("still lets --strict refuse a conflict between two layers the user chose", async () => {
+    const first = await layer("org", { inlinedSkills: { quux: { "SKILL.md": "org\n" } } });
+    const second = await layer("mine", { inlinedSkills: { quux: { "SKILL.md": "mine\n" } } });
+
+    const result = compile({
+      root: project.root,
+      layers: [first, second],
+      agents: ["claude"],
+      strict: true,
+      builtin: await builtin(),
+    });
+
+    if (result.ok) {
+      throw new Error("expected a refusal");
+    }
+    expect(result.code).toBe("STRICT_CONFLICT");
+  });
+
+  test("contributes its file without joining the layers the folder records", async () => {
+    // `switch` with no arguments restores by resolving the recorded names out of the cache, and the
+    // built-in has no cache entry to resolve. Recording it would break the restore contract §9
+    // makes clear's safety rest on.
+    const only = await layer("base", { instructions: "text\n" });
+
+    const { request } = compiled([only], ["claude"], await builtin());
+
+    expect(request.files.map((file) => file.path)).toContain(
+      ".claude/skills/nori-skillsets/SKILL.md",
+    );
+    expect(request.layers.map((one) => one.name)).toEqual(["base"]);
   });
 });

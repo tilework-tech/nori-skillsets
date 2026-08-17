@@ -419,6 +419,7 @@ describe("ignoring the compiled output", () => {
     expect(await entries()).toEqual([
       "/.claude/commands/alpha-hello.md",
       "/.claude/skills/alpha/SKILL.md",
+      "/.claude/skills/nori-skillsets/SKILL.md",
     ]);
   });
 
@@ -454,7 +455,11 @@ describe("ignoring the compiled output", () => {
     ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
 
     const ignored = await entries();
-    expect(ignored.length).toBe(2);
+    expect(ignored).toEqual([
+      "/.claude/commands/alpha-hello.md",
+      "/.claude/skills/alpha/SKILL.md",
+      "/.claude/skills/nori-skillsets/SKILL.md",
+    ]);
     expect(ignored.filter((line) => line.endsWith("/"))).toEqual([]);
   });
 
@@ -502,7 +507,10 @@ describe("ignoring the compiled output", () => {
 
     ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
 
-    expect(await entries()).toEqual(["/.claude/skills/beta/SKILL.md"]);
+    expect(await entries()).toEqual([
+      "/.claude/skills/beta/SKILL.md",
+      "/.claude/skills/nori-skillsets/SKILL.md",
+    ]);
   });
 
   test("takes its entries back out when the folder is cleared", async () => {
@@ -528,13 +536,20 @@ describe("ignoring the compiled output", () => {
     expect(await exists(".gitignore")).toBe(false);
   });
 
-  test("writes no .gitignore for a stack that owns no files outright", async () => {
-    // A skillset carrying only instructions produces one managed block and nothing nori owns, so
-    // there is nothing to ignore and no empty block to leave behind.
+  test("writes none at all for a compile that ends up owning no files", async () => {
+    // A compile that owns nothing produces one managed block and nothing else, so there is nothing
+    // to ignore and no empty block to leave behind. Since nori began contributing a meta-skill of
+    // its own, the only way to reach that state is a build whose bundled asset did not ship — which
+    // is exactly when a stray empty ignore block would be most confusing.
     await asGitWorkTree();
     await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
 
-    ok(await switchStack({ root: project.root, names: ["wordsonly"] }, tmp.env));
+    ok(
+      await switchStack(
+        { root: project.root, names: ["wordsonly"] },
+        { ...tmp.env, NORI_META_SKILL_DIR: path.join(project.root, "nowhere") },
+      ),
+    );
 
     expect(await readProject("CLAUDE.md")).toContain("just words");
     expect(await exists(".gitignore")).toBe(false);
@@ -580,4 +595,133 @@ describe("ignoring the compiled output", () => {
       expect(ignoredByGit(".claude/skills/a1/SKILL.md")).toBe(false);
     },
   );
+});
+
+describe("the meta-skill nori compiles in alongside the stack", () => {
+  const META = ".claude/skills/nori-skillsets/SKILL.md";
+
+  test("goes away again when the folder is cleared", async () => {
+    // Spec §9: clear removes generated files. A built-in that survived it would be a file nori
+    // wrote, claims to own, and cannot take back.
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    expect(await exists(META)).toBe(true);
+
+    ok(await clearStack({ root: project.root }, tmp.env));
+
+    expect(await exists(META)).toBe(false);
+  });
+
+  test("goes away when the last layer is taken off the stack", async () => {
+    // It is present exactly while nori is managing the folder, so an empty stack takes it with it
+    // rather than leaving one orphaned file behind claiming nori is still in charge here.
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    expect(await exists(META)).toBe(true);
+
+    ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
+
+    expect(await exists(META)).toBe(false);
+  });
+
+  test("is left alone by a recompile that changed nothing", async () => {
+    // A generated skill that rewrote itself on every run would put a diff in front of the user each
+    // time — the regression Claude Code's own bundled skill shipped before v2.1.205.
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    const again = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(again.unchanged).toContain(META);
+    expect(again.written).toEqual([]);
+  });
+
+  test("is refused rather than clobbered once somebody has edited it", async () => {
+    // §6.4 is about every file nori wrote, and agents edit `.claude/skills/**` constantly. The
+    // built-in is no more exempt than a skill a user chose.
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    await fs.writeFile(path.join(project.root, META), "I rewrote this\n", "utf8");
+
+    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(result.refusals.map((refusal) => [refusal.path, refusal.code])).toContainEqual([
+      META,
+      "PATH_MODIFIED",
+    ]);
+    expect(await readProject(META)).toBe("I rewrote this\n");
+    // The remedy every other refusal gives — promote the change into that layer — is a dead end
+    // here: `nori` is not a cache entry, `dir` cannot show it and `switch` refuses the name. So the
+    // one refusal §6.4 exists to produce must not be the one whose stated next action is impossible.
+    const message = result.refusals.find((refusal) => refusal.path === META)?.message ?? "";
+    expect(message).not.toContain('the "nori" layer');
+    expect(message).toMatch(/discard the edit/i);
+  });
+
+  test("is ignored by git along with everything else nori owns outright", async () => {
+    // A skillset carrying only instructions used to own no files at all, so this is also the case
+    // that shows nori now always owns one.
+    await fs.mkdir(path.join(project.root, ".git"));
+    await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
+
+    ok(await switchStack({ root: project.root, names: ["wordsonly"] }, tmp.env));
+
+    expect(await readProject(".gitignore")).toContain(`/${META}`);
+  });
+});
+
+describe("a compile whose bundled meta-skill did not ship", () => {
+  test("still compiles the stack, and says what it could not find", async () => {
+    // Principle 7. A packaging defect must degrade the compile it affects rather than wedge every
+    // folder on the machine, and the reader has to be told rather than left with a missing skill.
+    const missing = path.join(project.root, "nowhere");
+    await seed("alpha");
+
+    const result = ok(
+      await switchStack(
+        { root: project.root, names: ["alpha"] },
+        { ...tmp.env, NORI_META_SKILL_DIR: missing },
+      ),
+    );
+
+    expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
+    expect(await exists(".claude/skills/nori-skillsets/SKILL.md")).toBe(false);
+    expect(result.notes.join("\n")).toContain(missing);
+  });
+
+  test("takes the new body when a later version of the CLI ships a different one", async () => {
+    // The upgrade path: nori wrote the file, nobody has touched it, so a changed asset is an
+    // update rather than a conflict.
+    const bundled = path.join(project.root, "bundled");
+    const entry = path.join(bundled, "SKILL.md");
+    await fs.mkdir(bundled, { recursive: true });
+    await fs.writeFile(entry, "first edition\n", "utf8");
+    const env = { ...tmp.env, NORI_META_SKILL_DIR: bundled };
+    await seed("alpha");
+    ok(await switchStack({ root: project.root, names: ["alpha"] }, env));
+    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("first edition\n");
+
+    await fs.writeFile(entry, "second edition\n", "utf8");
+    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, env));
+
+    expect(result.written).toContain(".claude/skills/nori-skillsets/SKILL.md");
+    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("second edition\n");
+  });
+});
+
+describe("a cache entry named after the built-in layer", () => {
+  test("cannot be layered, and is told the name belongs to nori", async () => {
+    // Reachable from an older client, or by hand. The message has to name the conflict and offer
+    // the action, rather than report an internal duplicate-layer condition.
+    await writeSkillset(tmp, "nori", { instructions: "mine\n" });
+
+    const result = await switchStack({ root: project.root, names: ["nori"] }, tmp.env);
+
+    if (result.ok) {
+      throw new Error("expected a refusal");
+    }
+    expect(result.code).toBe("INVALID_NAME");
+    expect(result.message).toMatch(/reserved|built-in/i);
+    expect(await exists(".nori/manifest.json")).toBe(false);
+  });
 });

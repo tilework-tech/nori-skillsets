@@ -41,6 +41,22 @@ jobs:
             exit 1
           fi
 
+      # `tsc` copies no markdown into `dist/`, and a nested ignore file under a directory listed in
+      # `files` silently overrides it — so the only honest check is against the packed result. Every
+      # compile reads this asset; an install without it degrades in every folder on the machine.
+      - name: Check the published tarball carries the bundled meta-skill
+        run: |
+          npm pack --dry-run --json > /tmp/pack.json
+          node -e '
+            const packed = require("/tmp/pack.json")[0].files.map((f) => f.path);
+            const wanted = "assets/meta-skill/SKILL.md";
+            if (!packed.includes(wanted)) {
+              console.error(`${wanted} would not be published. Packed assets: ` +
+                JSON.stringify(packed.filter((p) => p.startsWith("assets/"))));
+              process.exit(1);
+            }
+          '
+
   # The dev toolchain cannot run on the engines floor, so the floor is verified against the
   # artifact instead — which is the only thing `engines` actually constrains. Node 20.10 is where
   # fs.writeFile's `flush` option stops being silently ignored, which the atomic write depends on.

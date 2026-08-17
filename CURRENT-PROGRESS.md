@@ -675,6 +675,180 @@ implementations. Three mattered:
 
 ---
 
+## Increment 7 — 2026-08-16 — the bundled meta-skill
+
+Spec §14's build-order list for the client's local half is "`new`, `init`, `switch`, `layer`,
+`clear`, the compile, the manifest, hash-on-write, and the meta-skill". This is the last item.
+§9 defines it in one paragraph — it "teaches agents to drive the CLI … It calls the CLI rather than
+reading the manifest directly, so the manifest stays an implementation detail and the agent learns
+one tool instead of a file format plus a tool" — and §6.4 leans on it a second time, as where a
+refusal points the reader. The design transcript (Q29) adds the four questions it must answer: what
+is layered here, which layer owns this file, what did I change, and how do I push it back.
+
+### Delivered
+
+- **`assets/meta-skill/SKILL.md`** — the shipped skill body, added to `package.json`'s `files`.
+  A pointer document rather than an enumeration: it teaches the loop (`status` → `explain` → edit
+  the layer under `dir` → `switch`) and defers the flag surface to `--help`, so it cannot fall out
+  of step with the tool. v1's equivalent, `nori-info`, has needed one content edit in six months for
+  exactly this reason.
+- **`src/core/pkg.ts`** — `installRoot`, `packageRoot` and `packageVersion`, moved out of
+  `src/cli/sourceLocation.ts` so `core/` no longer imports from `cli/` to answer a question about
+  its own package. The invariant that makes a package-root asset work: `src/<dir>/x.ts` and
+  `dist/<dir>/x.js` sit at the same depth, so one relative expression resolves identically under
+  vitest and in an install.
+- **`src/core/metaSkill.ts`** — reads that directory with the existing `readTextTree` and returns an
+  ordinary in-memory `Skillset`: layer `nori`, one skill `nori-skillsets`. `NORI_META_SKILL_DIR`
+  redirects the read.
+- **`src/core/compile.ts` gained `builtin`** — merged at the front of the list used for selection,
+  floors, per-layer problems and instruction blocks, and deliberately absent from `request.layers`.
+- **`src/commands/stack.ts`** supplies it exactly when the stack is non-empty, in the one function
+  all five compile verbs go through.
+- **`src/core/names.ts` reserves `nori`**, in the one place `new`, `init`, `readSkillset` and
+  `compile` already validate through.
+- **704 tests**, lint and build clean, and the built CLI smoke-tested through switch → explain →
+  clear against a real git repository, plus `npm pack --dry-run` confirming the asset ships.
+  Twelve behaviours were mutation-checked; all twelve are caught by the test named for them.
+- **CI** gained an assertion that the packed tarball carries the asset.
+
+### Decisions taken (and what they cost)
+
+- **It is a layer, not a file the compiler injects.** This is the load-bearing choice. As a layer it
+  goes through the ordinary selection pass, so a skillset shipping a skill of the same name simply
+  wins and the collision is _reported_; as an injected file the two producers of one path would
+  collide into `PATH_DUPLICATED` and nori would write neither. Ansible reached the same place from
+  the other end: `ansible.builtin` is a synthetic collection precisely so a user copy can shadow it
+  through the ordinary resolution path.
+- **The skill unit carries no version, and that is not cosmetic.** Selection is highest-wins and a
+  version present beats one absent, so a built-in declaring the CLI's version would outrank a
+  skillset that pinned its own copy at `0.0.1` and quietly reinstate itself over the author's
+  choice. The _layer_ carries the package version; the _unit_ does not.
+- **It is kept out of the recorded stack.** `switch` with no arguments restores by resolving the
+  recorded names out of the cache, and `nori` has no cache entry to resolve. This is not new ground —
+  `compiled-output` is already a record-level layer name that never appears in `manifest.layers`.
+  Cost, stated rather than hidden: `explain` prints `nori` with no version, exactly as it already
+  does for `compiled-output`. The alternative, recording it and filtering it back out, needs the
+  filter at five separate sites, which is the shape of bug increment 4's review already found once.
+- **Included exactly when the stack is non-empty**, so `clear` and unlayering the last layer remove
+  it through the ordinary removal path rather than a special case.
+- **`--strict` ignores a collision involving the built-in.** `--strict` exists so a user can refuse
+  to let nori choose between layers _they_ assembled; a collision with the built-in is always
+  settled the same way and needs no decision, so failing would make a skillset that deliberately
+  overrides the meta-skill impossible to compile at all under `--strict`.
+- **`nori` is a reserved unit name**, so the clash is reported when somebody _names_ the thing
+  rather than as an unactionable "in the stack more than once" at compile time. The message follows
+  Python 3.13's shape — state the conflict, state the consequence, propose the action. Deliberately
+  not a prefix rule: `nori-skillsets` and `my-nori` are fine.
+- **A missing asset degrades rather than failing.** Principle 7: aborting would wedge every folder
+  on the machine over a packaging defect. The defect is caught in CI instead.
+- **No config key and no `--no-meta-skill` flag.** The content is inert data, a user layer already
+  overrides it by name, and Claude Code offers `skillOverrides` for suppressing it without touching
+  the file. Every surveyed system that shipped a coarse disable switch collected complaints that it
+  was too coarse (Rust's `#![no_implicit_prelude]` has three open issues); the ones that never
+  needed one — Maven's Super POM, Terraform's built-in provider — are the ones whose _override_
+  story was complete.
+- **No instruction block.** A skill reaches all three targets on its own, and writing into
+  `CLAUDE.md` for content that needs no such place is the shape that generated years of complaints
+  against `conda init`.
+
+### Behaviour changes a user will notice
+
+- Every non-empty stack now owns at least one file, so a compile inside a git work tree now always
+  writes a `.gitignore` block — including for a skillset carrying only instructions, which
+  previously owned nothing and produced none. The existing test for that case now reaches it the
+  only way still possible: a build whose bundled asset did not ship.
+- The compiled path list gained one entry, so `switch`'s stdout and `--json` `written` array are one
+  longer.
+
+### Notable implementation traps, already handled
+
+- **`import.meta.dirname` needs Node 20.11**, which is _above_ this package's declared floor of
+  20.10.0. `fileURLToPath(import.meta.url)` is stable since v8.5.0 and is what the existing
+  `sourceLocation.ts` already used.
+- **`tsc` copies no markdown into `dist/`** — by design, microsoft/TypeScript#6435. The repo already
+  demonstrated it: `src/docs.md` exists and never reached the tarball.
+- **A nested ignore file under a directory listed in `files` silently overrides the listing.** npm's
+  own docs say a root `.npmignore` cannot override `files` "but in subdirectories it will". So the
+  CI check is against the packed result rather than the working tree.
+- **A fence is not an escape from template expansion**, because the engine runs before any markdown
+  parser. v1 documented this and worked around it by keeping its syntax reference on the CLI's
+  printing path; here the guard is a test comparing the compiled bytes to the loaded asset, which
+  cannot pass vacuously the way v1's `not.toContain("{{skills_dir}}")` could.
+
+### Caught before the implementation existed
+
+The pre-implementation test review found **seven of the new tests were already green against an
+empty implementation** — every one of them an assertion about the absence of something that did not
+exist yet. Each was given the positive precondition it was missing (compile, assert the file is
+there, _then_ clear and assert it is gone). Four more were rewritten: a name assertion that compared
+the loader against the loader's own exported constant; a version assertion on a field that reaches
+no file, message or manifest; a collision message regex that matched equally with winner and loser
+swapped; and a `toContain("nori")` refusal check that any message quoting the input would satisfy.
+Two were deleted as already implied by tests that existed.
+
+The same review found four gaps with no coverage at all, now closed: that a missing asset still
+lets the compile succeed _and reaches the notes_ (the natural implementation drops the problems on
+the floor and nothing notices); that the asset is actually published; that the body is byte-stable
+across runs and updated rather than refused when a new CLI ships a different one; and that every
+verb the body names is a verb the CLI really has — checked by invoking each one's `--help` rather
+than against a list kept beside it, which is what keeps the skill honest as the verb surface grows.
+
+### Caught in the pre-PR review, all reproduced before being fixed
+
+The self-review found three real defects the green suite had missed, plus two smaller ones. Each was
+reproduced first, and each now fails when the fix is reverted.
+
+- **The one refusal §6.4 exists to produce was the one whose stated next action was impossible.**
+  Editing the compiled meta-skill gave `Promote the change into the "nori" layer, or discard it` —
+  but `nori` is not a cache entry: `dir` cannot show it, `switch` refuses the name as reserved, and
+  `explain` reports it with no version. Every other refusal in this system names an action the
+  reader can perform. `DesiredFile` now carries whether nori contributed the file itself, and the
+  built-in's refusal offers the two remedies that do exist — discard the edit, or ship a skill of
+  that name in a layer of your own.
+- **Every degradation in the built-in was reported twice.** The loader returned the same array as
+  both `layer.problems` and its own top-level `problems`; `applyStack` pushed the second into the
+  run's notes and `compile` then re-emitted the first prefixed `nori: `. Reachable whenever the
+  asset directory holds a symlink or a non-UTF-8 file. Both missing-asset tests took the early
+  return where no layer exists, so neither could see it. The problems now belong to the layer only.
+- **`init` could adopt nori's own meta-skill.** Ownership is decided by the compiled manifest and
+  the `.gitignore` block, and _both_ can be absent at once: `clear --purge` on a damaged manifest
+  deletes the state directory and leaves the files, and outside a git work tree there is no ignore
+  block either. In that state a second `init` copied the CLI's own documentation into the user's new
+  skillset — which then permanently outranked the real one through the ordinary override path, so
+  the meta-skill silently stopped updating on every upgrade for that project and for anyone who
+  layered that skillset. The existing test covered only the manifest-present case. A skill by that
+  name is now never adoptable, whatever the ownership records say, and it is reported rather than
+  dropped silently.
+- **`new Nori` sent the reader round twice**: "try nori", then "nori is reserved". The lowercase
+  suggestion now checks the reserved set before proposing.
+- **`NORI_META_SKILL_DIR` did not follow the repo's own env-override convention.** `paths.ts` trims,
+  treats blank as unset and resolves; this did none of those, so an empty value produced
+  `has no SKILL.md in , so it was not compiled in` and a relative value resolved against the working
+  directory rather than the project. It is also documented honestly now: it is a seam for pointing
+  nori at a different copy of its own skill, and explicitly _not_ the sanctioned way to switch the
+  meta-skill off — ESLint's `--no-ignore` is the cautionary tale for documenting an opt-out that is
+  not one.
+
+Two smaller things from the same review: the built-in's name now joins the duplicate-layer guard in
+`compile`, which is unreachable while `nori` is reserved but is the state `spliceBlocks` refuses
+outright if that layer ever gains instructions; and `src/cli/sourceLocation.ts` had become a
+pass-through re-exporting two things it did not own, so its callers now take them from `core/pkg.ts`
+directly and it keeps only `sourceFile`.
+
+### Caught by the test-hygiene review
+
+Six tests were removed or rewritten. Three were tautologies — a loaded skill's name compared against
+the loader's own exported constant, and two constants asserted against themselves. One asserted the
+absence of an instruction block that no input the test controlled could produce. One duplicated
+another's branch with interchangeable assertions. One exercised none of this increment's code and
+was unreachable in production, since every layer reaching `compile` has already been through
+`readSkillset`. The gap the same review found and closed is the one that mattered: **nothing pinned
+the `--strict` exemption to the built-in _layer_ rather than to the skill's _name_** — filtering on
+the name instead is a natural mis-edit that would silently drop a conflict between two layers the
+user really does have to choose between, and the whole suite passed against it.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -803,15 +977,44 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-**The bundled meta-skill (§9), which is the last item in §14's build-order list.** Everything else
-there is done. A skill that teaches an agent to drive this CLI is also the first consumer that will
-show whether the agent-facing output shape actually works, and §9 is specific that it must call the
-CLI rather than read the manifest, so the manifest stays an implementation detail.
+**§14's build-order list for the client's local half is now complete.** `new`, `init`, `switch`,
+`layer`, `clear`, the compile, the manifest, hash-on-write and the meta-skill are all done, which
+is the point §14 nominates as the moment to start against a registrar.
 
-Then `fork` and `edit`, both small, and `completion`. `fork` needs one decision first: §9 lists it
-beside `new` and `init`, but §5.1's "forked download" is a remote operation while the obvious local
-reading is "copy a cache entry under a new name". Building the wrong one is worse than waiting.
+The remaining local verbs are `edit` and `completion`, both small, and `fork`, which still needs
+one decision first: §9 lists it beside `new` and `init`, but §5.1's "forked download" is a remote
+operation while the obvious local reading is "copy a cache entry under a new name". Building the
+wrong one is worse than waiting.
 
 `download` remains the first thing that needs the registrar, and it is what makes materialized
 dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
-only reachable by hand.
+only reachable by hand. It is also what would give a layer a `sha` to record, which the compiled
+manifest already carries a field for and nothing currently writes.
+
+Added by increment 7:
+
+21. **Should `status` name the built-in in its `layers:` summary line?** Every layering system
+    surveyed surfaces its built-in somewhere in "what is in force here" — systemd ships
+    `systemd-delta`, Yocto `bitbake-layers show-layers`, VS Code an `@builtin` filter. Nori's
+    entries already carry `nori` as the owning layer per path, and `explain` names it, so the
+    information is reachable; the summary line is not. Adding it means either recording the
+    built-in in `manifest.layers`, which needs the layer name filtered back out at five separate
+    sites, or special-casing the summary. Declined for now, recorded because the evidence that it
+    is wanted is unusually consistent.
+22. **Should `list` say something about a stale cache entry named `nori`?** v2 has never been able
+    to create one, but an older client or a hand-copied directory could leave one, and `list` would
+    print it as an offer that `switch` then refuses. This is precisely the Docker Hub `scratch`
+    failure — a reserved name leaking into a surface that did not know it was reserved
+    (docker/hub-feedback#1137). Not built because no such entry can exist yet.
+23. **Does the meta-skill's description actually trigger?** Anthropic publishes a measurable
+    methodology for this — roughly 20 eval queries split should-trigger and should-not, three runs
+    each, a validation split to avoid overfitting — and none of it has been run here. The
+    description is written to the documented shape (third-person capability clause, `Use when`
+    trigger clause, literal terms front-loaded because both Claude Code and Codex truncate from the
+    tail), which is an argument from form rather than from evidence.
+24. **Should the meta-skill be suppressible?** No flag and no config key were shipped, on the
+    evidence that every surveyed coarse disable switch was either retrofitted under pressure or
+    complained about as too blunt, and that overriding by name already works. The escape hatches
+    that exist are real ones: ship a skill of that name in a layer, or use Claude Code's own
+    `skillOverrides`. Revisit only with a concrete report, and never by documenting an opt-out that
+    does not actually opt out — which is ESLint's `--no-ignore` mistake.
