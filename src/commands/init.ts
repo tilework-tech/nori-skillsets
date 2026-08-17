@@ -15,11 +15,16 @@
  * What that costs, and how it is paid:
  *
  * - **Files** are claimed where they lie, by `ApplyRequest.adopt`, which takes the claim only where
- *   the bytes on disk already are the bytes nori was going to write. No file is rewritten.
+ *   the content on disk already matches what nori was going to write. No file is rewritten.
  * - **Instruction prose** cannot be claimed in place, because the compile puts it back inside
  *   managed sentinels with a provenance header, so the text differs. It is *moved* instead: the
- *   file is emptied and the same run splices the same prose back into the same file. The cache
- *   entry is written first, so the text is durable before anything is removed.
+ *   file is emptied and the same run splices the same prose back into the same file.
+ *
+ * The move is the one destructive act here, and it is conditional on the compile actually taking
+ * the prose back. It may not: a body the block engine refuses — an unclosed code fence is enough —
+ * or a file it cannot write, would otherwise leave the user's rules nowhere but a cache directory
+ * they were never told about, with the run reporting success. So the original text is remembered,
+ * and anything the compile did not write or leave unchanged goes back exactly as it was.
  *
  * `init` adds itself to the stack rather than replacing it. A folder nori already manages holds its
  * earlier layers' content, and only what nori does *not* own is adoptable — so replacing the stack
@@ -44,7 +49,6 @@ export type InitFailureCode =
   | CompiledManifestFailureCode
   | StackFailure["code"]
   | "INVALID_NAME"
-  | "INVALID_MANIFEST"
   | "ALREADY_EXISTS"
   | "NOTHING_TO_ADOPT";
 
@@ -109,10 +113,13 @@ const writeCacheEntry = async (
   name: string,
   config: ProjectConfig,
 ): Promise<InitFailure | undefined> => {
+  // The name was validated before anything was read and the version is a constant, so this cannot
+  // fail; parsing it anyway is what stops a future field being written in a shape the reader
+  // refuses, which is how increment 4 wedged a folder.
   const manifest = { name, version: DEFAULT_VERSION, type: "skillset" as const };
   const parsed = parseManifest(manifest);
   if (!parsed.ok) {
-    return failure("INVALID_MANIFEST", parsed.message);
+    throw new Error(`nori built a manifest it cannot read back: ${parsed.message}`);
   }
 
   // A non-recursive mkdir is the guarantee: the OS reports EEXIST atomically, so two concurrent
@@ -164,6 +171,33 @@ const writeCacheEntry = async (
   return undefined;
 };
 
+/**
+ * Empties the instruction files whose prose was adopted, remembering what each held.
+ *
+ * The caller puts back anything the compile that follows does not take. Emptying one file and then
+ * failing on the next would otherwise lose the first, so a failure here restores what it has
+ * already done before letting the error out.
+ */
+const moveInstructionsOut = async (
+  root: string,
+  files: ReadonlyArray<string>,
+): Promise<Array<{ file: string; original: string }>> => {
+  const moved: Array<{ file: string; original: string }> = [];
+  try {
+    for (const file of files) {
+      const absolute = path.join(root, file);
+      moved.push({ file, original: await fs.readFile(absolute, "utf8") });
+      await writeTextAtomic(absolute, "");
+    }
+  } catch (err) {
+    for (const one of moved) {
+      await writeTextAtomic(path.join(root, one.file), one.original);
+    }
+    throw err;
+  }
+  return moved;
+};
+
 export const initProject = async (
   options: InitOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -206,10 +240,13 @@ export const initProject = async (
     adopted.instructions ||
     adopted.skills.length + adopted.subagents.length + adopted.commands.length > 0;
   if (!took) {
+    // A folder can look empty because everything in it was refused, so the problems go in the
+    // message. Reporting only "nothing here" drops the one diagnosis the reader could act on.
     return failure(
       "NOTHING_TO_ADOPT",
       `nothing in ${options.root} is configuration nori can adopt. It looked in ` +
-        `${config.sources.join(", ")}. Run \`new\` to start a skillset from scratch instead`,
+        `${config.sources.join(", ")}. Run \`new\` to start a skillset from scratch instead` +
+        config.problems.map((problem) => `\n  ${problem}`).join(""),
     );
   }
 
@@ -219,11 +256,7 @@ export const initProject = async (
     return refused;
   }
 
-  // Only now, with the prose durable in the cache, is it taken out of the project. The compile
-  // below puts it straight back, inside nori's sentinels.
-  for (const file of config.instructionFiles) {
-    await writeTextAtomic(path.join(options.root, file), "");
-  }
+  const moved = await moveInstructionsOut(options.root, config.instructionFiles);
 
   const stack = (previous?.layers ?? []).map((layer) => layer.name);
   const result = await applyStack(
@@ -232,7 +265,21 @@ export const initProject = async (
     previous,
     env,
   );
+
+  // The move is only safe if the compile puts the prose back, and it may not: a body the block
+  // engine refuses, or a file it cannot write, leaves the user's rules nowhere but a cache
+  // directory they were never told about. Anything the compile did not take goes back as it was.
+  const applied = result.ok ? new Set([...result.written, ...result.unchanged]) : new Set<string>();
+  for (const one of moved) {
+    if (!applied.has(one.file)) {
+      await writeTextAtomic(path.join(options.root, one.file), one.original);
+    }
+  }
+
   if (!result.ok) {
+    // The name is the concurrency guard, so an entry left by a run that did not finish makes the
+    // obvious retry fail with ALREADY_EXISTS on a directory the user never chose to create.
+    await fs.rm(dir, { recursive: true, force: true });
     return result;
   }
 

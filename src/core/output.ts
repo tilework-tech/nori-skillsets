@@ -38,11 +38,17 @@ export type ApplyRequest = {
   /** What each versioned unit resolved to, keyed as `skills/<name>`. Recorded, never acted on. */
   selected?: Readonly<Record<string, CompiledSelection>>;
   /**
-   * Claim a wanted path that already holds exactly the wanted bytes, instead of refusing it.
+   * Claim a wanted path whose contents already match, instead of refusing it as unmanaged.
    *
    * Set only by `init`, whose whole contract is taking ownership of what a folder already has. As
    * a general rule it would be wrong: a skill somebody wrote by hand that happened to match one in
    * a skillset would be claimed by an ordinary `switch` and deleted by the `clear` after it.
+   *
+   * "Match" is the same comparison every other decision here uses, which normalises CRLF — so a
+   * file whose line endings differ from what nori would write is claimed and left exactly as it
+   * is. That is deliberate: the alternative reintroduces the `core.autocrlf` false drift the
+   * normalisation exists to kill, and the bytes on disk are the bytes that went into the cache, so
+   * a later compile reproduces them.
    */
   adopt?: boolean;
 };
@@ -208,12 +214,14 @@ const applyFile = async (
 
   const onDisk = disk.kind === "file" ? hashBytes(disk.bytes) : undefined;
 
+  const wanted = hashText(desired.contents);
+
   if (claim === undefined) {
-    // Adopting takes the claim on a file nori did not write, but only where the bytes are already
-    // exactly the ones it was about to write — so the branch below cannot reach a write, and
+    // Adopting takes the claim on a file nori did not write, but only where the content already
+    // matches what it was about to write — so the branch below cannot reach a write, and
     // "adopting never destroys anything" is a property of the condition rather than a promise.
     // Any other difference stays the refusal every verb but `init` depends on.
-    if (onDisk !== undefined && !(run.adopt && onDisk === hashText(desired.contents))) {
+    if (onDisk !== undefined && !(run.adopt && onDisk === wanted)) {
       run.refusals.push({
         path: desired.path,
         code: "PATH_UNMANAGED",
@@ -235,7 +243,6 @@ const applyFile = async (
     return;
   }
 
-  const wanted = hashText(desired.contents);
   if (onDisk === wanted) {
     run.unchanged.push(desired.path);
     claimWritten(wanted);

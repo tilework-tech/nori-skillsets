@@ -142,6 +142,20 @@ describe("adopting a folder with nothing in it to adopt", () => {
     expect(result.message).toContain(".claude/skills");
     expect(result.message).toContain("new");
   });
+
+  test("says why the one thing that was there could not be taken", async () => {
+    // A folder can look empty because everything in it was refused. Reporting only "nothing here"
+    // drops the one diagnosis the reader could have acted on.
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "my rules\n<!-- BEGIN NORI MANAGED BLOCK: base -->\ndangling\n",
+    });
+
+    const result = await refused("adopted");
+
+    expect(result.code).toBe("NOTHING_TO_ADOPT");
+    // `CLAUDE.md` alone would pass on the list of places it looked, which names the file anyway.
+    expect(result.message).toContain("not adopted");
+  });
 });
 
 describe("adopting under a name the cache already has", () => {
@@ -173,9 +187,50 @@ describe("adopting for a target nobody recognises", () => {
   });
 });
 
+describe("prose the compile turns out to refuse", () => {
+  test("goes back into the file it was taken from", async () => {
+    // Moving the prose is only safe if the compile puts it back. An unclosed code fence is a body
+    // the block engine refuses, so the move has to be undone or the file is left empty and the
+    // user's rules exist only in a cache directory they were never told about.
+    const prose = "Always run:\n\n```bash\nnpm test\n";
+    await writeProjectFiles(project.root, { "CLAUDE.md": prose });
+
+    const result = await init("adopted");
+
+    expect(await read("CLAUDE.md")).toBe(prose);
+    expect(result.refusals.map((refusal) => refusal.path)).toContain("CLAUDE.md");
+  });
+
+  test("is still recoverable by hand, because the skillset holds it too", async () => {
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Always run:\n\n```bash\nnpm test\n" });
+
+    await init("adopted");
+
+    expect(await cacheFile("adopted", "AGENTS.md")).toContain("npm test");
+  });
+});
+
+describe("a compile that fails after the skillset was written", () => {
+  test("leaves no cache entry behind, so the command can be run again", async () => {
+    // The name is the concurrency guard, so an entry left by a failed run makes the obvious retry
+    // fail with ALREADY_EXISTS and sends the user to rm -rf something under ~/.nori by hand.
+    await writeProjectFiles(project.root, { "CLAUDE.md": "my own rules\n" });
+    await init("first");
+    await fs.rm(skillsetDir("first", tmp.env), { recursive: true, force: true });
+    await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "by hand\n" });
+
+    const failed = await refused("second");
+    expect(failed.code).toBe("SKILLSET_NOT_FOUND");
+    expect(await inCache("second", "nori.json")).toBe(false);
+  });
+});
+
 describe("adopting a folder nori has already compiled into", () => {
   beforeEach(async () => {
-    await writeProjectFiles(project.root, { "CLAUDE.md": "my own rules\n" });
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "my own rules\n",
+      ".claude/skills/theirs/SKILL.md": "# theirs\n",
+    });
     await init("first");
     await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "written by hand\n" });
   });
@@ -184,7 +239,7 @@ describe("adopting a folder nori has already compiled into", () => {
     await init("second");
 
     expect(await cacheFile("second", "inlined-skills/mine/SKILL.md")).toBe("written by hand\n");
-    expect(await inCache("second", "inlined-skills/first")).toBe(false);
+    expect(await inCache("second", "inlined-skills/theirs")).toBe(false);
   });
 
   test("carries no instruction file when every line in one was already nori's", async () => {

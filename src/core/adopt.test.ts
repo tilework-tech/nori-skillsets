@@ -36,12 +36,23 @@ const fileIn = (
     ?.contents;
 
 describe("reading the agent configuration a folder already has", () => {
-  test("finds a subagent filed in a subdirectory, because the agents scan recursively", async () => {
-    // Claude Code's documentation says `.claude/agents/` is scanned recursively so subagents can be
-    // organised into subfolders. A one-level readdir is the obvious implementation and misses them.
+  test("reports a subagent filed in a subdirectory rather than adopting it", async () => {
+    // Claude Code scans `.claude/agents/` recursively, so one of these is real and a one-level
+    // readdir would not even see it. But the compiled layout is flat — a unit named `reviewer`
+    // compiles to `agents/reviewer.md` — so adopting it would write a second copy beside the
+    // original rather than taking the original over, and the agent would then read it twice.
     await writeProjectFiles(project.root, {
       ".claude/agents/team/reviewer.md": "review carefully\n",
     });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.subagents).toEqual([]);
+    expect(config.problems.join("\n")).toContain("team/reviewer.md");
+  });
+
+  test("takes a subagent that sits directly in the agents directory", async () => {
+    await writeProjectFiles(project.root, { ".claude/agents/reviewer.md": "review carefully\n" });
 
     const config = await adopt(["claude"]);
 
@@ -100,7 +111,23 @@ describe("the same content sitting in two agents' directories", () => {
     // first configured target wins here as it does for any other collision.
     expect(config.skills.map((skill) => skill.name)).toEqual(["Alpha"]);
     expect(fileIn(config.skills, "Alpha", "SKILL.md")).toBe("from claude\n");
-    expect(config.problems.join("\n")).toContain(".cursor/skills");
+    expect(config.problems.join("\n")).toContain(".cursor/skills/alpha");
+  });
+
+  test("names the unit that lost, not just the directory it was in", async () => {
+    // Two names that differ only in case can collide inside ONE directory, where naming the
+    // directory tells the reader nothing: "differs between .claude/skills and .claude/skills".
+    await writeProjectFiles(project.root, {
+      ".claude/skills/Alpha/SKILL.md": "one\n",
+      ".claude/skills/alpha/SKILL.md": "another\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.skills).toHaveLength(1);
+    const said = config.problems.join("\n");
+    expect(said).toContain(".claude/skills/Alpha");
+    expect(said).toContain(".claude/skills/alpha");
   });
 });
 

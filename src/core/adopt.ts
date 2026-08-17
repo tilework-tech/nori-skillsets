@@ -22,7 +22,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { unsupportedCapabilities, type AgentTarget } from "./agents.js";
+import { type AgentTarget } from "./agents.js";
 import { spliceBlocks } from "./blocks.js";
 import { hashText } from "./digest.js";
 import { templateMarkers } from "./template.js";
@@ -185,10 +185,25 @@ const readSubagentFiles = async (
     problems,
     accept: (relative) => relative.endsWith(".md") && !owned.has(posix(dir, relative)),
   });
-  return files.map((file) => ({
-    name: path.basename(file.relative, ".md"),
-    files: [{ relative: SUBAGENT_ENTRY, contents: file.contents }],
-  }));
+  const units: Array<AdoptedUnit> = [];
+  for (const file of files) {
+    // The compiled layout is flat — a unit named `reviewer` is written back as
+    // `<subagentsDir>/reviewer.md` — so a nested one cannot round-trip. Adopting it anyway would
+    // put a second copy beside the original instead of taking the original over, and the agent
+    // would then read the same subagent twice.
+    if (file.relative.includes("/")) {
+      problems.push(
+        `${posix(dir, file.relative)} is filed in a subdirectory, which nori has nowhere to put, ` +
+          "so it was not adopted",
+      );
+      continue;
+    }
+    units.push({
+      name: path.basename(file.relative, ".md"),
+      files: [{ relative: SUBAGENT_ENTRY, contents: file.contents }],
+    });
+  }
+  return units;
 };
 
 /** How many entries sit in a directory nori has no way to read. */
@@ -207,7 +222,8 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
   const subagents = new Map<string, Claimed<AdoptedUnit>>();
   const commands = new Map<string, Claimed<TextFile>>();
   const instructionFiles: Array<string> = [];
-  const reported = new Set<string>();
+  const reportedDirs = new Set<string>();
+  const reportedFiles = new Set<string>();
   let instructions: string | undefined;
   let instructionsFrom: string | undefined;
 
@@ -255,7 +271,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
           skills,
           unit.name,
           unit,
-          dir,
+          posix(dir, unit.name),
           unitDiffers,
           (from, held) =>
             `skill "${unit.name}" differs between ${held} and ${from}; ` +
@@ -272,8 +288,8 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
       // that a stated gap rather than a silent one.
       if (target.subagentFormat !== "markdown") {
         const count = await countEntries(path.join(root, dir));
-        if (count > 0 && !reported.has(dir)) {
-          reported.add(dir);
+        if (count > 0 && !reportedDirs.has(dir)) {
+          reportedDirs.add(dir);
           problems.push(
             `${dir} holds ${count} ${target.subagentFormat} subagent${count === 1 ? "" : "s"}, ` +
               "which nori cannot read, so they were not adopted",
@@ -286,7 +302,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
             subagents,
             unit.name,
             unit,
-            dir,
+            posix(dir, `${unit.name}.md`),
             unitDiffers,
             (from, held) =>
               `subagent "${unit.name}" differs between ${held} and ${from}; ` +
@@ -311,7 +327,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
           commands,
           file.relative,
           file,
-          dir,
+          posix(dir, file.relative),
           (left, right) => left.contents !== right.contents,
           (from, held) =>
             `command "${file.relative}" differs between ${held} and ${from}; ` +
@@ -324,13 +340,12 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
     // A capability with a location in the table but no field in the cache is a gap of adoption's
     // own, and it is named for the same reason the compile names its own: a target is never told
     // it lost something, but a user is always told what stayed behind.
-    const unsupported = new Set(unsupportedCapabilities(target));
     for (const file of [target.mcpFile, target.hooksFile, target.statuslineFile]) {
-      if (file === null || reported.has(file) || unsupported.has("mcp")) {
+      if (file === null || reportedFiles.has(file)) {
         continue;
       }
       if (await exists(path.join(root, file))) {
-        reported.add(file);
+        reportedFiles.add(file);
         problems.push(`${file} is not something a skillset can carry, so it was not adopted`);
       }
     }

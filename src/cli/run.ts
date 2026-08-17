@@ -478,8 +478,8 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
  */
 const initOutcome = (result: InitResult): Outcome => {
   const compiled = stackOutcome(result as StackResult);
-  if (!compiled.ok || !result.ok) {
-    return compiled.ok ? compiled : { ...compiled, source: sourceFile("commands/init") };
+  if (!result.ok || !compiled.ok) {
+    return compiled;
   }
   const took = [
     ...(result.adopted.instructions ? ["instructions"] : []),
