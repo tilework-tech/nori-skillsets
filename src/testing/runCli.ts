@@ -24,7 +24,12 @@ export type CliResult = {
  */
 const throwawayCwd = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "nori-cli-cwd-"));
 
-export const runCli = async (argv: Array<string>, env: NodeJS.ProcessEnv): Promise<CliResult> => {
+export const runCli = async (
+  argv: Array<string>,
+  env: NodeJS.ProcessEnv,
+  /** The working directory to run from, for the tests that are about a relative path. */
+  cwd: string = throwawayCwd(),
+): Promise<CliResult> => {
   let stdout = "";
   let stderr = "";
   const exitCode = await run(argv, {
@@ -35,7 +40,7 @@ export const runCli = async (argv: Array<string>, env: NodeJS.ProcessEnv): Promi
       stderr += s;
     },
     env,
-    cwd: throwawayCwd(),
+    cwd,
   });
   return { exitCode, stdout, stderr };
 };

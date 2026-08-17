@@ -5,8 +5,9 @@ nori-skillsets.
 
 The client is useful with no registrar at all. Creating and listing skillsets, choosing which agents
 to compile for, compiling a stack of skillsets into a project, adopting the configuration a project
-already has, forking a skillset so it can be changed without touching the original, and inspecting
-what is compiled where all work offline against local files.
+already has, forking a skillset so it can be changed without touching the original, inspecting what
+is compiled where, and writing a skillset out as a Claude Code plugin all work offline against local
+files.
 
 ## Install
 
@@ -35,6 +36,7 @@ npm install -g nori-skillsets
 | `clear`                | Remove the compiled output, keeping the stack that made it   |
 | `status`               | Report what is compiled here, and what has changed since     |
 | `explain <path>`       | Report which layer owns a path, or holds a block inside it   |
+| `export <name> <dir>`  | Write a skillset out as a Claude Code plugin directory       |
 | `completion <shell>`   | Print a shell completion script for bash or zsh              |
 
 Run `nori-skillsets --help` for the full interface, or `nori-skillsets <command> --help` for one
@@ -215,6 +217,48 @@ rather than writing files an agent never reads.
 A compile verb's `--agent` flag overrides this setting for one folder and is remembered there, so a
 later `layer` in the same folder keeps compiling for the same targets without changing anything
 machine-wide.
+
+### Shipping a skillset as a Claude Code plugin
+
+`export` writes one skillset out as a plugin directory — a second distribution path, separate from
+compiling into a project. Layering does not apply: it is one skillset, not a stack.
+
+```bash
+sks export my-skillset ./my-skillset
+```
+
+stdout is the directory and nothing else, so it substitutes straight into whatever comes next.
+The result is a plugin in the layout Claude Code reads — `.claude-plugin/plugin.json`, with
+`skills/`, `agents/`, and `commands/` at the root — and you can install it two ways without a
+marketplace:
+
+```bash
+claude --plugin-dir ./my-skillset            # this session only
+cp -r ./my-skillset ~/.claude/skills/        # every session, as my-skillset@skills-dir
+```
+
+`claude plugin validate ./my-skillset --strict` is the vendor's own conformance check if you want a
+second opinion.
+
+**`export` never removes anything it did not just create.** It makes the directory you name and
+refuses one that already exists, with no `--force` — remove the old one yourself, or export
+somewhere free. Every path it writes is inside a directory it made in the same command, and the one
+case where it deletes is unwinding that directory if a write fails part-way, so the retry is not
+blocked at a path you never chose.
+
+Two things do not survive the trip, and it says so on stderr rather than dropping them quietly:
+
+- **A plugin has nowhere to put an instruction file.** A `CLAUDE.md` at a plugin root is not loaded
+  as project context, so your skillset's instructions are shipped as a skill instead — which is what
+  Anthropic's documentation prescribes. The cost is real: Claude loads a skill when it judges it
+  relevant, where an instruction file is always in context.
+- **Path variables resolve to placeholders, not to your machine.** `{{skills_dir}}` becomes
+  `${CLAUDE_PLUGIN_ROOT}/skills` because a plugin is meant to be handed to someone else.
+  `{{skillsets_dir}}` has no answer at all and is reported.
+
+A skillset whose name contains `.` or `_` cannot be exported: a plugin name takes lowercase letters,
+digits and hyphens, and that name is also the prefix an agent sees in `/name:skill`. `export` refuses
+rather than renaming behind your back — `fork` it under a hyphenated name and export that.
 
 ### Completing commands in your shell
 

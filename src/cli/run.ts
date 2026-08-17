@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { Command, CommanderError, Help } from "commander";
 
 import { describeProgram } from "./commandTree.js";
@@ -17,6 +19,7 @@ import {
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
 import { editSkillset } from "../commands/edit.js";
+import { exportSkillset, type ExportResult } from "../commands/export.js";
 import { forkSkillset, type ForkResult } from "../commands/fork.js";
 import {
   explainPath,
@@ -203,6 +206,19 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("export")
+    .description("Write a skillset out as a Claude Code plugin directory")
+    .argument("<name>", "skillset to write out; it is left untouched")
+    .argument("<dir>", "directory to create and write the plugin into; it must not exist yet")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/export")}`)
+    .action(async (name: string, dir: string) => {
+      collect(
+        exportOutcome(await exportSkillset({ name, dir: path.resolve(io.cwd, dir) }, io.env)),
+      );
+    });
+
+  program
     .command("completion")
     .description("Print a shell completion script for this CLI")
     .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
@@ -254,6 +270,35 @@ const forkOutcome = (result: ForkResult): Outcome => {
         (field) => `dropped ${field}, which names the source rather than its content`,
       ),
     ],
+  };
+};
+
+/**
+ * A skillset written out as a Claude plugin, as both prose and JSON.
+ *
+ * stdout is the directory and nothing else, so it can be substituted straight into the install
+ * command. What the conversion changed is in the JSON document as well as on stderr: under `--json`
+ * stdout is the whole answer, and the instruction prose becoming an on-demand skill is exactly the
+ * degradation a caller parsing that answer needs to see. It is `conversion` rather than `notes`
+ * because every other verb's `data.notes` is an array of strings, and one key name with two shapes
+ * is a trap in the one output an agent parses.
+ */
+const exportOutcome = (result: ExportResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/export"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.dir],
+    data: { name: result.name, dir: result.dir, conversion: result.notes },
+    notes: result.notes.map((note) => note.message),
   };
 };
 

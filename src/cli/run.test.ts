@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1281,6 +1282,120 @@ describe("edit", () => {
 
   test("reports an unusable name as a usage error, naming what was wrong", async () => {
     const result = await runCli(["edit", "Alpha", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
+describe("export", () => {
+  let scratch: string;
+
+  beforeEach(async () => {
+    scratch = await fs.mkdtemp(path.join(os.tmpdir(), "nori-export-cli-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(scratch, { recursive: true, force: true });
+  });
+
+  test("prints the plugin directory and nothing else, so it can be substituted", async () => {
+    await writeSkillset(tmp, "alpha", { inlinedSkills: { greet: { "SKILL.md": "hello\n" } } });
+    const dir = path.join(scratch, "out");
+
+    const result = await runCli(["export", "alpha", dir], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual([dir]);
+    await expect(fs.readFile(path.join(dir, "skills/greet/SKILL.md"), "utf8")).resolves.toBe(
+      "hello\n",
+    );
+  });
+
+  test("keeps its notes off stdout, so the printed path stays usable", async () => {
+    await writeSkillset(tmp, "alpha", { instructions: "always run the tests\n" });
+    const dir = path.join(scratch, "out");
+
+    const result = await runCli(["export", "alpha", dir], tmp.env);
+
+    expect(stdoutLines(result)).toEqual([dir]);
+    expect(result.stderr).toMatch(/instruction/i);
+  });
+
+  test("reports the same directory under --json as it does in prose", async () => {
+    await writeSkillset(tmp, "alpha");
+    const dir = path.join(scratch, "out");
+
+    const result = await runCli(["export", "alpha", dir, "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(soleJsonDocument(result).data).toMatchObject({ name: "alpha", dir });
+  });
+
+  test("carries what the conversion changed inside the JSON document", async () => {
+    // Under --json stdout is the whole answer. A degradation reported only on stderr would be
+    // invisible to the one caller that asked for machine-readable output.
+    await writeSkillset(tmp, "alpha", { instructions: "always run the tests\n" });
+
+    const result = await runCli(["export", "alpha", path.join(scratch, "out"), "--json"], tmp.env);
+
+    const data = soleJsonDocument(result).data as { conversion: Array<{ code: string }> };
+    expect(data.conversion.map((note) => note.code)).toContain("INSTRUCTIONS_BECAME_SKILL");
+  });
+
+  test("resolves a relative destination against the folder the command was run from", async () => {
+    // Not `process.cwd()`, which in a real invocation is the same directory only by coincidence and
+    // in a test is this checkout. Getting this wrong writes the plugin somewhere the user did not ask.
+    await writeSkillset(tmp, "alpha");
+    const from = await fs.mkdtemp(path.join(os.tmpdir(), "nori-export-from-"));
+
+    const result = await runCli(["export", "alpha", "out"], tmp.env, from);
+
+    expect(stdoutLines(result)).toEqual([path.join(from, "out")]);
+    await expect(
+      fs.readFile(path.join(from, "out", ".claude-plugin", "plugin.json"), "utf8"),
+    ).resolves.toContain("alpha");
+    await fs.rm(from, { recursive: true, force: true });
+  });
+
+  test("reports a name a plugin cannot carry as misuse, before it looks in the cache", async () => {
+    // The name is what was typed and the rule is fixed, so the CLI could have rejected it up front —
+    // which is what separates a 2 from a 1 everywhere else in this interface.
+    const result = await runCli(
+      ["export", "with.dot", path.join(scratch, "out"), "--json"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe(
+      "NAME_NOT_PORTABLE",
+    );
+  });
+
+  test("reports a destination that already exists as a run that failed", async () => {
+    await writeSkillset(tmp, "alpha");
+    const dir = path.join(scratch, "out");
+    await fs.mkdir(dir);
+
+    const result = await runCli(["export", "alpha", dir, "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("ALREADY_EXISTS");
+  });
+
+  test("reports a name that is not in the cache as a run that failed", async () => {
+    await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["export", "alpah", path.join(scratch, "out"), "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.code).toBe("SKILLSET_NOT_FOUND");
+    expect(error.suggestions).toContain("alpha");
+  });
+
+  test("reports an unusable name as a usage error", async () => {
+    const result = await runCli(["export", "Alpha", path.join(scratch, "out"), "--json"], tmp.env);
 
     expect(result.exitCode).toBe(2);
     expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("INVALID_NAME");

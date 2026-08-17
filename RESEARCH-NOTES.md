@@ -2702,3 +2702,273 @@ at startup; verified, it silently keeps the compiled-in path). CI installs zsh p
 - **Completing `--agent=claude` and other `--opt=value` forms.** `COMP_WORDBREAKS` contains `=`, so
   handling it correctly is the `_get_comp_words_by_ref -n =` dance this script deliberately does not
   depend on. The space-separated form completes fully; the `=` form falls back to filenames.
+
+---
+
+## 2026-08-17 — Increment 10: `export`, a skillset as a Claude Code plugin
+
+Spec §6.8 is two sentences — "A skillset should also be installable directly as a Claude plugin, as
+a separate distribution path. Layering does not apply in that mode." — and they descend from one
+line of the transcript (line 387, "skillsets should be compilable into plugins for claude"). Nothing
+in the spec describes the output layout, the manifest fields, the verb, or what happens to the half
+of a skillset the plugin format has no room for. All of that had to be established from Anthropic's
+documentation and from prior art, and two of the four findings changed the design.
+
+Everything below marked _verified_ was checked against a locally installed **Claude Code v2.1.233**
+(the newest entry in the published changelog) using `claude plugin validate`, not read off a page.
+
+### The plugin layout, and the mistake the vendor's own validator does not catch
+
+Components live at the **plugin root**. Only `plugin.json` goes in `.claude-plugin/`. The
+[plugins reference][pluginref] says so outright:
+
+> The `.claude-plugin/` directory contains the `plugin.json` file. All other directories
+> (commands/, agents/, skills/, workflows/, output-styles/, themes/, monitors/, hooks/) must be at
+> the plugin root, not inside `.claude-plugin/`.
+
+The reason this is worth a paragraph rather than a line: **`claude plugin validate` does not detect
+the misnesting.** A plugin built with `skills/` and `agents/` _inside_ `.claude-plugin/` was
+verified to print `✔ Validation passed`. So the one obvious external oracle is silent on the one
+mistake that produces a plugin which installs, reports success, and is never read — this repo's
+recurring failure mode, and the reason the layout is asserted by this repo's own tests rather than
+delegated.
+
+Two more facts from the same source that the emitter depends on:
+
+- **The manifest is optional**, and a plugin with no `plugin.json` derives its name from the
+  directory. Emitting one anyway is what lets the export carry a version and a description.
+- **`skills/<name>/SKILL.md` and `agents/<name>.md` are the same file formats** as their project-level
+  `.claude/skills/` and `.claude/agents/` counterparts. The existing per-agent compile already writes
+  exactly those two shapes for Claude, so the export reuses the rule rather than inventing one.
+
+### `plugin.json`: only `name` is required, and `author` is the field that bites
+
+Verified field by field against the validator, because the [reference][pluginref] and the
+[SchemaStore schema][schemastore] disagree — the latter was generated 2026-04-23 and is missing
+`displayName`, `metadata`, `defaultEnabled`, `workflows` and `experimental`. It is not usable as an
+authority.
+
+- **`name` is the only required field.** Everything else is optional; a missing `description` or
+  `version` is a warning.
+- **`author` must be an object, and `author.name` is required within it.** A string is a hard error:
+  `author: Invalid input: expected object, received string`. This is the one mapping in the whole
+  manifest that cannot be done by copying a field across, because nori's `owner` is a free string
+  that spec §7 defines as durable ownership and that the repo's own fixtures spell as an email
+  (`jane@corp.com`). `{ name: owner }` is the least-lossy reading; `{ name: owner, email: owner }`
+  asserts a fact the schema never established.
+- **`version` is optional and semver is _not_ enforced** — `"banana"` validated clean. nori's
+  `exactVersion` already guarantees `semver.valid(v) === v`, so what nori emits is stricter than what
+  Claude checks, which is the right direction.
+- **`name` enforcement is two-tier**: a space is a hard error, while uppercase, `_` and `.` are only
+  warnings — with the warning text naming the real cost: _"the Claude.ai marketplace sync requires
+  kebab-case (lowercase letters, digits, and hyphens only)"_.
+- **`description`, `license` and `keywords` are recognised optional fields**, alongside `homepage`,
+  `repository`, `displayName`, `metadata` and `defaultEnabled`. `license` is an SPDX identifier and
+  `keywords` an array of strings — which matters in the negative direction as well, per the next
+  bullet: `keywords` arriving as a string rather than an array is a load error, not a warning.
+- **Unknown top-level fields are ignored** at load and reported as warnings by `validate`, but a
+  _recognised_ field with the wrong type is a load failure.
+- **The component path fields (`skills`, `commands`, `agents`, …) are left unset deliberately.** The
+  reference says `commands` and `agents` _replace_ the default directory while SchemaStore says they
+  _add_ to it, and the conflict could not be resolved without a live session. Writing into the
+  default locations and declaring nothing sidesteps a question whose two answers differ by whether
+  half the plugin loads.
+
+### The instruction prose has nowhere native to go, and the vendor says so
+
+This is the finding that shaped the increment. A skillset's `AGENTS.md`/`CLAUDE.md` is its
+centerpiece — it is the thing §6.2's ordered concatenation exists to merge — and **the plugin format
+has no slot for it.** The [reference][pluginref]:
+
+> A `CLAUDE.md` file at the plugin root is not loaded as project context. Plugins contribute context
+> through skills, agents, and hooks rather than CLAUDE.md. To ship instructions that load into
+> Claude's context, put them in a skill.
+
+Verified, and worse than inert: a `CLAUDE.md` at the plugin root draws a warning from `validate`, so
+under `--strict` it _fails the build_. Emitting one is actively harmful. Every plausible manifest
+spelling was probed and all were rejected as unknown fields — `instructions`, `context`,
+`systemPrompt`, `rules`, `memory`, `claudeMd`. `.claude/rules/*.md` is project- and user-scope only,
+with no plugin-shippable equivalent.
+
+Three mechanisms can carry prose, and only one is honest here:
+
+1. **A skill** — the officially recommended route, and what the docs tell you to do. The cost is
+   real and must be reported: a skill body loads **lazily**, when the model selects it, where an
+   instruction file is always in context.
+2. **`settings.json` with the `agent` key**, which replaces the main-thread system prompt wholesale.
+   It genuinely injects durable prose, and it is rejected here: it is exclusive, so it cannot compose
+   with another plugin or with the user's own config, and a distribution path that silently seizes
+   the main agent is the opposite of Principle 6.
+3. **A `SessionStart` hook returning `additionalContext`.** Rejected on the vendor's own advice —
+   the [hooks docs][hooks] steer away from it for static prose, cap it at 10,000 characters, and warn
+   that text framed as system instructions "can trigger Claude's prompt-injection defenses, which
+   causes Claude to surface the text to you instead of treating it as context." Instruction prose is
+   exactly that shape.
+
+So the export compiles the instruction prose into a skill and **reports the change in behaviour**,
+which is what Principle 6 asks for — degradation is reported, not forbidden. Dropping it and
+reporting a gap was the alternative, and it loses: a skillset whose value is its instructions would
+export to an empty plugin.
+
+### Template variables: the substitution table is narrower than it looks
+
+`${CLAUDE_PLUGIN_ROOT}` is the plugin's install path, and the [reference][pluginref] tabulates
+exactly where it resolves: **skill and agent content ("anywhere the placeholder appears")**, hook and
+monitor commands, and named fields of MCP and LSP server entries. The [skills doc][skills] narrows
+the skill case further — substitution happens in "the skill's markdown content, and Bash rules in the
+`allowed-tools` frontmatter."
+
+`commands/` is **not in that table**. That decides the variable set per file kind rather than per
+export: a `{{skills_dir}}` inside a command file cannot be given a `${CLAUDE_PLUGIN_ROOT}` value,
+because the result would be a literal placeholder sitting in a file that never expands it — a path
+that looks resolved and is not. Commands are therefore expanded with no path variables, which makes
+the existing `{{x}} has no value here, so it expanded to nothing` problem fire and reach the user.
+
+`{{skillsets_dir}}` is left unset everywhere in plugin mode for a different reason: it names
+`~/.nori/skillsets` on the machine that ran the export, and a plugin is redistributable.
+
+**`${CLAUDE_PROJECT_DIR}` is substituted in the same two places**, which is what makes it a safe
+answer for `{{project_dir}}`. It is one of the two siblings of `${CLAUDE_PLUGIN_ROOT}` the reference
+lists — the other is `${CLAUDE_PLUGIN_DATA}`, a directory that survives updates — and the
+[skills doc][skills] names it explicitly: "Claude Code substitutes `${CLAUDE_SKILL_DIR}` and
+`${CLAUDE_PROJECT_DIR}` in two places: the skill's markdown content, and Bash rules in the
+`allowed-tools` frontmatter. In a plugin skill, Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` and
+`${CLAUDE_PLUGIN_DATA}` in the same two places." Without that line it would have to be treated the
+way `commands/` is, since a placeholder nothing expands is worse than no answer at all.
+
+### Installing it: a marketplace is not needed, and that settles a scope question
+
+Verified end to end. Three paths exist and two need no marketplace at all:
+
+- **`claude --plugin-dir <dir>`** loads a plugin directory (or a `.zip`) for one session.
+- **The `@skills-dir` convention** — any folder under `~/.claude/skills/` (or a trusted project's
+  `.claude/skills/`) carrying `.claude-plugin/plugin.json` is loaded as `<name>@skills-dir` on the
+  next session, quoting the reference, "with no marketplace and no install step", and discovered in
+  place rather than copied.
+- **A marketplace**, which is the only route for a persistent install from an arbitrary path.
+  `claude plugin install` takes no filesystem path.
+
+A one-plugin marketplace can live in the same directory as the plugin it lists (`"source": "."`,
+verified through `marketplace add` and `install`), so emitting one was a live option. It is not
+taken: the emitted directory is already installable two ways without it, and the spec's distribution
+story is the org repo and the registrar, not a Claude marketplace. Recorded as an open question.
+
+Two adjacent facts worth having on record. `claude plugin validate <path> [--strict]` exists and is
+the official conformance check, but it **requires a TTY** — every subcommand exits 1 with
+`not a terminal (stdin must be a TTY)` under a pipe — and it renders through an Ink TUI whose
+absolute-cursor escapes make stripped stdout concatenate words, so it can only ever be an exit-code
+oracle behind a pty. And version is the plugin cache key: a plugin re-emitted with an unchanged
+`version` is skipped by `plugin update` outright, which is the ordinary publish-hygiene bargain but
+is worth stating where a user regenerating in place will meet it.
+
+### The verb: `pack` means a file, `export` means a directory
+
+Surveyed because the name is the part that cannot be changed later. The evidence is unusually clean:
+**every surveyed `pack`/`package` verb emits exactly one archive file** — npm `.tgz`, cargo
+`.crate`, helm `.tgz`, vsce `.vsix`, dotnet `.nupkg`, maven `.jar`, and Anthropic's own
+[`mcpb pack`][mcpb] `.mcpb`, which is the closest analogue of all and still takes a directory in and
+produces an archive out. Directory-shaped output is `export` (`docker buildx --output type=local`,
+`next export`), `publish` (dotnet), or `mirror` (terraform).
+
+`docker save` versus `docker export` supplies the semantic tie-break, and it is exactly this case:
+**`save` is native and round-trippable; `export` converts into a foreign representation, one way.**
+A skillset leaving nori's IR to become a Claude plugin is the second.
+
+- **Not `publish`** — in npm, cargo, helm and vsce it means "upload to a registry", and spec §5.2
+  already owns that word for tagging in the org repo.
+- **Not `plugin`** — no surveyed tool uses the artifact-type noun as a bare verb; nouns appear in
+  noun-verb position (`claude plugin init`, `docker image save`). This CLI is verb-first, and
+  spending the `plugin` token as a verb would block it as a noun namespace later.
+- **Not `bundle`** — it means a single file in `git bundle` and `nix bundle`, a dependency manager in
+  Ruby, and webpack output in JS.
+
+No collision on the Claude side: `claude plugin` has `init`, `install`, `validate`, `tag` and the
+rest, and no `pack` or `export`.
+
+### Never deleting is a position, not an omission
+
+The strongest evidence found in the whole increment is about what happens when a directory-emitting
+tool assumes it owns its destination.
+
+- **Jekyll documents it as intended behaviour**: "The contents of `<destination>` are automatically
+  cleaned... **Files or folders that are not created by your site will be removed.**"
+- **MkDocs destroyed a user's home directory** ([mkdocs#1161][mkdocs1161]) when `site_dir` was set to
+  `/`, and wiped a project's `.git` in [#346][mkdocs346]. Its mitigation to this day is a heuristic —
+  skip dotfiles — whose source comment ("we never copy files that are hidden, so we shouldn't delete
+  them either") is a hand-rolled approximation of the rule this repo already implements properly with
+  a manifest.
+- **Hugo chose the opposite default** after the same class of report: `public/` is never cleared
+  unless `--cleanDestinationDir` is passed.
+- **clean-webpack-plugin's safety flag did not work** — [#131][cwp131] deleted files outside the
+  project with `dangerouslyAllowCleanPatternsOutsideProject` explicitly `false`. The repository is
+  now archived; webpack's replacement retreated to a first-class `dry` plus an explicit `keep` list.
+- **Steam's `rm -rf "$STEAMROOT/"*`** with an empty `$STEAMROOT`, the canonical version of the bug.
+
+The counter-evidence is real too: `dotnet publish` never cleans, and users have filed for a decade
+about stale binaries shipping to production. So neither "always clean" nor "never clean" is free.
+
+The way out here is structural rather than careful: **`export` creates its destination directory and
+refuses one that already exists**, so it never removes anything it did not make in the same call.
+That is
+`git clone`'s behaviour — which has no `--force` escape hatch at all — and it is also `fork`'s
+existing idiom in this repo, a non-recursive `fs.mkdir` whose `EEXIST` is the atomic claim. It costs
+the user a `rm -rf` before re-exporting, and it buys the entire hazard class above.
+
+[pluginref]: https://code.claude.com/docs/en/plugins-reference
+[plugins]: https://code.claude.com/docs/en/plugins
+[skills]: https://code.claude.com/docs/en/skills
+[hooks]: https://code.claude.com/docs/en/hooks
+[marketplaces]: https://code.claude.com/docs/en/plugin-marketplaces
+[schemastore]: https://json.schemastore.org/claude-code-plugin-manifest.json
+[mcpb]: https://github.com/modelcontextprotocol/mcpb/blob/main/CLI.md
+[mkdocs1161]: https://github.com/mkdocs/mkdocs/issues/1161
+[mkdocs346]: https://github.com/mkdocs/mkdocs/issues/346
+[cwp131]: https://github.com/johnagan/clean-webpack-plugin/issues/131
+
+### Decisions taken for increment 10
+
+- **`export <skillset> <dir>`, with the destination required and no default.** Every directory
+  emitter surveyed either requires the path or uses a fixed conventional subdirectory; only archive
+  emitters default to the working directory. Requiring it also removes any chance of the
+  `dotnet publish` nesting bug, where the output lands somewhere the next run re-scans.
+- **No `--target` flag.** §6.8 names exactly one format, and a flag with one accepted value is
+  speculative generality. The precedent for adding it later is `--agent`, which is already the
+  vocabulary this CLI uses for "which agent is this for".
+- **Refuse an existing destination; no `--force`.** Reasons above. `--force` could only mean "write
+  into a directory whose contents you do not track", and there is no compiled manifest in plugin mode
+  to make that safe.
+- **A name nori accepts is not always a name Claude accepts, and the export refuses rather than
+  rewrites.** `validateUnitName` permits `.` and `_`; a plugin name wants `[a-z0-9-]`. Transliterating
+  collides — `foo.bar` and `foo_bar` both become `foo-bar` — and silently renaming the unit would
+  break the `${CLAUDE_PLUGIN_ROOT}` namespacing an agent sees as `/name:skill`. The rule is fixed and
+  the name is what was typed, so it is decided before the cache is read and is `usage: true`, exit 2,
+  like every other input this CLI can enumerate up front. The set the refusal quotes has to be
+  exactly the set it tests — an early cut rejected `a--b`, which satisfies "lowercase letters, digits
+  and hyphens" and left the reader a message with no next action.
+- **The instruction prose becomes a skill, and the change is reported every time.** The vendor's
+  documented answer, adopted with its cost stated rather than hidden.
+- **No `marketplace.json`.** The directory is installable via `--plugin-dir` and via `@skills-dir`
+  without one, and the org repo is where the spec puts distribution.
+- **`homepage` and `repository` are omitted from `plugin.json`.** `nori.json` is a `z.strictObject`
+  with neither field, so there is no source for them — and adding two fields to the manifest schema
+  to fill in two optional plugin keys would touch every read path in the codebase.
+
+### Deliberately not adopted
+
+- **`applyOutputs` and the compiled manifest.** The project writer loads a compiled manifest on entry
+  and saves one on exit unconditionally, which would plant a `.nori/` tree inside the plugin payload
+  and require fabricating a layer stack for a single-unit export that has none. Its co-ownership
+  refusals are the right semantics for a folder nori shares with a user and the wrong ones for a
+  directory nori just created. `writeTextAtomic` plus an explicit `mkdir` is what `init` already does
+  for the same shape of job.
+- **A YAML frontmatter parser to strip the fields plugin agents reject.** Plugin-shipped agents
+  silently ignore `hooks`, `mcpServers` and `permissionMode` for stated security reasons, so stripping
+  them would be tidier — but increment 6 settled that this repo ships no frontmatter parser and adds
+  no dependency for one, and the failure mode is a field being ignored rather than content going
+  missing. Recorded as an open question.
+- **`claude plugin validate` as a test oracle.** It is the right check and it cannot be automated
+  cheaply: it needs a pty, its Ink output cannot be parsed after ANSI stripping, and it would make the
+  suite depend on a `claude` binary being installed. It is named in the docs as the manual conformance
+  check instead, and the layout it does _not_ verify is asserted directly.
+- **`settings.json` with the `agent` key, and a `SessionStart` hook**, as routes for the instruction
+  prose. Reasons above; both are in the research record so the question is not reopened from scratch.

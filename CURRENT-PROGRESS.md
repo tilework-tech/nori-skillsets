@@ -22,6 +22,7 @@ architecture lives in the `docs.md` noridocs.
 | `login`, `logout`, `search`                                 | not started (needs registrar)   |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
 | `completion`                                                | done (bash and zsh)             |
+| `export`                                                    | done (§6.8, Claude plugin)      |
 
 ---
 
@@ -1139,6 +1140,208 @@ Sixteen mutations, three survived the first sweep and all three were genuine tes
   (`_nori_skillsets` here, `_nori_skillsets_completions` in v1), so regenerating and re-sourcing
   replaces the registration cleanly.
 
+## Increment 10 — 2026-08-17 — `export`, a skillset as a Claude Code plugin
+
+Spec §6.8 in two sentences — "a skillset should also be installable directly as a Claude plugin, as
+a separate distribution path. Layering does not apply in that mode" — descending from one line of
+the transcript. It is the **last unbuilt piece of §6**, which §14 names as the whole local half to
+build before any registrar work, and it was the only remaining §6 item: the string "plugin" appeared
+nowhere in the source, the docs, or this file. `download` is still the first thing needing a
+registrar, and building it would mean inventing the registrar's HTTP contract rather than the
+client's.
+
+Everything below marked _verified_ was checked against a locally installed **Claude Code v2.1.233**,
+not read off a page.
+
+### Delivered
+
+- **`src/core/plugin.ts`** — `buildPlugin(skillset)`, pure, touches no filesystem. Mirrors
+  `compile.ts`'s place in the pipeline without reusing any of it: layering not applying means no
+  stack, no selection, no cross-layer collisions, no compiled manifest and no managed blocks.
+- **`src/commands/export.ts`** — reads the cache entry, claims the destination, writes. Deliberately
+  not `applyOutputs`, which loads a compiled manifest on entry and saves one on exit unconditionally
+  and would plant a `.nori/` tree inside the plugin payload.
+- **`src/cli/run.ts`** — `export <name> <dir>`, with the destination resolved against `io.cwd` in the
+  CLI layer, since nothing below it may call `process.cwd()`.
+- **924 tests**, lint and build clean. The full suite ran with **both real shells for the first time
+  on this machine** — see below — and the exported plugin was put through
+  `claude plugin validate --strict`, which passes.
+
+### The vendor's own validator does not catch the one mistake that matters
+
+Components live at the **plugin root**; only `plugin.json` goes under `.claude-plugin/`. The
+reference says so, and then: **a plugin built with `skills/` and `agents/` inside `.claude-plugin/`
+was verified to print `✔ Validation passed`.** So the obvious external oracle is silent on precisely
+the error that produces a plugin which installs, reports success, and is never read — this repo's
+recurring failure mode. The layout is therefore asserted here, by an exact path-set equality rather
+than a subset check, so a stray file cannot appear unnoticed either.
+
+### The instruction prose has nowhere to go, and that shaped the increment
+
+A skillset's `AGENTS.md` is its centerpiece — the thing §6.2's ordered concatenation exists to merge
+— and the plugin format has no slot for it. A root `CLAUDE.md` is documented as not loaded, and is
+worse than inert: it draws a `validate` warning, so under `--strict` it _fails the build_. Every
+plausible manifest spelling was probed and rejected as unknown — `instructions`, `context`,
+`systemPrompt`, `rules`, `memory`, `claudeMd`.
+
+The docs prescribe the answer ("to ship instructions that load into Claude's context, put them in a
+skill"), so the prose becomes `skills/instructions/SKILL.md` with generated frontmatter, and the
+change is reported every time. **The cost is stated rather than hidden: a skill loads when the agent
+judges it relevant, where an instruction file is always in context.** Dropping it and reporting a gap
+was the alternative and it loses — a skillset whose value is its instructions would export to an
+empty plugin. The two mechanisms that would preserve always-on prose were both rejected on evidence
+and are recorded in RESEARCH-NOTES so the question is not reopened from scratch.
+
+### Decisions taken (and what they cost)
+
+- **`export`, not `pack`.** Every surveyed `pack`/`package` verb emits exactly one archive file —
+  npm, cargo, helm, vsce, maven, and Anthropic's own `mcpb pack`, which is the closest analogue and
+  still takes a directory in and produces an archive out. `docker save` versus `docker export`
+  supplies the tie-break and is exactly this case: `save` is native and round-trippable, `export`
+  converts into a foreign representation, one way. Not `publish` (means "upload to a registry"
+  everywhere, and §5.2 owns that word); not `plugin` (no tool uses the artifact noun as a bare verb,
+  and it would spend a token this CLI may want as a noun namespace).
+- **It never deletes anything, and that is structural rather than careful.** `export` creates its
+  destination and refuses an existing one, so there is no state in which a delete is reachable. The
+  evidence is unusually strong: Jekyll documents that it removes files it did not create, MkDocs
+  erased a user's home directory and another's `.git` and to this day mitigates with a skip-dotfiles
+  heuristic, Hugo chose never-clean as its default after the same reports, and clean-webpack-plugin
+  deleted outside the project with its safety flag explicitly `false`. **Cost, stated rather than
+  hidden: there is no `--force`, so re-exporting in place means removing the old directory first.**
+  The counter-evidence is real — `dotnet publish` never cleans and has a decade of stale-output bug
+  reports — which is why the one `fs.rm` that exists unwinds only the directory this run created,
+  when a write throws part way, so a retry is not blocked at a path the user never made.
+- **A name nori accepts is not always a name a plugin can carry, and the export refuses rather than
+  rewrites.** `validateUnitName` permits `.` and `_`; a plugin name wants `[a-z0-9-]`. Transliterating
+  collides — `foo.bar` and `foo_bar` both become `foo-bar` — and silently renaming changes the
+  `/name:skill` prefix an agent sees. `NAME_NOT_PORTABLE` is `usage: true` and exit 2, decided from
+  the typed name before the cache is read — the rule is fixed, so the CLI can enumerate it up front,
+  which is the line increment 2 drew and this follows. **Cost: a user with a cache entry named
+  `foo_bar` must `fork` it to export it at all.**
+- **The variable set depends on the file kind, not just on the mode.** `${CLAUDE_PLUGIN_ROOT}`
+  resolves in skill and agent content, hook and monitor commands, and named MCP and LSP fields —
+  **`commands/` is not on that table.** So a command is expanded with no path variables, because a
+  placeholder written there would sit in the file as a literal that never expands, which reads as a
+  resolved path and is not one. `skillsets_dir` is unanswered everywhere: it names the exporting
+  machine, and a plugin is redistributable.
+- **Notes carry a code as well as prose**, the discipline failures already use. The pre-implementation
+  review is what forced this, and it was right — see below.
+- **No `--target` flag and no `marketplace.json`.** §6.8 names one format, and a flag with one
+  accepted value is speculative generality. The directory is installable without a marketplace two
+  ways, both verified: `claude --plugin-dir <dir>` for a session, and the `@skills-dir` convention —
+  any folder under `~/.claude/skills/` carrying `.claude-plugin/plugin.json` loads "with no
+  marketplace and no install step" — persistently.
+- **`homepage` and `repository` are omitted.** Both are real plugin fields; `nori.json` is a
+  `z.strictObject` with neither, so there is no source for them, and adding two manifest fields to
+  fill two optional plugin keys would touch every read path in the codebase.
+
+### Caught by the pre-implementation test review
+
+The review found four tests that would have passed against an implementation producing a plugin
+Claude never loads — the exact class this increment exists to avoid, reproduced inside its own test
+suite:
+
+- **The instructions test asserted only that the prose was present.** An implementation writing the
+  raw text with **no YAML frontmatter at all** passed it, and a skill without frontmatter is a file
+  on disk that is never offered. It now asserts the frontmatter contract the meta-skill's own test
+  already established: exactly `name` and `description`, the name matching the directory, and the
+  description within the 1024 the format allows.
+- **Every note assertion was a regex on human prose.** `toMatch(/instruction/i)` is satisfied by a
+  note saying the _opposite_ ("instructions were dropped"), and by an unrelated note the cache reader
+  already emits about two instruction files. Notes now carry a code, so a test holds the build to
+  `INSTRUCTIONS_BECAME_SKILL` rather than to a common English word. The inverse assertion was worse:
+  `not.toMatch(/instruction/i)` passed against an implementation emitting no notes at all, and is now
+  an exact `toEqual([])`.
+- **The missing-parent test was vacuous by substring accident.** The parent is a path prefix of the
+  destination, so `toContain(parent)` was satisfied by any message naming the destination — and the
+  test pinned no `code` at all, which is the field a `--json` caller switches on.
+- **The layout test checked a subset.** Filtering for `.claude-plugin/` paths meant an implementation
+  that emitted _only_ the manifest and dropped every component also passed. It is now an exact set.
+
+Two more worth recording: `at()` used `.find()`, so a build emitting the same path twice — one file
+written and then clobbered by another — would have passed; and the success test asserted only that
+the returned directory echoed the input, which a no-op that wrote nothing satisfies.
+
+### Caught by the mutation sweep, after the tests were green
+
+Fifteen mutations, **no survivors**: components nested under `.claude-plugin/`, the instructions note
+losing its code, commands handed `${CLAUDE_PLUGIN_ROOT}`, `author` emitted as a bare string, the
+instructions skill shipped with no frontmatter, the prose landing at the root as `CLAUDE.md`, the
+plugin named from `nori.json` instead of the cache directory, the description cap removed,
+`skillsets_dir` answered with the exporting machine's path, the generated skill clobbering an
+authored one, the destination created recursively, the failed-write cleanup removed, the destination
+left relative, the portability check removed, and the `usage` flag flattened.
+
+### Caught in the pre-PR review, all reproduced before being fixed
+
+- **The refusal quoted a rule it did not implement.** `PORTABLE_NAME` forbade consecutive hyphens,
+  so `a--b` — lowercase letters, digits and hyphens, exactly what the message names — was refused
+  with the advice to fork it under a hyphenated name it already was. Reproduced against the built
+  CLI, and the worst kind of error message: one whose stated next action has already been taken.
+- **A subagent's extra files were dropped in silence, and a comment said they were not.** The comment
+  was adapted from `compile.ts`, where the same drop pushes a problem, and the note never came with
+  it — so `switch` told a user what it dropped and `export` did not, for identical input. The docs
+  written in the same commit claimed everything lossy arrives as a note, which made it three places
+  disagreeing with the code. It now reports `SUBAGENT_FILE_DROPPED`.
+- **The exit-code justification was factually wrong.** `NAME_NOT_PORTABLE` was exit 1, justified in
+  three separate documents as "a property of the cached entry rather than of what was typed" —
+  but `readSkillset` returns the name it was given, so the check was always a pure function of argv.
+  It is now checked before the cache is read and is exit 2, and the ordering has a second benefit:
+  `export with.dot` no longer answers `SKILLSET_NOT_FOUND` and sends the reader off to check a
+  spelling that could not have worked under any spelling. Nori's own name rule runs first, so
+  `Alpha` is still `INVALID_NAME` rather than an offer to fork it.
+- **`commands/export.ts` called single-argument `path.resolve`**, which asks what the working
+  directory is — in the one layer that the docs added in the same commit say may not. It was dead on
+  the CLI path, since `run.ts` already resolves against `io.cwd`, and live only for a test that had
+  been written to exercise it. The resolve is gone, and `run.ts`'s is now tested by running the CLI
+  from a controlled directory: changing it to `path.resolve(dir)` had passed all 924 tests while
+  breaking every real relative destination.
+- **`data.notes` carried two different shapes across the JSON contract.** Every stack verb emits it
+  as an array of strings; `export` emitted objects. One key name with two shapes is a trap in the one
+  output an agent parses, so export's is `data.conversion`.
+- **The module header claimed "there is no state in which it deletes anything"** while the module
+  contains an `fs.rm`. The true claim — it never removes anything it did not make in the same call —
+  is what the noridocs already said, and is now what the header and the README say too.
+- Smaller: `PARENT_MISSING` gave one sentence to two causes with different remedies and is now two
+  sentences under `PARENT_UNUSABLE`; an unwritable parent reached the user as a bare errno and is now
+  `DESTINATION_UNWRITABLE`; `"Ship it!"` became `"Ship it!."`; and a blank description was dropped
+  from the skill and kept in `plugin.json`.
+
+### Caught by the test-quality reviews
+
+The pre-implementation review is recorded above. The post-green review found four more, three of
+them coverage gaps that a wrong implementation would have walked straight through:
+
+- **The trigger clause was unasserted.** Deleting `Use when working in a project that uses …` — the
+  clause that is the whole reason the skill is ever offered — passed the entire suite, because one
+  test checked the key existed, one checked the length, and one checked the declared text survived.
+- **The unresolved-marker note's path attribution was unasserted.** Dropping the `${path}:` prefix,
+  the only thing telling a reader _which_ file has an unanswered variable, passed.
+- **Nothing proved `dependencies` stays out of `plugin.json`.** The exact-key-set test's fixture
+  had none, and a recognised plugin field of the wrong type is a load failure.
+- **One test could not fail.** "Asks for each path exactly once" used a fixture whose four paths have
+  pairwise-distinct prefixes, and compared a value to a derivation of itself; the duplicate-path
+  guard lives in the `at()` helper that ~15 other tests already go through. Removed rather than
+  patched.
+
+### zsh, and a suite that had never fully run here
+
+`src/cli/completionShell.test.ts` throws at import when bash or zsh is missing — increment 9's
+deliberate refusal to skip into green — and zsh was not installed on this machine, so **the 46
+real-shell completion tests had never once executed here**, including the exact-`VERBS` equality that
+this increment's new verb has to satisfy. Installing it needed no root: `apt-get download` plus
+`dpkg -x` into a user directory, then a wrapper on `PATH`, because the unpacked binary's compiled-in
+module path names `/usr/lib` and **`MODULE_PATH` in the environment is ignored** — `module_path` has
+to be set inside the shell, which the wrapper does by prepending it to the `-c` script. All 924 tests
+now pass locally, both shells included. CI installs zsh properly and was never affected.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets export <name> <dir>` exists, and `--help`'s command list names it. Nothing else
+  changed shape: this increment adds a verb and touches no other verb's output, exit code or JSON.
+- A completion script generated before this upgrade will not offer `export` until it is regenerated,
+  which is the snapshot behaviour increment 9 already documented.
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -1267,10 +1470,31 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-**Every verb that works offline now exists except `completion`.** §9's "local, no remote" rows are
-complete, which is the standalone-tool claim §0 makes as a design goal rather than an accident.
+**The local half is finished.** §9's "local, no remote" rows were complete after increment 8, and
+§6's last unbuilt clause — §6.8's plugin distribution path — closed in increment 10. Spec §14's
+build order ("the client's local half first ... all of §6") has nothing left in it, and the
+standalone-tool claim §0 makes as a design goal rather than an accident is now literally true: every
+verb that exists works with no registrar at all.
 
-`completion` is the last one, and it is a different shape from everything built so far — generating
+**So `download` is next, and it is the first thing that cannot be built without one.** It is what
+makes materialized dependencies real — until it exists, every `skills/` and `subagents/` path the
+compiler reads is only reachable by hand — and it is what would give a layer a `sha` to record,
+which the compiled manifest already carries a field for and nothing currently writes, and which
+`fork` named as the missing half of a provenance pointer. It also forces open question 3 (whether
+the cache needs origin buckets), which increment 4 noted gets more expensive the longer it waits,
+because the compiler addresses a layer by its directory name and two same-named units from different
+origins cannot both be layered. §14 sanctions building it "against the old registrar" in the
+meantime, which is the cheapest way to exercise the client half before the v2 registrar's contract
+is settled.
+
+The two things worth doing first if a registrar-free increment is wanted instead are both small and
+both recorded below: changing `new`'s exit code to 2 (open question 25), which is a user-visible
+contract change deserving its own commit, and `init --assist` (question 20), whose mechanical half
+is built and which would be the first subprocess this CLI runs.
+
+### Superseded
+
+`completion` was the last one, and it is a different shape from everything built so far — generating
 shell scripts rather than reading and writing files. v1's is the cautionary tale worth reading
 first: its command list was hardcoded and had gone stale, omitting ten registered commands (`new`,
 `config`, `register`, `upload`, `import-mcp`, `upload-skill`, `download-subagent`, `list-agents`,
@@ -1281,12 +1505,6 @@ derives its command list from what is registered, and the same discipline is wha
 needs. Its one genuinely useful dynamic completion — skillset names for `switch`, `layer`,
 `unlayer`, `fork` and `edit` — is already served by `list` printing bare names one per line, where
 v1's needed a `sed` to strip a ` (linked)` suffix. **Built in increment 9.**
-
-`download` remains the first thing that needs the registrar, and it is what makes materialized
-dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
-only reachable by hand. It is also what would give a layer a `sha` to record, which the compiled
-manifest already carries a field for and nothing currently writes, and which `fork` named as the
-missing half of a provenance pointer.
 
 Added by increment 7:
 
@@ -1375,3 +1593,42 @@ Added by increment 9:
     agent-CLI literature recommends in place of completion. It exists here only as generated shell.
     Exposing it — as `--json` over the command tree, or a `schema` verb — would give an agent the
     thing completion gives a human, and would make `config`'s declined `schema` subcommand (question 6) a special case of one general answer.
+
+Added by increment 10:
+
+35. **Should a skill or subagent's own name be held to the plugin name rules?** `export` refuses a
+    _skillset_ name containing `.` or `_` because the plugin name is verified to want kebab-case,
+    with a space a hard error and anything else blocking marketplace sync. A skill inside that
+    skillset can carry the same characters and lands at `skills/with_underscore/`, and whether Claude
+    minds was never established. Not built because refusing on an unverified rule would break exports
+    for no reason, and the rationale for refusing the skillset name is specifically about the plugin
+    name, which _is_ verified.
+36. **A nori command has no frontmatter, and `claude plugin validate --strict` warns about that.**
+    Found by running the validator against a real export: a `commands/*.md` with no frontmatter draws
+    `No frontmatter block found`, which fails `--strict`. It is a property of the authored content
+    rather than of the export — the project compile copies commands verbatim into
+    `.claude/commands/` and has the same shape — and generating a description would put words in the
+    author's mouth. Recorded because the export is the first place a vendor tool has an opinion on it.
+37. **Should `export` emit a one-plugin `marketplace.json` beside the plugin?** A marketplace can
+    live in the same directory as the plugin it lists (`"source": "."`, verified end to end through
+    `marketplace add` and `install`), and it is the only route to a persistent install from an
+    arbitrary path — `claude plugin install` takes no filesystem path. Declined because the directory
+    is already installable two ways without one, and because the spec puts distribution in the org
+    repo rather than in a Claude marketplace. Revisit if anyone actually wants to hand a colleague a
+    directory rather than a repo.
+38. **Plugin agents silently ignore three frontmatter fields, and nothing strips them.** Plugin-shipped
+    agents support a restricted subset; `hooks`, `mcpServers` and `permissionMode` are unsupported for
+    stated security reasons. Stripping them on export would be tidier, but it needs a YAML frontmatter
+    parser, which increment 6 settled this repo does not ship and adds no dependency for. The failure
+    mode is a field being ignored rather than content going missing, which is why it was left.
+39. **Version is the plugin cache key, and a re-export with an unchanged version is skipped.**
+    Verified: `plugin update` on a plugin whose `version` did not change reports "already at the
+    latest version" and never refreshes the content, while omitting `version` entirely makes a local
+    directory refresh every time. `export` writes `nori.json`'s version, which is the honest
+    provenance and the ordinary publish-hygiene bargain — but a user iterating on a skillset and
+    re-exporting will meet it, and nothing currently warns.
+40. **Should `export` learn other targets?** The extension point is a `--target` flag, which is what
+    pandoc, sphinx, openapi-generator and the two closest analogues (rulesync, ruler) all chose over a
+    verb per target. Not built, because §6.8 names exactly one format. The rule worth keeping if it is
+    ever added is `docker save`/`export`'s: same semantics and a different encoding is a flag, and
+    different semantics is a different verb.
