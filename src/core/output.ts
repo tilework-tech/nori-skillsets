@@ -37,6 +37,14 @@ export type ApplyRequest = {
   blocks: ReadonlyArray<DesiredBlock>;
   /** What each versioned unit resolved to, keyed as `skills/<name>`. Recorded, never acted on. */
   selected?: Readonly<Record<string, CompiledSelection>>;
+  /**
+   * Claim a wanted path that already holds exactly the wanted bytes, instead of refusing it.
+   *
+   * Set only by `init`, whose whole contract is taking ownership of what a folder already has. As
+   * a general rule it would be wrong: a skill somebody wrote by hand that happened to match one in
+   * a skillset would be claimed by an ordinary `switch` and deleted by the `clear` after it.
+   */
+  adopt?: boolean;
 };
 
 export type RefusalCode =
@@ -142,6 +150,8 @@ type Run = {
   records: Array<CompiledFileRecord>;
   /** Paths actually deleted, which is what the directory prune walks up from. */
   deleted: Array<string>;
+  /** Whether an unclaimed path already holding the wanted bytes may be claimed. */
+  adopt: boolean;
 };
 
 /**
@@ -199,7 +209,11 @@ const applyFile = async (
   const onDisk = disk.kind === "file" ? hashBytes(disk.bytes) : undefined;
 
   if (claim === undefined) {
-    if (onDisk !== undefined) {
+    // Adopting takes the claim on a file nori did not write, but only where the bytes are already
+    // exactly the ones it was about to write — so the branch below cannot reach a write, and
+    // "adopting never destroys anything" is a property of the condition rather than a promise.
+    // Any other difference stays the refusal every verb but `init` depends on.
+    if (onDisk !== undefined && !(run.adopt && onDisk === hashText(desired.contents))) {
       run.refusals.push({
         path: desired.path,
         code: "PATH_UNMANAGED",
@@ -513,6 +527,7 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     refusals: [],
     records: [],
     deleted: [],
+    adopt: request.adopt === true,
   };
 
   // Two layers wanting the same file is spec §6.2's collision, and resolving it belongs to whoever

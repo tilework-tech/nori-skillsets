@@ -9,6 +9,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { parseBlocks } from "./blocks.js";
+
 /**
  * The one block name that is not a layer name.
  *
@@ -37,6 +39,53 @@ const entryFor = (relative: string): string => {
     out += GLOB_CHARACTERS.has(character) ? `\\${character}` : character;
   }
   return out.endsWith(" ") ? `${out.slice(0, -1)}\\ ` : out;
+};
+
+/**
+ * The path an entry names, undoing `entryFor`.
+ *
+ * Kept next to its inverse because the two have to agree exactly: this is what tells `init` which
+ * files in a folder are nori's own output when the compiled manifest is gone — a fresh clone of a
+ * repository where somebody force-added the compiled files — and a decoder that disagreed with the
+ * encoder would let nori adopt its own output back into a new skillset.
+ */
+const decodeEntry = (entry: string): string => {
+  const anchored = entry.startsWith("/") ? entry.slice(1) : entry;
+  let out = "";
+  for (let index = 0; index < anchored.length; index += 1) {
+    const character = anchored[index] as string;
+    if (character === "\\" && index + 1 < anchored.length) {
+      index += 1;
+      out += anchored[index] as string;
+      continue;
+    }
+    out += character;
+  }
+  return out;
+};
+
+/**
+ * The paths nori's block in a `.gitignore` names, or none when there is no readable block.
+ *
+ * Advisory, so every failure is silence rather than an error: this answers "what did nori own here
+ * last time" for a folder whose state directory has been removed, and a hand edit that breaks the
+ * sentinels must not be able to stop a command that never needed the answer to be complete.
+ */
+export const ownedFromGitignore = (text: string): Set<string> => {
+  const parsed = parseBlocks(text, "hash", ".gitignore");
+  if (!parsed.ok) {
+    return new Set();
+  }
+  const block = parsed.blocks.find((one) => one.name === GITIGNORE_BLOCK_NAME);
+  if (block === undefined) {
+    return new Set();
+  }
+  return new Set(
+    block.body
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map(decodeEntry),
+  );
 };
 
 /**

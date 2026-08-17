@@ -1,14 +1,16 @@
 /**
- * The four verbs that mutate a folder's layer stack and recompile it.
+ * The verbs that mutate a folder's layer stack and recompile it.
  *
  * The stack is folder-local, recorded in the compiled manifest rather than in global config: a
  * global path table rots the moment anyone moves or copies a directory, and it is what forced the
  * v1 client to grow three separate mechanisms to stop directory-scoped operations changing the one
  * global "active skillset".
  *
- * All four share one path — read the stack, change it, resolve every name in it, compile, apply —
- * so removal is not a separate code path from writing and the two cannot come to disagree about
- * which files nori considers its own. `clear` is this with an empty stack.
+ * All of them share one path — read the stack, change it, resolve every name in it, compile, apply
+ * — so removal is not a separate code path from writing and the two cannot come to disagree about
+ * which files nori considers its own. `clear` is this with an empty stack. `init` lives in its own
+ * module because most of it is reading a project rather than changing a stack, but it finishes here
+ * through `applyStack` for the same reason.
  */
 
 import fs from "node:fs/promises";
@@ -67,6 +69,8 @@ export type StackOptions = {
   /** Overrides the targets for this folder only, and is remembered for later commands in it. */
   agents?: ReadonlyArray<AgentName>;
   strict?: boolean;
+  /** Claim a wanted path already holding the wanted bytes, rather than refusing it. `init` only. */
+  adopt?: boolean;
 };
 
 const isAgentName = (name: string): name is AgentName =>
@@ -86,7 +90,7 @@ const failure = (
  * run after a `switch --agent codex` in the same folder must not silently fall back to the global
  * choice and compile for something else.
  */
-const resolveAgents = async (
+export const resolveAgents = async (
   requested: ReadonlyArray<AgentName> | undefined,
   previous: CompiledManifest | undefined,
   env: NodeJS.ProcessEnv,
@@ -169,7 +173,7 @@ const resolveLayers = async (
  * recording the layers so that a later `switch` with no arguments puts them back, which spec §9
  * makes the contract that keeps `clear` safe to run.
  */
-const applyStack = async (
+export const applyStack = async (
   options: StackOptions,
   names: ReadonlyArray<string>,
   previous: CompiledManifest | undefined,
@@ -216,7 +220,11 @@ const applyStack = async (
         })
       : (previous?.layers ?? []).filter((layer) => keepStack.includes(layer.name));
 
-  const outcome = await applyOutputs({ ...compiled.request, layers: recorded });
+  const outcome = await applyOutputs({
+    ...compiled.request,
+    layers: recorded,
+    adopt: options.adopt === true,
+  });
   if (!outcome.ok) {
     return failure(outcome.code, outcome.message);
   }

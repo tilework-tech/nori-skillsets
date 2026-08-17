@@ -1721,3 +1721,208 @@ flatter those formats; agentic loops punish them. So: line-oriented text on stdo
   does not stick is nearly useless to an agent that will run `switch` without it.
 - **A `--exit-code`/third exit code on `status`**, and **rpm's positional column string**.
 - **Recompiling inside `status`** to report what a compile _would_ change (chezmoi's second column).
+
+---
+
+## 2026-08-16 — Increment 6: `init`, adopting the agent config a folder already has
+
+Spec §14 names the client's local half as the thing to build first, and lists it: "`new`, `init`,
+`switch`, `layer`, `clear`, the compile, the manifest, hash-on-write, and the meta-skill". Everything
+in that list is done except `init` and the meta-skill. §9 is the only place `init` is defined, in one
+clause: "`init` adopts existing agent config in a folder; mechanical by default, `--assist` shells
+out to an agent for the fuzzy parts only." What "mechanical" covers is described nowhere, so most of
+this increment is settling that.
+
+### The blocking fact, found by reading the writer rather than the spec
+
+`applyOutputs` refuses any path that exists on disk and has no claim in the compiled manifest —
+`PATH_UNMANAGED`, `src/core/output.ts:201-211` — and it does so **regardless of content**. That rule
+is the whole of §6.3's "Nori deletes only files its manifest says Nori wrote", and it is right.
+
+It also means the obvious shape of `init` does not work. "Read the folder into a skillset, then
+`switch` to it" produces a compile in which every single adopted file is refused, because every one
+of them is sitting on disk exactly where nori wants to write it, unclaimed. The user would get a
+skillset plus a folder-wide refusal list and no compiled state at all.
+
+There are three ways out, and the choice determines the whole design:
+
+1. **Move.** Delete the adopted files from the project, then compile them back. Needs no change to
+   the writer and reuses `switchStack` whole. This is `stow --adopt`, and GNU Stow's own manual calls
+   it "the only option which allows stow to modify files… considered potentially dangerous"; the
+   maintainers removed its `-a` short flag in 2.2.0 to "minimise the chance of enabling it via a
+   typo" (aspiers/stow NEWS). It also has a window in which the user's committed files are gone.
+2. **Seed the manifest by hand** after writing the cache entry. Makes `init` a second writer of
+   `.nori/manifest.json`, which increment 3 deliberately kept to one module.
+3. **An adopt rule in the writer**, opt-in per request: when the caller says it is adopting, a path
+   that exists unclaimed **and whose bytes already equal what nori was going to write** is claimed
+   instead of refused. No byte changes. Any difference at all is still `PATH_UNMANAGED`.
+
+Taken: **3**. It is provably non-destructive — the branch it adds can only be reached when
+`hashBytes(disk) === hashText(desired)` — and it is scoped to the one verb whose stated contract is
+"adopt", rather than becoming a general weakening of the rule every other verb depends on. As a
+general rule it would be wrong: a user who hand-writes a skill that happens to match one in a
+skillset would have it silently claimed by an ordinary `switch`, and then deleted by `clear`.
+
+### The instruction file needs the other mechanism, and it is a move
+
+A skill file round-trips byte-for-byte, so the adopt rule covers it. The instruction file does not:
+`CLAUDE.md`'s prose becomes the skillset's `AGENTS.md`, and the compile writes it back **inside**
+`<!-- BEGIN NORI MANAGED BLOCK: <layer> -->` with a `<!-- nori: <layer>@<version> -->` provenance
+header. Splicing that into the file the prose came from leaves the prose in the file twice.
+
+So the adopted instruction text is **moved**: `init` empties the instruction files it adopted from,
+and the compile immediately splices the same text back into the same file at the same path. The text
+never leaves the repository, it gains sentinels. The cache entry is written before the file is
+emptied, so the content is durable at every point; a failure between the two leaves an empty
+instruction file that `switch <name>` restores.
+
+This is the one destructive act in `init` and it is stated rather than hidden.
+
+### Ownership: what nori must not re-adopt
+
+Spec §6.6 states the hazard directly — "`.claude/` existing may be Nori's own prior output, so
+detection reads its own tail" — in the course of forbidding auto-detection of installed agents. The
+same sentence is the whole risk in `init`. Three on-disk oracles exist:
+
+| oracle                                      | what it proves                                           | when it is there                                     |
+| ------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------- |
+| `.nori/manifest.json` `files[]`             | every path nori owns outright, with its digest and layer | whenever the folder has been compiled and not cloned |
+| the sentinels in `CLAUDE.md`/`AGENTS.md`    | which regions of a shared file are nori's                | always, since the file is committed                  |
+| the `compiled-output` block in `.gitignore` | every path nori owned at the last compile                | survives a fresh clone, where `.nori/` does not      |
+
+The first two are load-bearing. The third looks redundant — in a fresh clone the files it names are
+gitignored and therefore absent — but it is the only oracle left when somebody force-adds compiled
+output, which is exactly the state in which re-adoption would silently double every skill. It costs
+one inverse of `entryFor` (strip the leading `/`, unescape `\`-quoted `\ * ? [` and the trailing
+space), pinned by a round-trip test. Taken: all three.
+
+There is no fourth. A compiled `.claude/skills/foo/SKILL.md` is byte-identical to a hand-written one
+— the codebase has no content marker on owned files, deliberately — so the manifest is the only
+thing that can tell them apart, and `explain` already says so.
+
+### Prior art for the verb itself
+
+- **Claude Code `/import`** (shipped v2.1.213; [commands reference](https://code.claude.com/docs/en/commands), fetched 2026-08-16) is the closest analogue that exists: it "appends a one-time copy of instruction files such as `AGENTS.md` to the matching `CLAUDE.md` and carries over MCP servers, commands, subagents, and skills." Explicitly **one-time, not a sync**, with `--dry-run` and `--yes`. In non-interactive mode it lists what it found and prints the command that would confirm the import. Its sibling `/init` "suggests improvements rather than overwriting" an existing `CLAUDE.md`.
+- **`cargo init`** errors only if `Cargo.toml` exists and tolerates any other content ([cargo-init](https://doc.rust-lang.org/cargo/commands/cargo-init.html)). The failure to copy is [rust-lang/cargo#3722](https://github.com/rust-lang/cargo/issues/3722): it _detects_ pre-existing sources in non-standard locations and then "fail[s] to use this information meaningfully and just creates `src/main.rs`". Half-implemented adoption — detect a thing, then silently ignore it — is the failure mode to avoid.
+- **`pre-commit install`** moves existing hooks to `pre-commit.legacy` even without `--overwrite`; [pre-commit/pre-commit#3450](https://github.com/pre-commit/pre-commit/issues/3450) (2025-04-15) is a standing complaint that it should refuse unmanaged content instead. "I moved your file aside" is still a surprise.
+- **`terraform import -generate-config-out`** refuses to write to an existing file at all, and errors rather than re-importing something already in state ([generating configuration](https://developer.hashicorp.com/terraform/language/import/generating-configuration)).
+- **`chezmoi add`** takes the opposite line: "If any target is already in the source state, then its source state is replaced with its current state in the destination directory" — re-adopting means resync. Its circularity immunity is structural, not a check: the source tree lives outside the destination. `~/.nori/skillsets/` has the same property and it must stay that way.
+- **husky v5** solved its version of this by leaving the contested namespace entirely rather than negotiating for it ([typicode/husky#171](https://github.com/typicode/husky/issues/171), [PR #535](https://github.com/typicode/husky/pull/535)).
+
+Taken: `cargo init`'s posture for the cache entry (refuse only on the marker — here, the entry
+directory itself, via the same non-recursive `mkdir` EEXIST guard `new` uses), Terraform's for
+already-owned content (skip it, say so), and `/import`'s for the tail of the output (print the
+command that follows).
+
+### Collisions between targets
+
+`.claude/skills/foo/` and `.cursor/skills/foo/` are two directories that compile from one IR unit, so
+adoption has to reduce them back to one. Nobody merges: Cursor states a fixed precedence — "within
+project level, `.cursor/` takes precedence over `.claude/` or `.codex/`" ([Cursor subagents](https://cursor.com/docs/subagents)) — Codex deliberately shows both ("When two skills share the same name, both can appear in skill selectors", [build-skills](https://learn.chatgpt.com/docs/build-skills)), and Claude Code disambiguates by qualifying the name (`apps/web:deploy`) rather than choosing.
+
+Taken: compare content first, then first-configured-target-wins with the collision reported. The
+content comparison is not an optimisation — the overwhelmingly common real state of a folder
+compiled for two agents is that the two copies are **identical**, because nori wrote both, and
+reporting that as a collision would be noise on the ordinary case. `compile.ts:361-366` already
+takes exactly this line in the forward direction ("is wanted with different contents by more than
+one target, so the first won").
+
+The collision key is **lower-cased**. Two skills differing only in case cannot coexist on macOS or
+Windows, so a cache entry holding both is one that breaks when copied to either; git's own behaviour
+is that "checking out both files will result in the second one overwriting the first"
+([Azure Repos: Git case sensitivity](https://learn.microsoft.com/en-us/azure/devops/repos/git/case-sensitivity)).
+Treating a case-only difference as a collision on every platform is the portable answer, and it is
+reported like any other.
+
+### What cannot be adopted, and must be said
+
+The IR has homes for instructions, skills, subagents and commands, and for nothing else. The agent
+table has locations for three more capabilities. So adoption has capability gaps of its own, and
+they are the mirror image of the compile's:
+
+- **`.codex/agents/*.toml`** — the forward direction already drops Codex subagents, because "Codex
+  reads toml subagents, which nori cannot write" (`compile.ts:186-197`). The reverse is the same
+  wall: reading them needs a TOML parser and a mapping from `developer_instructions` into a markdown
+  body. Verified this increment that Codex requires exactly `name`, `description` and
+  `developer_instructions` ([Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)), and that no shipping Node has a built-in TOML parser (`smol-toml` 1.8.0, 2026-08-11, would be the pick). Not adopted, reported.
+- **`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, `.cursor/hooks.json`** — mcp, hooks
+  and statusline have locations in the table but no field in `Skillset`. Not adopted, reported when
+  present.
+- **Codex and Cursor have no commands directory** (`commandsDir: null`), so nothing is looked for.
+
+### No frontmatter parser, and no new dependency
+
+Adoption never needs to read inside a `SKILL.md`. The unit's name comes from its **directory** name,
+which the Agent Skills specification requires the frontmatter `name` to match anyway
+([agentskills.io/specification](https://agentskills.io/specification), fetched 2026-08-16); a
+subagent's name comes from its **filename**, which both Claude Code ("The filename doesn't have to
+match the `name` field in frontmatter") and Cursor ("Derived from filename") make the identifier.
+Files are copied as text, unread.
+
+That is worth stating because the alternative was researched and is a trap. **`gray-matter` must not
+be used**: it is frozen at 4.0.3 (2021-04-24), pins `js-yaml@^3`, its `matter.cache` is a _shallow_
+copy so two parses of identical input share one `.data` object ([#124](https://github.com/jonschlinkert/gray-matter/issues/124), [#129](https://github.com/jonschlinkert/gray-matter/issues/129), undocumented in the README), and — decisively — `lib/engines.js` calls `eval()` on frontmatter whose opening delimiter is `---javascript`, which is arbitrary code execution on any file authored by somebody else. Passing `{language: 'yaml'}` does not disable it; only overriding the engine does. If a reader is ever needed, the finding is `yaml@2` (zero deps) behind a six-line regex, or `vfile-matter@5`.
+
+Two YAML facts recorded for whenever that day comes: `name: no` is a **string** in every default
+configuration (js-yaml deviated from YAML 1.1 booleans long ago), but `version: 1.10` becomes `1.1`
+in all four parsers tested, which is why Helm's docs say "Wrapping the version in quotes is highly
+recommended."
+
+### Traps in reading a project tree
+
+- **`.claude/agents/` is scanned recursively** by Claude Code, and Cursor "walks the skills root
+  recursively and picks up any `SKILL.md` it finds". A one-level `readdir` misses real content.
+- **`fs.readdir({recursive: true})` does not follow directory symlinks**, by deliberate design
+  ([nodejs/node#51858](https://github.com/nodejs/node/issues/51858) — following them risks an
+  infinite loop and traversal outside the root). The agents all _do_ follow them. `skillset.ts`
+  already resolves this the right way for the cache — skip and **name** it — and adoption reuses that
+  reader so a hand-written skill and a cached one degrade identically.
+- **Non-UTF-8 content** must not be laundered: a `readFile(utf8)` → `writeFile` round-trip replaces
+  invalid sequences with U+FFFD irreversibly. `unitFiles` already refuses and names these.
+- Reserved: the folder name `synced`, in any capitalization, in Claude Code's skills locations.
+
+### Template markers in adopted prose
+
+A hand-written `CLAUDE.md` containing `{{project_dir}}`, or `{{#claude}}…{{/}}`, means one thing
+today and another after adoption, because the compile expands both — including inside skill file
+bodies, since `want()` stores the source and expansion happens per audience afterwards. The engine's
+only escape is backticks wrapping the whole tag (`template.ts:269-284`); code fences deliberately are
+not an escape.
+
+Taken: **report, do not rewrite**. Escaping automatically would edit the user's prose on the way
+into a package they are going to publish, and adopting silently would change what the agent reads —
+which is Principle 6. The markers the engine would act on are a closed set, so detecting them is a
+scan, not a parse.
+
+### Decisions taken for increment 6
+
+- `init <name>` adopts **and compiles**, per spec §6.7, which lists it as a recompile trigger. It is
+  `switch` with an adoption step in front, and reuses `applyStack` rather than growing a second
+  apply path.
+- The writer gains **`ApplyRequest.adopt`**, honoured only where the on-disk bytes already equal the
+  desired bytes. `init` is its only caller.
+- Adopted instruction text is **moved**; adopted files are **claimed in place**.
+- Targets come from the **configured agent list**, never from which dot-directories exist — §6.6.
+- Ownership is decided by the manifest, the sentinels, and the `.gitignore` block, in that order.
+- Collisions: identical content is not a collision; otherwise first configured target wins and it is
+  reported. The key is lower-cased.
+- Adopting nothing is a **failure** (`NOTHING_TO_ADOPT`) naming the directories that were read and
+  pointing at `new`, rather than a cache entry with nothing in it.
+- Everything adopts into **`inlined-skills/`** and **`inlined-subagents/`**, never `skills/`. The
+  forward mapping is identical for both trees, so the origin is unrecoverable from output, and
+  §5.3's materialized trees mean "came from a dependency", which nothing here did.
+- No `--assist`. §9 defers the fuzzy half to an agent subprocess, and this CLI runs none.
+
+### Deliberately not adopted
+
+- **`stow --adopt`'s move semantics** for files, for the reasons its own maintainers give.
+- **A frontmatter or TOML parser**, and therefore `.codex/agents/*.toml`.
+- **`--dry-run`.** `/import` has one and it is clearly wanted eventually, but `status` plus the
+  refusal list already report the same ground after the fact, and a flag that changes whether a
+  command writes is a second code path through the one module that touches a user's project.
+- **Name-qualifying a collision** (`cursor:foo`), Claude Code's answer. It puts two near-identical
+  descriptions in front of the agent, which is the cost §6.2 rejects side-by-side versions over.
+- **Auto-escaping template markers** in adopted prose.
+- **`fork`.** Spec §9 lists it beside `new` and `init`, but never says what it takes: §5.1's "forked
+  download" is a remote operation, while the obvious local reading is "copy a cache entry under a new
+  name". Building the wrong one is worse than waiting.

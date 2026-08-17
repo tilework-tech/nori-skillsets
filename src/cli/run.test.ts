@@ -26,6 +26,7 @@ const VERBS = [
   "clear",
   "status",
   "explain",
+  "init",
 ];
 
 const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
@@ -913,6 +914,67 @@ describe("status", () => {
 
     expect(result.exitCode).toBe(0);
     expect(stdoutLines(result)).toContain("edited\talpha\t.claude/skills/alpha/SKILL.md");
+  });
+});
+
+describe("init", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+    await fs.mkdir(path.join(project.root, ".claude", "skills", "alpha"), { recursive: true });
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "# alpha\n",
+      "utf8",
+    );
+    await fs.writeFile(path.join(project.root, "CLAUDE.md"), "Run the tests.\n", "utf8");
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("says what it took on stderr, keeping stdout to the one path a caller wants", async () => {
+    const result = await runCli(["init", "adopted", "--project", project.root], tmp.env);
+
+    expect(result.stderr).toContain("alpha");
+    expect(stdoutLines(result)).toEqual([path.join(tmp.home, "skillsets", "adopted")]);
+  });
+
+  test("--json reports the skillset and what was adopted in one document", async () => {
+    const result = await runCli(["init", "adopted", "--project", project.root, "--json"], tmp.env);
+
+    const data = soleJsonDocument(result).data as Record<string, unknown>;
+    expect(data).toMatchObject({ name: "adopted", agents: ["claude"] });
+    expect(data.adopted).toMatchObject({
+      skills: ["alpha"],
+      subagents: [],
+      commands: [],
+      instructions: true,
+    });
+  });
+
+  test("--json says so when there was no instruction file to take", async () => {
+    await fs.rm(path.join(project.root, "CLAUDE.md"));
+
+    const result = await runCli(["init", "adopted", "--project", project.root, "--json"], tmp.env);
+
+    expect((soleJsonDocument(result).data as Record<string, unknown>).adopted).toMatchObject({
+      instructions: false,
+    });
+  });
+
+  test("points at claude when asked for an agent that does not exist", async () => {
+    const result = await runCli(
+      ["init", "adopted", "--project", project.root, "--agent", "clade"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(2);
+    // The failure message already enumerates every agent, so only the suggestion line proves the
+    // did-you-mean ran at all.
+    expect(result.stderr).toMatch(/did you mean[^\n]*\bclaude\b/i);
   });
 });
 

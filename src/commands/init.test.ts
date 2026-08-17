@@ -1,0 +1,294 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { configSet } from "./config.js";
+import { initProject, type InitResult, type InitSuccess } from "./init.js";
+import { clearStack, switchStack } from "./stack.js";
+import { type AgentName } from "../core/agents.js";
+import { skillsetDir } from "../core/paths.js";
+import { readSkillset } from "../core/skillset.js";
+import { projectSnapshot, projectTree, writeProjectFiles } from "../testing/projects.js";
+import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
+
+let tmp: TmpHome;
+let project: TmpProject;
+
+beforeEach(async () => {
+  tmp = await makeTmpHome();
+  project = await makeTmpProject();
+});
+
+afterEach(async () => {
+  await tmp.cleanup();
+  await project.cleanup();
+});
+
+const run = async (name: string, options: { agents?: Array<string> } = {}): Promise<InitResult> =>
+  initProject(
+    { root: project.root, name, agents: options.agents as Array<AgentName> | undefined },
+    tmp.env,
+  );
+
+/** Runs init, failing the test with the reported reason if it did not run. */
+const init = async (
+  name: string,
+  options: { agents?: Array<string> } = {},
+): Promise<InitSuccess> => {
+  const result = await run(name, options);
+  if (!result.ok) {
+    throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
+  }
+  return result;
+};
+
+/** Runs init expecting it to be refused, failing the test if it succeeded. */
+const refused = async (name: string, options: { agents?: Array<string> } = {}) => {
+  const result = await run(name, options);
+  if (result.ok) {
+    throw new Error(`expected a refusal, but ${name} was adopted`);
+  }
+  return result;
+};
+
+const read = async (...parts: Array<string>): Promise<string> =>
+  fs.readFile(path.join(project.root, ...parts), "utf8");
+
+const cacheFile = async (name: string, ...parts: Array<string>): Promise<string> =>
+  fs.readFile(path.join(skillsetDir(name, tmp.env), ...parts), "utf8");
+
+const inCache = async (name: string, ...parts: Array<string>): Promise<boolean> =>
+  fs
+    .access(path.join(skillsetDir(name, tmp.env), ...parts))
+    .then(() => true)
+    .catch(() => false);
+
+/** How many times a phrase occurs in a text, for the duplication traps. */
+const occurrences = (text: string, phrase: string): number => text.split(phrase).length - 1;
+
+describe("adopting a folder's agent configuration", () => {
+  beforeEach(async () => {
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "Always run the tests.\n",
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+      ".claude/agents/reviewer.md": "review carefully\n",
+      ".claude/commands/ship.md": "ship it\n",
+    });
+  });
+
+  test("puts what it found in the cache as a skillset the compiler can read back", async () => {
+    await init("adopted");
+
+    const entry = await readSkillset("adopted", tmp.env);
+    if (!entry.ok) {
+      throw new Error(`expected a readable skillset, got ${entry.code}: ${entry.message}`);
+    }
+    expect(entry.skillset.manifest.version).toBe("1.0.0");
+    expect(entry.skillset.instructions).toContain("Always run the tests.");
+    expect(entry.skillset.skills.map((skill) => skill.name)).toEqual(["alpha"]);
+    expect(entry.skillset.subagents.map((one) => one.name)).toEqual(["reviewer"]);
+    expect(entry.skillset.commands.map((one) => one.relative)).toEqual(["ship.md"]);
+  });
+
+  test("leaves the instruction prose in the project exactly once", async () => {
+    // The prose is adopted into the skillset and compiled straight back into the same file. Copying
+    // rather than moving it puts it in the file twice, which every other assertion here would miss.
+    await init("adopted");
+
+    expect(occurrences(await read("CLAUDE.md"), "Always run the tests.")).toBe(1);
+  });
+
+  test("applies everything it adopted, refusing nothing", async () => {
+    const result = await init("adopted");
+
+    expect(result.refusals).toEqual([]);
+    expect(result.unchanged).toContain(".claude/commands/ship.md");
+    expect(result.unchanged).toContain(".claude/agents/reviewer.md");
+  });
+
+  test("leaves the folder in a state clear and switch can drive", async () => {
+    await init("adopted");
+
+    await clearStack({ root: project.root }, tmp.env);
+    expect(await projectTree(project.root)).not.toContain(".claude/skills/alpha/SKILL.md");
+
+    await switchStack({ root: project.root, names: undefined }, tmp.env);
+    expect(await read(".claude/skills/alpha/SKILL.md")).toBe("# alpha\n");
+    expect(occurrences(await read("CLAUDE.md"), "Always run the tests.")).toBe(1);
+  });
+
+  test("compiles for the agents the settings name when none are asked for", async () => {
+    // Spec §6.6 puts the choice of targets in configuration, never in which directories exist.
+    await configSet({ key: "agents", values: ["claude", "cursor"] }, tmp.env);
+
+    const result = await init("adopted");
+
+    expect(result.agents).toEqual(["claude", "cursor"]);
+  });
+});
+
+describe("adopting a folder with nothing in it to adopt", () => {
+  test("says so rather than leaving an empty skillset behind", async () => {
+    const result = await refused("adopted");
+
+    expect(result.code).toBe("NOTHING_TO_ADOPT");
+    expect(await inCache("adopted", "nori.json")).toBe(false);
+  });
+
+  test("names where it looked and what to run instead", async () => {
+    const result = await refused("adopted");
+
+    expect(result.message).toContain(".claude/skills");
+    expect(result.message).toContain("new");
+  });
+});
+
+describe("adopting under a name the cache already has", () => {
+  test("refuses, and changes nothing in the project", async () => {
+    // The dangerous ordering empties the instruction file before discovering the name is taken,
+    // which loses the prose with nowhere to put it.
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Always run the tests.\n" });
+    await fs.mkdir(skillsetDir("adopted", tmp.env), { recursive: true });
+    const before = await projectSnapshot(project.root);
+
+    const result = await refused("adopted");
+
+    expect(result.code).toBe("ALREADY_EXISTS");
+    expect(await projectSnapshot(project.root)).toEqual(before);
+  });
+});
+
+describe("adopting for a target nobody recognises", () => {
+  test("refuses before writing anything, and suggests the name it meant", async () => {
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Always run the tests.\n" });
+    const before = await projectSnapshot(project.root);
+
+    const result = await refused("adopted", { agents: ["clade"] });
+
+    expect(result.code).toBe("INVALID_AGENT");
+    expect(result.suggestions).toContain("claude");
+    expect(await projectSnapshot(project.root)).toEqual(before);
+    expect(await inCache("adopted", "nori.json")).toBe(false);
+  });
+});
+
+describe("adopting a folder nori has already compiled into", () => {
+  beforeEach(async () => {
+    await writeProjectFiles(project.root, { "CLAUDE.md": "my own rules\n" });
+    await init("first");
+    await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "written by hand\n" });
+  });
+
+  test("takes the hand-written addition and not its own output", async () => {
+    await init("second");
+
+    expect(await cacheFile("second", "inlined-skills/mine/SKILL.md")).toBe("written by hand\n");
+    expect(await inCache("second", "inlined-skills/first")).toBe(false);
+  });
+
+  test("carries no instruction file when every line in one was already nori's", async () => {
+    // An empty instruction file in the cache is not harmless: it compiles to an empty managed
+    // block, which then sits in the user's file for ever saying nothing.
+    await init("second");
+
+    expect(await inCache("second", "AGENTS.md")).toBe(false);
+  });
+
+  test("adds itself to the stack rather than displacing what was already there", async () => {
+    // Replacing the stack would remove the first skillset's block, and with it the prose that had
+    // been the user's own text before it was adopted — a deletion nobody asked for.
+    const result = await init("second");
+
+    expect(result.layers).toEqual(["first", "second"]);
+  });
+
+  test("leaves the prose the earlier adoption moved exactly where it was", async () => {
+    await init("second");
+
+    expect(occurrences(await read("CLAUDE.md"), "my own rules")).toBe(1);
+  });
+});
+
+describe("compiled output nori no longer has a manifest for", () => {
+  test("is not adopted a second time, because the ignore block still names it", async () => {
+    // A colleague who force-adds the compiled files and commits them, then clones somewhere with
+    // no `.nori/`, is the case where the manifest is gone and the files are not. Re-adopting them
+    // would put a second copy of every skill in the new skillset.
+    // The ignore block only names files nori owns outright, so the first skillset has to carry a
+    // skill for there to be anything for the block to protect.
+    await writeProjectFiles(project.root, {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "CLAUDE.md": "my own rules\n",
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+    });
+    await init("first");
+    expect(await read(".gitignore")).toContain(".claude/skills/alpha/SKILL.md");
+
+    await fs.rm(path.join(project.root, ".nori"), { recursive: true, force: true });
+    await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "written by hand\n" });
+
+    await init("second");
+
+    expect(await inCache("second", "inlined-skills/mine")).toBe(true);
+    expect(await inCache("second", "inlined-skills/alpha")).toBe(false);
+  });
+});
+
+describe("adopting for more than one agent at a time", () => {
+  test("compiles the adopted skill into every target's directory", async () => {
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "Always run the tests.\n",
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+    });
+
+    await init("adopted", { agents: ["claude", "cursor"] });
+
+    expect(await read(".cursor/skills/alpha/SKILL.md")).toBe("# alpha\n");
+  });
+
+  test("moves the prose out of every file that held it, so it survives once in each", async () => {
+    // Emptying only the first file leaves the second holding the same prose outside nori's block,
+    // which the compile then adds below it.
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "shared prose\n",
+      "AGENTS.md": "shared prose\n",
+    });
+
+    await init("adopted", { agents: ["claude", "codex"] });
+
+    expect(occurrences(await read("CLAUDE.md"), "shared prose")).toBe(1);
+    expect(occurrences(await read("AGENTS.md"), "shared prose")).toBe(1);
+  });
+
+  test("reports the instruction file whose prose lost, and leaves that file alone", async () => {
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "claude prose\n",
+      "AGENTS.md": "codex prose\n",
+    });
+
+    const result = await init("adopted", { agents: ["claude", "codex"] });
+
+    expect(result.notes.join("\n")).toMatch(
+      /AGENTS\.md[^\n]*not adopted|not adopted[^\n]*AGENTS\.md/,
+    );
+    expect(await read("AGENTS.md")).toContain("codex prose");
+  });
+});
+
+describe("adopted prose the compiler would rewrite", () => {
+  test("is reported, and the file is left alone rather than overwritten", async () => {
+    // A template marker means one thing on disk and another after expansion, so the compiled text
+    // is not what was adopted. The adopt rule only claims a file whose bytes already match, so
+    // this lands as an ordinary refusal on a file nori never touches.
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "rules\n",
+      ".claude/skills/alpha/SKILL.md": "Skills live in {{skills_dir}}.\n",
+    });
+
+    const result = await init("adopted");
+
+    expect(result.notes.join("\n")).toContain("{{skills_dir}}");
+    expect(await read(".claude/skills/alpha/SKILL.md")).toBe("Skills live in {{skills_dir}}.\n");
+  });
+});

@@ -20,6 +20,7 @@ import {
   type InspectFailure,
   type StatusResult,
 } from "../commands/inspect.js";
+import { initProject, type InitResult } from "../commands/init.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
 import {
@@ -420,6 +421,36 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
       );
     });
 
+  // `init` takes `--agent` because the targets decide which directories are read, but not
+  // `--strict`: there is one layer to compile and nothing for it to conflict with.
+  program
+    .command("init")
+    .description("Adopt the agent configuration this folder already has as a new skillset")
+    .argument("<name>", "name for the skillset the folder's configuration becomes")
+    .option("--project <dir>", "project to adopt from; defaults to the working directory")
+    .option(
+      "--agent <name>",
+      `read and compile for this target only, repeat for several; one of ${AGENT_NAMES.join(", ")}`,
+      (value: string, seen: Array<string>) => [...seen, value],
+      [] as Array<string>,
+    )
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/init")}`)
+    .action(async (name: string, options: StackFlags) => {
+      collect(
+        initOutcome(
+          await initProject(
+            {
+              root: options.project ?? io.cwd,
+              name,
+              agents: requestedAgents(options),
+            },
+            io.env,
+          ),
+        ),
+      );
+    });
+
   // `clear` deliberately takes neither `--agent` nor `--strict`: it compiles nothing, so it has no
   // use for either, and passing a narrowed target list would rewrite the very record that makes a
   // later `switch` with no arguments restore what was there.
@@ -437,6 +468,31 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
         ),
       );
     });
+};
+
+/**
+ * `init` reports the compile the way every other compile verb does, but its stdout is the cache
+ * directory it created rather than the paths it wrote — those are almost all `unchanged`, since
+ * adopting claims files where they already lie, and the one thing a caller wants next is the
+ * skillset it can now layer somewhere else.
+ */
+const initOutcome = (result: InitResult): Outcome => {
+  const compiled = stackOutcome(result as StackResult);
+  if (!compiled.ok || !result.ok) {
+    return compiled.ok ? compiled : { ...compiled, source: sourceFile("commands/init") };
+  }
+  const took = [
+    ...(result.adopted.instructions ? ["instructions"] : []),
+    ...result.adopted.skills.map((name) => `skill ${name}`),
+    ...result.adopted.subagents.map((name) => `subagent ${name}`),
+    ...result.adopted.commands.map((name) => `command ${name}`),
+  ];
+  return {
+    ...compiled,
+    lines: [result.dir],
+    data: { ...compiled.data, name: result.name, dir: result.dir, adopted: result.adopted },
+    notes: [`adopted into ${result.name}: ${took.join(", ")}`, ...(compiled.notes ?? [])],
+  };
 };
 
 const INSPECT_SOURCE = `\nSource: ${sourceFile("commands/inspect")}`;

@@ -284,6 +284,46 @@ const withEscapedTagsPreserved = (text: string, transform: (text: string) => str
 };
 
 /**
+ * The distinct markers in a text that expansion would act on, in the order they sort.
+ *
+ * For `init`, which adopts prose somebody wrote for one agent by hand: a `{{project_dir}}` or a
+ * conditional in that prose means one thing on disk and another once it is compiled, so the reader
+ * has to be told before the file changes under them. It lives here rather than in the adopter so
+ * that "what the engine acts on" is stated once — a second scan with its own idea of the syntax
+ * would start warning about text the compiler ignores, or stay silent about text it rewrites.
+ *
+ * A tag naming something that is not an agent is not a marker, because expansion leaves it alone,
+ * and a backtick-escaped tag is invisible here for the same reason it is invisible to expansion.
+ */
+export const templateMarkers = (text: string): Array<string> => {
+  const found = new Set<string>();
+
+  withEscapedTagsPreserved(text, (lifted) => {
+    for (const line of toLines(lifted)) {
+      const trimmed = line.text.trim();
+      const open = OPEN_TAG.exec(trimmed);
+      if (open !== null && parseNameList(open[2] as string) !== null) {
+        found.add(trimmed);
+      }
+    }
+    for (const match of lifted.matchAll(INLINE_TAG)) {
+      if (parseNameList(match[2] as string) !== null) {
+        found.add(match[0]);
+      }
+    }
+    for (const variable of TEMPLATE_VARIABLES) {
+      const marker = `{{${variable}}}`;
+      if (lifted.includes(marker)) {
+        found.add(marker);
+      }
+    }
+    return lifted;
+  });
+
+  return [...found].sort();
+};
+
+/**
  * Resolves a skillset's prose for one audience.
  *
  * A variable the target has no location for expands to nothing and is reported, rather than to a

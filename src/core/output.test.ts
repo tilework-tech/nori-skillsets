@@ -229,6 +229,94 @@ describe("a file nori did not write", () => {
   });
 });
 
+describe("adopting a file that is already exactly what nori would have written", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
+    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("is claimed without being rewritten", async () => {
+    const before = await fs.stat(path.join(project.root, SKILL));
+
+    const result = await apply(project.root, {
+      adopt: true,
+      files: [{ path: SKILL, contents: "hand written\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals).toEqual([]);
+    expect(await claimedPaths(project.root)).toEqual([SKILL]);
+    // The inode is what discriminates "claimed it" from "rewrote it with the same bytes", because
+    // the writer replaces a file by renaming a new one over it. An mtime comparison cannot: the
+    // clock is too coarse to separate a stat from a write that follows it immediately.
+    expect((await fs.stat(path.join(project.root, SKILL))).ino).toBe(before.ino);
+    expect(result.written).toEqual([]);
+    expect(result.unchanged).toEqual([SKILL]);
+  });
+
+  test("can then be updated by an ordinary compile, because the digest matches the file", async () => {
+    await apply(project.root, {
+      adopt: true,
+      files: [{ path: SKILL, contents: "hand written\n", layer: "alpha" }],
+    });
+
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "second version\n", layer: "alpha" }],
+    });
+
+    expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("second version\n");
+  });
+});
+
+describe("adopting a file whose contents are not what nori would have written", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+    await fs.mkdir(path.dirname(path.join(project.root, SKILL)), { recursive: true });
+    await fs.writeFile(path.join(project.root, SKILL), "hand written\n", "utf8");
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("is refused and left byte for byte as it was", async () => {
+    // Adopting must never be a way to overwrite. The branch is reachable only when the bytes
+    // already match, which is what makes "adopt cannot destroy anything" a property and not a
+    // promise.
+    const result = await apply(project.root, {
+      adopt: true,
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals[0]?.code).toBe("PATH_UNMANAGED");
+    expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("hand written\n");
+    expect(await claimedPaths(project.root)).toEqual([]);
+  });
+
+  test("still reports an edit to a file nori did write, rather than taking it over", async () => {
+    await apply(project.root, { files: [{ path: OTHER_SKILL, contents: "v1\n", layer: "alpha" }] });
+    await fs.writeFile(path.join(project.root, OTHER_SKILL), "edited by hand\n", "utf8");
+
+    const result = await apply(project.root, {
+      adopt: true,
+      files: [{ path: OTHER_SKILL, contents: "v2\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals[0]?.code).toBe("PATH_MODIFIED");
+    expect(await fs.readFile(path.join(project.root, OTHER_SKILL), "utf8")).toBe(
+      "edited by hand\n",
+    );
+  });
+});
+
 describe("a generated file the user edited afterwards", () => {
   let project: TmpProject;
 

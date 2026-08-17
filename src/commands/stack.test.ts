@@ -77,6 +77,28 @@ describe("switching to a skillset", () => {
   });
 });
 
+describe("a hand-written file whose text happens to match what a skillset carries", () => {
+  test("is refused by switch rather than quietly becoming nori's", async () => {
+    // Taking ownership of a matching file is a thing `init` does on purpose. If the ordinary
+    // compile path did it too, a skill somebody wrote themselves would be adopted by the first
+    // switch that wanted the same name, and deleted by the clear after it.
+    await seed("alpha");
+    await fs.mkdir(path.join(project.root, ".claude", "skills", "alpha"), { recursive: true });
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "alpha skill\n",
+      "utf8",
+    );
+
+    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+
+    expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_UNMANAGED"]);
+
+    ok(await clearStack({ root: project.root }, tmp.env));
+    expect(await readProject(".claude/skills/alpha/SKILL.md")).toBe("alpha skill\n");
+  });
+});
+
 describe("switching with no name given", () => {
   test("recompiles the stack the folder already recorded", async () => {
     // Spec §9: clear removes generated files and keeps the manifest, so switch with no args

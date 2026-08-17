@@ -1,0 +1,220 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { readProjectConfig, type ProjectConfig } from "./adopt.js";
+import { findAgent, type AgentName, type AgentTarget } from "./agents.js";
+import { writeProjectFiles } from "../testing/projects.js";
+import { makeTmpProject, type TmpProject } from "../testing/tmpHome.js";
+
+let project: TmpProject;
+
+beforeEach(async () => {
+  project = await makeTmpProject();
+});
+
+afterEach(async () => {
+  await project.cleanup();
+});
+
+const targetsFor = (...names: Array<AgentName>): Array<AgentTarget> =>
+  names.map((name) => findAgent(name) as AgentTarget);
+
+/** Reads a project for the named agents, treating nothing as already owned unless asked. */
+const adopt = async (agents: Array<AgentName>, owned: Array<string> = []): Promise<ProjectConfig> =>
+  readProjectConfig({
+    root: project.root,
+    targets: targetsFor(...agents),
+    owned: new Set(owned),
+  });
+
+/** The contents of one file a unit ships, or undefined when it does not ship it. */
+const fileIn = (
+  units: ProjectConfig["skills"],
+  unit: string,
+  relative: string,
+): string | undefined =>
+  units.find((one) => one.name === unit)?.files.find((file) => file.relative === relative)
+    ?.contents;
+
+describe("reading the agent configuration a folder already has", () => {
+  test("finds a subagent filed in a subdirectory, because the agents scan recursively", async () => {
+    // Claude Code's documentation says `.claude/agents/` is scanned recursively so subagents can be
+    // organised into subfolders. A one-level readdir is the obvious implementation and misses them.
+    await writeProjectFiles(project.root, {
+      ".claude/agents/team/reviewer.md": "review carefully\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.subagents.map((one) => one.name)).toEqual(["reviewer"]);
+  });
+
+  test("skips a skill directory that has no SKILL.md, and says which one", async () => {
+    await writeProjectFiles(project.root, { ".claude/skills/alpha/notes.md": "notes\n" });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.skills).toEqual([]);
+    expect(config.problems.join("\n")).toContain("alpha");
+  });
+
+  test("reads only the locations the named agents use, not every location it knows", async () => {
+    // Spec §6.6 forbids deciding which agents are in play from which directories exist. Adopting
+    // for claude alone must not pick up cursor's tree just because somebody left one there.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+      ".cursor/skills/beta/SKILL.md": "# beta\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.skills.map((skill) => skill.name)).toEqual(["alpha"]);
+  });
+});
+
+describe("the same content sitting in two agents' directories", () => {
+  test("is one skill and no complaint when the copies are identical", async () => {
+    // This is the ordinary state of a folder that was compiled for two agents, because nori wrote
+    // both copies. Reporting it as a conflict would put a warning on the common case.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+      ".cursor/skills/alpha/SKILL.md": "# alpha\n",
+    });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(config.skills.map((skill) => skill.name)).toEqual(["alpha"]);
+    expect(config.problems).toEqual([]);
+  });
+
+  test("treats two names differing only in case as the same skill", async () => {
+    // They cannot coexist on macOS or Windows, so a cache entry holding both is one that breaks
+    // the moment it is copied to either. Choosing here is what keeps the skillset portable.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/Alpha/SKILL.md": "from claude\n",
+      ".cursor/skills/alpha/SKILL.md": "from cursor\n",
+    });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    // Which one survives has to be pinned, not left to whichever the map happened to hold: the
+    // first configured target wins here as it does for any other collision.
+    expect(config.skills.map((skill) => skill.name)).toEqual(["Alpha"]);
+    expect(fileIn(config.skills, "Alpha", "SKILL.md")).toBe("from claude\n");
+    expect(config.problems.join("\n")).toContain(".cursor/skills");
+  });
+});
+
+describe("not adopting what nori itself wrote", () => {
+  test("says nothing about a skill directory that was entirely nori's", async () => {
+    // Every file in it is accounted for, so there is no degradation to report — only silence.
+    await writeProjectFiles(project.root, { ".claude/skills/nori/SKILL.md": "compiled\n" });
+
+    const config = await adopt(["claude"], [".claude/skills/nori/SKILL.md"]);
+
+    expect(config.skills).toEqual([]);
+    expect(config.problems).toEqual([]);
+  });
+
+  test("takes only the prose outside nori's block in a shared instruction file", async () => {
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md":
+        "my own rules\n\n" +
+        "<!-- BEGIN NORI MANAGED BLOCK: base -->\n" +
+        "compiled text\n" +
+        "<!-- END NORI MANAGED BLOCK: base -->\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.instructions).toBe("my own rules");
+  });
+
+  test("takes no prose from an instruction file that is entirely nori's block", async () => {
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md":
+        "<!-- BEGIN NORI MANAGED BLOCK: base -->\n" +
+        "compiled text\n" +
+        "<!-- END NORI MANAGED BLOCK: base -->\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.instructions).toBeUndefined();
+    expect(config.instructionFiles).toEqual([]);
+  });
+
+  test("refuses to adopt an instruction file whose sentinels are broken, and says so", async () => {
+    // Half a region means nori cannot tell which prose is the user's. Guessing would either drop
+    // the user's text or adopt nori's own, and both are silent losses.
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "my own rules\n<!-- BEGIN NORI MANAGED BLOCK: base -->\ndangling\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.instructions).toBeUndefined();
+    expect(config.problems.join("\n")).toContain("CLAUDE.md");
+  });
+});
+
+describe("content the cache has nowhere to put", () => {
+  test("does not adopt codex subagents, and reports how many were left", async () => {
+    // Codex reads TOML with required keys nori has nowhere to get, which is the same wall the
+    // forward direction hits when it declines to write them.
+    await writeProjectFiles(project.root, {
+      ".codex/agents/explorer.toml": 'name = "explorer"\n',
+      ".codex/agents/planner.toml": 'name = "planner"\n',
+    });
+
+    const config = await adopt(["codex"]);
+
+    expect(config.subagents).toEqual([]);
+    const said = config.problems.join("\n");
+    // A bare "2" would also be satisfied by the digits in a temp path, which every message carries.
+    expect(said).toMatch(/\b2 toml subagents\b/);
+    expect(said).toContain(".codex/agents");
+  });
+
+  test.each([
+    ["mcp servers", ".mcp.json", '{"mcpServers":{}}\n'],
+    ["settings", ".claude/settings.json", '{"hooks":{}}\n'],
+  ])("does not adopt %s, and names the file", async (_label, file, contents) => {
+    await writeProjectFiles(project.root, { [file]: contents });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.problems.join("\n")).toContain(file);
+  });
+});
+
+describe("prose that would mean something different once compiled", () => {
+  test("reports an agent conditional, whose body would be dropped for other agents", async () => {
+    // A block tag has to be alone on its line for the engine to act on it, so the fixture has to
+    // be the multi-line form — the single-line one is text the compiler passes straight through.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "# alpha\n{{#claude}}\nonly for claude\n{{/}}\n",
+    });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.problems.join("\n")).toContain("{{#claude}}");
+  });
+
+  test("says nothing about a name the compiler does not recognise", async () => {
+    // The engine acts on five variable names and on tags naming a known agent, and nothing else.
+    // Warning about every pair of braces makes the report useless on any file about templating.
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Use {{unknown_thing}} freely.\n" });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.problems).toEqual([]);
+  });
+
+  test("says nothing about a marker the author already escaped with backticks", async () => {
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Write `{{skills_dir}}` to mean it.\n" });
+
+    const config = await adopt(["claude"]);
+
+    expect(config.problems).toEqual([]);
+  });
+});

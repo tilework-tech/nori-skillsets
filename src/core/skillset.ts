@@ -30,6 +30,7 @@ import { parseManifest, type Manifest } from "./manifest.js";
 import { validateUnitName } from "./names.js";
 import { skillsetDir, skillsetsDir } from "./paths.js";
 import { nearestMatches } from "./suggest.js";
+import { readTextTree } from "./textTree.js";
 
 export type UnitOrigin = "inlined" | "dependency";
 
@@ -75,18 +76,6 @@ const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 
 const MANIFEST_FILE = "nori.json";
 
-const readBytes = async (file: string): Promise<Buffer | undefined> => {
-  try {
-    return await fs.readFile(file);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") {
-      return undefined;
-    }
-    throw err;
-  }
-};
-
 const readTextFile = async (file: string): Promise<string | undefined> => {
   try {
     return await fs.readFile(file, "utf8");
@@ -120,52 +109,13 @@ const unitDirectories = async (dir: string): Promise<Array<string>> => {
  *
  * `nori.json` is left behind: it describes the unit to nori, and copying it into an agent's skills
  * directory would put a file there that the agent has no use for.
- *
- * Anything that is not a plain, decodable text file is dropped **and named**. Node's recursive
- * `readdir` does not follow directory symlinks, so a link inside a unit cannot pull an unrelated
- * tree in — which is the posture to keep, but silently is the wrong way to keep it: this is content
- * somebody put there for the agent to read.
  */
 const unitFiles = async (
   dir: string,
   label: string,
   problems: Array<string>,
-): Promise<Array<SkillsetFile>> => {
-  const names = await fs.readdir(dir, { recursive: true, withFileTypes: true });
-  const files: Array<SkillsetFile> = [];
-  for (const entry of names) {
-    const absolute = path.join(entry.parentPath, entry.name);
-    const relative = path.relative(dir, absolute).split(path.sep).join("/");
-    if (relative === MANIFEST_FILE) {
-      continue;
-    }
-    if (entry.isSymbolicLink()) {
-      problems.push(
-        `${label}/${relative} is a symlink, which nori does not follow, so it was skipped`,
-      );
-      continue;
-    }
-    if (!entry.isFile()) {
-      continue;
-    }
-    const bytes = await readBytes(absolute);
-    if (bytes === undefined) {
-      continue;
-    }
-    const contents = bytes.toString("utf8");
-    // Compiled output is text end to end, and the writer hashes decoded text. Carrying arbitrary
-    // bytes would replace every invalid sequence with U+FFFD and write a corrupt file that still
-    // looks installed.
-    if (!Buffer.from(contents, "utf8").equals(bytes)) {
-      problems.push(
-        `${label}/${relative} is not text, which nori cannot compile, so it was skipped`,
-      );
-      continue;
-    }
-    files.push({ relative, contents });
-  }
-  return files.sort((left, right) => left.relative.localeCompare(right.relative));
-};
+): Promise<Array<SkillsetFile>> =>
+  readTextTree({ dir, label, problems, accept: (relative) => relative !== MANIFEST_FILE });
 
 /** The version a materialized unit recorded for itself, if it recorded a readable one. */
 const unitVersion = async (
@@ -253,13 +203,7 @@ const readCommands = async (
   root: string,
   problems: Array<string>,
 ): Promise<Array<SkillsetFile>> => {
-  const dir = path.join(root, "commands");
-  const files = await unitFiles(dir, "commands", problems).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT" || err.code === "ENOTDIR") {
-      return [] as Array<SkillsetFile>;
-    }
-    throw err;
-  });
+  const files = await unitFiles(path.join(root, "commands"), "commands", problems);
   return files.filter((file) => file.relative.endsWith(".md"));
 };
 

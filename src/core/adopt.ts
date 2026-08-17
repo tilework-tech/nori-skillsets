@@ -1,0 +1,373 @@
+/**
+ * Reading the agent configuration a project folder already has, per spec §9's `init`.
+ *
+ * This is `compile` run backwards. The forward direction takes one cache entry and fans it out into
+ * every configured target's directories; this takes those directories and folds them back into one
+ * cache entry, so the two have to invert each other exactly — the same `agents.ts` table decides
+ * both, which is what stops them drifting into disagreement about where a skill lives.
+ *
+ * Two rules carry most of the weight:
+ *
+ * **Where to look is a decision, not an observation.** Spec §6.6 forbids inferring which agents are
+ * in play from which directories exist, because `.claude/` existing may be nori's own prior output —
+ * "detection reads its own tail". The targets arrive already chosen, and nothing here looks
+ * anywhere else.
+ *
+ * **What nori already owns is not adoptable.** `owned` is the set of paths the folder's compiled
+ * manifest and ignore block account for. Without it, adopting a folder nori compiled into would
+ * copy nori's own output into a new skillset and then compile it a second time, which is the
+ * doubling §6.3 exists to prevent, reached from the other side.
+ */
+
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { unsupportedCapabilities, type AgentTarget } from "./agents.js";
+import { spliceBlocks } from "./blocks.js";
+import { hashText } from "./digest.js";
+import { templateMarkers } from "./template.js";
+import { readTextTree, type TextFile } from "./textTree.js";
+
+/** A skill or subagent taken out of a project, in the shape the cache stores it. */
+export type AdoptedUnit = { name: string; files: Array<TextFile> };
+
+export type ProjectConfig = {
+  /** The instruction prose, with nori's own managed blocks removed. */
+  instructions: string | undefined;
+  /**
+   * The project-relative instruction files whose prose was taken.
+   *
+   * The caller has to empty every one of them: the prose is compiled straight back into the same
+   * file inside a managed block, so a file left holding it as well would carry it twice.
+   */
+  instructionFiles: Array<string>;
+  skills: Array<AdoptedUnit>;
+  subagents: Array<AdoptedUnit>;
+  commands: Array<TextFile>;
+  /** Where this looked, so a folder with nothing in it can say what was expected. */
+  sources: Array<string>;
+  problems: Array<string>;
+};
+
+export type ReadProjectOptions = {
+  root: string;
+  /** The chosen targets, in the order that decides collisions. */
+  targets: ReadonlyArray<AgentTarget>;
+  /** Project-relative paths nori already accounts for. */
+  owned: ReadonlySet<string>;
+};
+
+const SKILL_ENTRY = "SKILL.md";
+const SUBAGENT_ENTRY = "SUBAGENT.md";
+
+const posix = (...parts: Array<string>): string => parts.join("/");
+
+const readTextFile = async (file: string): Promise<string | undefined> => {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") {
+      return undefined;
+    }
+    throw err;
+  }
+};
+
+const exists = async (file: string): Promise<boolean> =>
+  fs
+    .lstat(file)
+    .then(() => true)
+    .catch(() => false);
+
+/** The immediate subdirectories of a tree, sorted, or none where the tree is not there. */
+const subdirectories = async (dir: string): Promise<Array<string>> => {
+  const entries = await fs
+    .readdir(dir, { withFileTypes: true })
+    .catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "ENOTDIR") {
+        return [];
+      }
+      throw err;
+    });
+  return entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort();
+};
+
+/** What a unit is, as one value, so two copies can be compared without walking them pairwise. */
+const digestOf = (files: ReadonlyArray<TextFile>): string =>
+  hashText(JSON.stringify(files.map((file) => [file.relative, file.contents])));
+
+type Claimed<T> = { value: T; from: string };
+
+/**
+ * Keeps the first target's copy of a name, reporting only a copy that actually differs.
+ *
+ * Byte-identical copies are the ordinary state of a folder compiled for two agents, because nori
+ * wrote both of them, so treating that as a conflict would put a warning on the common case.
+ *
+ * The key is lower-cased. Two names differing only in case cannot coexist on macOS or Windows, so
+ * a cache entry holding both is one that breaks the moment it is copied to either; choosing here is
+ * what keeps the skillset portable, and the choice is reported like any other.
+ */
+const keepFirst = <T>(
+  into: Map<string, Claimed<T>>,
+  key: string,
+  value: T,
+  from: string,
+  differs: (left: T, right: T) => boolean,
+  describe: (from: string, held: string) => string,
+  problems: Array<string>,
+): void => {
+  const held = into.get(key.toLowerCase());
+  if (held === undefined) {
+    into.set(key.toLowerCase(), { value, from });
+    return;
+  }
+  if (differs(held.value, value)) {
+    problems.push(describe(from, held.from));
+  }
+};
+
+const values = <T>(held: Map<string, Claimed<T>>): Array<T> =>
+  [...held.values()].map((one) => one.value);
+
+/** Reads one project directory of units, each a directory holding an entry file. */
+const readUnitDirectories = async (
+  root: string,
+  dir: string,
+  problems: Array<string>,
+  owned: ReadonlySet<string>,
+): Promise<Array<AdoptedUnit>> => {
+  const units: Array<AdoptedUnit> = [];
+  for (const name of await subdirectories(path.join(root, dir))) {
+    const files = await readTextTree({
+      dir: path.join(root, dir, name),
+      label: posix(dir, name),
+      problems,
+      accept: (relative) => !owned.has(posix(dir, name, relative)),
+    });
+    // Nothing left means the unit was entirely nori's own output. There is no degradation to
+    // report, only silence — the alternative is telling the user their compiled skill is damaged.
+    if (files.length === 0) {
+      continue;
+    }
+    if (!files.some((file) => file.relative === SKILL_ENTRY)) {
+      problems.push(`${posix(dir, name)} has no ${SKILL_ENTRY}, so it was skipped`);
+      continue;
+    }
+    units.push({ name, files });
+  }
+  return units;
+};
+
+/**
+ * Reads one project directory of subagents, which the agents file flat as `<name>.md`.
+ *
+ * The name is the file's, because that is what both Claude Code and Cursor treat as the subagent's
+ * identity. Nothing here opens the file to look for a `name:` in its frontmatter, which is also why
+ * this needs no YAML parser: the compile puts the same file back under the same name.
+ *
+ * The walk is recursive because the agents scan recursively, so a subagent somebody filed in a
+ * subfolder is a real one and a one-level read would miss it.
+ */
+const readSubagentFiles = async (
+  root: string,
+  dir: string,
+  problems: Array<string>,
+  owned: ReadonlySet<string>,
+): Promise<Array<AdoptedUnit>> => {
+  const files = await readTextTree({
+    dir: path.join(root, dir),
+    label: dir,
+    problems,
+    accept: (relative) => relative.endsWith(".md") && !owned.has(posix(dir, relative)),
+  });
+  return files.map((file) => ({
+    name: path.basename(file.relative, ".md"),
+    files: [{ relative: SUBAGENT_ENTRY, contents: file.contents }],
+  }));
+};
+
+/** How many entries sit in a directory nori has no way to read. */
+const countEntries = async (dir: string): Promise<number> =>
+  fs
+    .readdir(dir)
+    .then((entries) => entries.length)
+    .catch(() => 0);
+
+export const readProjectConfig = async (options: ReadProjectOptions): Promise<ProjectConfig> => {
+  const { root, targets, owned } = options;
+
+  const problems: Array<string> = [];
+  const sources: Array<string> = [];
+  const skills = new Map<string, Claimed<AdoptedUnit>>();
+  const subagents = new Map<string, Claimed<AdoptedUnit>>();
+  const commands = new Map<string, Claimed<TextFile>>();
+  const instructionFiles: Array<string> = [];
+  const reported = new Set<string>();
+  let instructions: string | undefined;
+  let instructionsFrom: string | undefined;
+
+  const unitDiffers = (left: AdoptedUnit, right: AdoptedUnit): boolean =>
+    digestOf(left.files) !== digestOf(right.files);
+
+  for (const target of targets) {
+    sources.push(target.instructionFile);
+
+    const raw = await readTextFile(path.join(root, target.instructionFile));
+    if (raw !== undefined) {
+      // Splicing nothing in is how the block engine spells "remove every managed region", and it
+      // refuses rather than repairing a file whose sentinels are broken. That refusal has to
+      // propagate: guessing which prose was the user's would either drop their text or adopt
+      // nori's own, and both are silent losses.
+      const stripped = spliceBlocks(raw, [], "html", target.instructionFile);
+      if (!stripped.ok) {
+        problems.push(`${stripped.message}, so its instructions were not adopted`);
+      } else {
+        const prose = stripped.text.trim();
+        if (prose.length > 0) {
+          if (instructions === undefined) {
+            instructions = prose;
+            instructionsFrom = target.instructionFile;
+            instructionFiles.push(target.instructionFile);
+          } else if (prose === instructions) {
+            if (!instructionFiles.includes(target.instructionFile)) {
+              instructionFiles.push(target.instructionFile);
+            }
+          } else {
+            problems.push(
+              `${target.instructionFile} was not adopted, because ${String(instructionsFrom)} ` +
+                "holds different instructions and was read first",
+            );
+          }
+        }
+      }
+    }
+
+    if (target.skillsDir !== null) {
+      sources.push(target.skillsDir);
+      const dir = target.skillsDir;
+      for (const unit of await readUnitDirectories(root, dir, problems, owned)) {
+        keepFirst(
+          skills,
+          unit.name,
+          unit,
+          dir,
+          unitDiffers,
+          (from, held) =>
+            `skill "${unit.name}" differs between ${held} and ${from}; ` +
+            `the copy in ${held} is the one adopted`,
+          problems,
+        );
+      }
+    }
+
+    if (target.subagentsDir !== null) {
+      const dir = target.subagentsDir;
+      // Codex reads TOML with required keys nori has nowhere to get, which is the same wall the
+      // forward direction hits when it declines to write them. Reporting the count is what keeps
+      // that a stated gap rather than a silent one.
+      if (target.subagentFormat !== "markdown") {
+        const count = await countEntries(path.join(root, dir));
+        if (count > 0 && !reported.has(dir)) {
+          reported.add(dir);
+          problems.push(
+            `${dir} holds ${count} ${target.subagentFormat} subagent${count === 1 ? "" : "s"}, ` +
+              "which nori cannot read, so they were not adopted",
+          );
+        }
+      } else {
+        sources.push(dir);
+        for (const unit of await readSubagentFiles(root, dir, problems, owned)) {
+          keepFirst(
+            subagents,
+            unit.name,
+            unit,
+            dir,
+            unitDiffers,
+            (from, held) =>
+              `subagent "${unit.name}" differs between ${held} and ${from}; ` +
+              `the copy in ${held} is the one adopted`,
+            problems,
+          );
+        }
+      }
+    }
+
+    if (target.commandsDir !== null) {
+      sources.push(target.commandsDir);
+      const dir = target.commandsDir;
+      const files = await readTextTree({
+        dir: path.join(root, dir),
+        label: dir,
+        problems,
+        accept: (relative) => relative.endsWith(".md") && !owned.has(posix(dir, relative)),
+      });
+      for (const file of files) {
+        keepFirst(
+          commands,
+          file.relative,
+          file,
+          dir,
+          (left, right) => left.contents !== right.contents,
+          (from, held) =>
+            `command "${file.relative}" differs between ${held} and ${from}; ` +
+            `the copy in ${held} is the one adopted`,
+          problems,
+        );
+      }
+    }
+
+    // A capability with a location in the table but no field in the cache is a gap of adoption's
+    // own, and it is named for the same reason the compile names its own: a target is never told
+    // it lost something, but a user is always told what stayed behind.
+    const unsupported = new Set(unsupportedCapabilities(target));
+    for (const file of [target.mcpFile, target.hooksFile, target.statuslineFile]) {
+      if (file === null || reported.has(file) || unsupported.has("mcp")) {
+        continue;
+      }
+      if (await exists(path.join(root, file))) {
+        reported.add(file);
+        problems.push(`${file} is not something a skillset can carry, so it was not adopted`);
+      }
+    }
+  }
+
+  const adoptedSkills = values(skills);
+  const adoptedSubagents = values(subagents);
+  const adoptedCommands = values(commands);
+
+  // A marker means one thing in a file somebody wrote by hand and another once it is compiled, so
+  // the reader is told before their prose changes under them. Reported, never rewritten: escaping
+  // it here would edit the text on its way into a package they are about to share.
+  const markers = new Set<string>();
+  for (const text of [
+    ...(instructions === undefined ? [] : [instructions]),
+    ...[...adoptedSkills, ...adoptedSubagents].flatMap((unit) =>
+      unit.files.map((file) => file.contents),
+    ),
+    ...adoptedCommands.map((file) => file.contents),
+  ]) {
+    for (const marker of templateMarkers(text)) {
+      markers.add(marker);
+    }
+  }
+  for (const marker of [...markers].sort()) {
+    problems.push(
+      `${marker} is a template marker, so the compiled text will not be what was adopted`,
+    );
+  }
+
+  return {
+    instructions,
+    instructionFiles,
+    skills: adoptedSkills,
+    subagents: adoptedSubagents,
+    commands: adoptedCommands,
+    sources: [...new Set(sources)],
+    problems,
+  };
+};

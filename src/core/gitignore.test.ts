@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { gitignoreBlockBody, isInGitWorkTree } from "./gitignore.js";
+import {
+  gitignoreBlockBody,
+  isInGitWorkTree,
+  ownedFromGitignore,
+  GITIGNORE_BLOCK_NAME,
+} from "./gitignore.js";
 import { makeTmpProject, type TmpProject } from "../testing/tmpHome.js";
 
 let project: TmpProject;
@@ -65,6 +70,47 @@ describe("turning the paths nori owns into ignore entries", () => {
 
   test("has nothing to say when nori owns no files", () => {
     expect(gitignoreBlockBody([])).toBe("");
+  });
+});
+
+describe("reading back the paths an ignore block names", () => {
+  const wrap = (body: string): string =>
+    `# BEGIN NORI MANAGED BLOCK: ${GITIGNORE_BLOCK_NAME}\n` +
+    `${body}\n` +
+    `# END NORI MANAGED BLOCK: ${GITIGNORE_BLOCK_NAME}\n`;
+
+  test.each([
+    [".claude/skills/plan/SKILL.md"],
+    [".claude/commands/say hello.md"],
+    [".claude/skills/a[1]/SKILL.md"],
+    [".claude/skills/star*skill/SKILL.md"],
+    [".claude/skills/who?/SKILL.md"],
+    [".claude/skills/back\\slash/SKILL.md"],
+    [".claude/skills/plan/reading list "],
+  ])("gets %s back out of the block it was written into", (relative) => {
+    // This is the only oracle left when somebody force-adds compiled output and then deletes
+    // `.nori/`. A decoder that disagreed with the encoder would re-adopt nori's own files.
+    expect(ownedFromGitignore(wrap(gitignoreBlockBody([relative])))).toEqual(new Set([relative]));
+  });
+
+  test("reads every entry when the block names several", () => {
+    const paths = [".claude/skills/a/SKILL.md", ".claude/agents/b.md"];
+
+    expect(ownedFromGitignore(wrap(gitignoreBlockBody(paths)))).toEqual(new Set(paths));
+  });
+
+  test("ignores the user's own rules, which sit outside the block", () => {
+    const text = `node_modules/\n*.log\n\n${wrap(gitignoreBlockBody([".claude/skills/a/SKILL.md"]))}`;
+
+    expect(ownedFromGitignore(text)).toEqual(new Set([".claude/skills/a/SKILL.md"]));
+  });
+
+  test("claims nothing rather than throwing when the sentinels are broken", () => {
+    // An advisory oracle must not be able to stop a command. Refusing to adopt because somebody
+    // hand-edited their own `.gitignore` would be the tail wagging the dog.
+    const text = `# BEGIN NORI MANAGED BLOCK: ${GITIGNORE_BLOCK_NAME}\n/.claude/skills/a/SKILL.md\n`;
+
+    expect(ownedFromGitignore(text)).toEqual(new Set());
   });
 });
 
