@@ -1,8 +1,10 @@
 import { Command, CommanderError, Help } from "commander";
 
+import { describeProgram } from "./commandTree.js";
 import { LEARN_MORE, rootHelp } from "./help.js";
 import { sourceFile } from "./sourceLocation.js";
-import { packageVersion } from "../core/pkg.js";
+import { packageBinNames, packageVersion } from "../core/pkg.js";
+import { SHELLS, completionScript } from "../commands/completion.js";
 import {
   configAdd,
   configGet,
@@ -83,7 +85,14 @@ const suggestionsFor = (message: string): Array<string> => {
   return listed === undefined ? [] : listed.split(",").map((candidate) => candidate.trim());
 };
 
-const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
+/**
+ * The whole command tree, freshly built.
+ *
+ * Exported because `completion` generates from what is registered here rather than from a list
+ * typed out beside it — v1's completion had such a list and it had drifted by ten commands. A fresh
+ * `Command` per call is required either way: commander's state is mutable and leaks between parses.
+ */
+export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
   const program = new Command();
 
   program
@@ -193,6 +202,16 @@ const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
       collect(await editOutcome(name, options.project ?? io.cwd, io.env));
     });
 
+  program
+    .command("completion")
+    .description("Print a shell completion script for this CLI")
+    .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/completion")}`)
+    .action((shell: string) => {
+      collect(completionOutcome(shell, program));
+    });
+
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
@@ -262,6 +281,38 @@ const editOutcome = async (
     notes: result.fromStack
       ? [`${result.name} is the last layer compiled into ${root}, so its content wins`]
       : [],
+  };
+};
+
+/**
+ * A completion script, as both prose and JSON.
+ *
+ * stdout is the script and nothing else, so `eval "$(… completion bash)"` evaluates only what was
+ * generated; the install instruction joins the learn-more pointer on stderr, where a command
+ * substitution does not see it.
+ */
+const completionOutcome = (shell: string, program: Command): Outcome => {
+  const result = completionScript({
+    shell,
+    tree: describeProgram(program),
+    binNames: packageBinNames(),
+    version: packageVersion(),
+  });
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/completion"),
+    };
+  }
+  return {
+    ok: true,
+    lines: result.script.split("\n"),
+    data: { shell: result.shell, shells: [...SHELLS], script: result.script },
+    notes: [result.install],
   };
 };
 

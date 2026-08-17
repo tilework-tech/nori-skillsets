@@ -26,6 +26,16 @@ jobs:
       # and build as separate, separately-attributable steps.
       - run: npm ci --ignore-scripts
 
+      # The completion tests run the generated scripts under the shells they were generated for,
+      # and fail rather than skip when one is absent. v1's zsh script was never once syntax-checked
+      # because its only zsh test skipped itself into permanent green.
+      - name: Install the shells the completion tests execute
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          bash --version | head -1
+          zsh --version
+
       - run: npm run lint
 
       - run: npm test
@@ -97,3 +107,5 @@ jobs:
           grep -q '"name":"smoke-unit"' /tmp/list.json
           # The atomic write is the reason for this floor, so prove the manifest really landed.
           test -f "$NORI_HOME/skillsets/smoke-unit/nori.json"
+          # The one output of this CLI that another program executes, so parse it with that program.
+          node dist/cli/bin.js completion bash | bash -n /dev/stdin

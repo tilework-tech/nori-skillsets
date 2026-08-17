@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
+import { SHELLS } from "../commands/completion.js";
 import { configPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
@@ -15,24 +16,7 @@ import {
   type TmpHome,
   type TmpProject,
 } from "../testing/tmpHome.js";
-
-const VERBS = [
-  "new",
-  "list",
-  "dir",
-  "config",
-  "switch",
-  "layer",
-  "unlayer",
-  "clear",
-  "status",
-  "explain",
-  "init",
-  "fork",
-  "edit",
-];
-
-const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
+import { CONFIG_SUBCOMMANDS, VERBS } from "../testing/verbs.js";
 
 /** Parses stdout as a single JSON document. */
 const soleJsonDocument = (result: CliResult): Record<string, unknown> => JSON.parse(result.stdout);
@@ -1300,5 +1284,86 @@ describe("edit", () => {
 
     expect(result.exitCode).toBe(2);
     expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
+describe("completion", () => {
+  test("puts the script on stdout and nothing else, so it can be eval'd", async () => {
+    const result = await runCli(["completion", "bash"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("complete -F");
+    // Anything else on stdout is evaluated too, which is how v1 offered its own error banner as
+    // five completion candidates. The pointer still has to exist — on the other stream.
+    expect(result.stdout).not.toContain("To learn more");
+    expect(result.stderr).toContain("To learn more");
+  });
+
+  test("puts the install instruction where a caller capturing stdout will not eval it", async () => {
+    const result = await runCli(["completion", "zsh"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain("completion zsh");
+    expect(result.stdout).not.toContain("completion zsh >");
+  });
+
+  test("ends the script with exactly one newline, so a redirected file is well formed", async () => {
+    const result = await runCli(["completion", "bash"], tmp.env);
+
+    expect(result.stdout).toContain("_nori_skillsets");
+    expect(result.stdout.endsWith("\n")).toBe(true);
+    expect(result.stdout.endsWith("\n\n")).toBe(false);
+  });
+
+  test("reports the same script under --json as it prints in prose", async () => {
+    const prose = await runCli(["completion", "bash"], tmp.env);
+
+    const json = await runCli(["completion", "bash", "--json"], tmp.env);
+
+    expect(json.exitCode).toBe(0);
+    const data = soleJsonDocument(json).data as Record<string, unknown>;
+    expect(data.script as string).toContain("_nori_skillsets");
+    expect(`${data.script as string}\n`).toBe(prose.stdout);
+  });
+
+  test("names every shell it can generate for, under --json", async () => {
+    const result = await runCli(["completion", "zsh", "--json"], tmp.env);
+
+    const data = soleJsonDocument(result).data as Record<string, unknown>;
+    expect(data.shells).toEqual([...SHELLS]);
+    expect(data.shell).toBe("zsh");
+  });
+
+  test("generates a script in the idiom of the shell that was asked for", async () => {
+    const bash = await runCli(["completion", "bash"], tmp.env);
+    const zsh = await runCli(["completion", "zsh"], tmp.env);
+
+    expect(bash.stdout).toContain("complete -F");
+    expect(bash.stdout).not.toContain("compdef");
+    expect(zsh.stdout).toContain("compdef");
+    expect(zsh.stdout).not.toContain("complete -F");
+  });
+
+  test("reports a shell it cannot generate for as a usage error", async () => {
+    const result = await runCli(["completion", "fish", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.code).toBe("UNKNOWN_SHELL");
+  });
+
+  test("suggests the shell a near miss probably meant", async () => {
+    const result = await runCli(["completion", "bahs", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).suggestions).toContain(
+      "bash",
+    );
+  });
+
+  test("reports a missing shell name as a usage error", async () => {
+    const result = await runCli(["completion"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
   });
 });

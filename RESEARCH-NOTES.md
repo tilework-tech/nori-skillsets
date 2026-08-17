@@ -2410,3 +2410,295 @@ later fallible step.
   field this verb decides against the ecosystem's grain; the rest are `edit`'s job now.
 - **`edit` printing the file contents** (`systemctl cat`'s other half). `status` and `explain` already
   report the compiled side, and the cache side is a directory rather than one file.
+
+---
+
+## 2026-08-17 — Increment 9: `completion`, the last verb that needs no registrar
+
+Spec §9 lists `completion` beside `dir` under **utility** and says nothing else about it. The whole
+design brief is therefore the CLI's own contract plus v1's failures, both of which turned out to say
+a great deal.
+
+### The one fact that reframes the whole verb
+
+**An agent never presses Tab.** It emits a whole command string in one shot, so readline never runs,
+`COMP_WORDS` is never populated, and the completion script is dead code for every invocation the
+meta-skill makes. Worse, agent harnesses run commands through a non-interactive `bash -c`, which
+does not source `~/.bashrc` at all — so even an installed completion is not loaded.
+
+Searching the agent-CLI literature for an argument either way found silence rather than opposition.
+The most substantive piece, [4 Principles for Agent-Facing CLI Design][agentcli], prescribes exactly
+the four things this CLI already does — a structured output contract, `next_actions`, actionable
+errors, and self-description — and **never mentions completion**. Its acceptance test ("could an
+agent use your CLI by just calling it and reading its responses?") is orthogonal to Tab.
+
+So `completion` is shipped as a **human affordance**, stated as one. That is not a reason to skip it
+— spec §9 lists it, a developer installs this from npm into their own shell, and `sks layer <TAB>`
+is worth having — but it _is_ the reason not to spend an agent-facing feature's budget on it. The
+agent-facing analogue of completion already exists and is `nearestMatches` in `src/core/suggest.ts`.
+
+[agentcli]: https://terryli.ai/posts/4-principles-for-agent-facing-cli-design/
+
+### v1's completion, verified line by line, is worse than CURRENT-PROGRESS recorded
+
+The increment-8 note claimed "its command list was hardcoded and had gone stale, omitting `new`,
+`config`, `register` and `upload`, and one of its per-command branches was unreachable because the
+word list never offered the name it matched on." Checked against `~/code/nori/nori-skillsets/`:
+
+- **The staleness is understated.** `bashCompletion.ts:13` hardcodes 22 names; the CLI registers
+  **32** visible commands. Ten are missing, not four: the named `new`, `register`, `upload`,
+  `config`, plus `import-mcp`, `upload-skill`, `download-subagent`, `list-agents`, `list-active`
+  and `current`.
+- **"Unreachable" is the wrong framing.** The orphaned branch is `fork-skillset)`, in _both_
+  generated scripts, and `fork-skillset` is a live **hidden** alias — so typing it by hand does
+  reach the branch. The real defect is its mirror image: the _visible_ name `fork` has no branch at
+  all, so `nori-skillsets fork <TAB>` completes nothing. `clear`, `clear-current` and `syntax` are
+  three more names the word list offers with no branch behind them.
+- **The root cause is three hand-maintained lists** — the bash string, a separately-ordered zsh
+  array with descriptions, and `VISIBLE_SUBCOMMANDS` in the test file — drifting independently. The
+  test that should have caught it, `"should contain all visible subcommand names"`, is a bare
+  `toContain` against the third stale copy, and `fork` passes it as a substring of `fork-skillset)`.
+
+Three further v1 defects worth not reproducing, none of them previously recorded:
+
+- **`log.error` writes to stdout**, not stderr (`@clack/prompts` defaults `output: process.stdout`),
+  so `eval "$(nori-skillsets completion fish)"` evals the error banner. The same bug makes v1's
+  dynamic completion produce five garbage candidates — `│`, `■`, `No`, `skillsets`, `installed.` —
+  on an empty cache, demonstrated end-to-end with a stub binary.
+- **CURRENT-PROGRESS's stated reason for v1's `list` exit code mattering is wrong.** Increment 1
+  recorded that v2's exit-0-on-empty "breaks v1's completion script contract, which treats nonzero
+  as no completions". v1's script never inspects the exit code. The real failure was the stdout
+  pollution above, which `2>/dev/null` cannot suppress. v2's decision is right; the reason recorded
+  for it is not, and is corrected in CURRENT-PROGRESS by this increment.
+- **The callback hardcodes `nori-skillsets`** while registering three bin names, so a user who
+  installed only `sks`, or who runs a build not on `PATH`, gets a silent no-op.
+- **v1's zsh function omits `local context state line; typeset -A opt_args`**, so `_arguments`
+  writes `state` into global scope and a stale value from a previous completion can misfire the
+  `switch`/`unlink` branches. It also emits `#compdef` _and_ a trailing `compdef` with no guard for
+  either install mode.
+
+### `compgen -W` is an eval sink, and this CLI has untrusted data to feed it
+
+The bash manual is explicit that the `-W` wordlist undergoes "brace expansion, tilde expansion,
+parameter and variable expansion, command substitution, and arithmetic expansion." Verified locally
+on bash 5.2.21: `compgen -W '$(id -u > /tmp/PWNED)' -- ""` executes the command.
+
+This is not theoretical for nori. **`cachedNames` returns raw directory names** and does not
+validate them (deliberately — a mistyped name may have meant an entry whose manifest is damaged), so
+a directory named `$(...)` in `~/.nori/skillsets/` is attacker-influenceable input reaching a
+completion script. That is precisely **CVE-2026-25063** (gradle-completion ≤ 9.3.0, CVSS 8.3): a
+Gradle task description containing backticks executed when Tab was pressed in that directory. The
+[fix commit][gradlefix] removed `compgen -W` from the untrusted path rather than escaping into it.
+
+Two adjacent hazards verified locally on the same shell:
+
+- `COMPREPLY=( $(cmd) )` performs **pathname expansion** on the results — a candidate that is
+  literally `*` becomes every file in the directory unless `set -f` is on.
+- A candidate containing a newline cannot survive `compgen`'s line-oriented stdout at all.
+
+**Decision: no `compgen -W` anywhere in the generated bash.** One helper does the prefix match with
+`[[ $candidate == "$cur"* ]]` and appends to `COMPREPLY` directly, which is literal in both operands
+and needs no escaping to be correct. `compgen -d`/`-f` stay, because they are _generators_ rather
+than evaluators of a supplied word list. zsh's `compadd` is likewise literal; `_describe` is not
+(colons separate the description), so the static command list escapes `:` even though no name this
+CLI produces contains one.
+
+[gradlefix]: https://github.com/gradle/gradle-completion/security/advisories/GHSA-qggc-44r3-cjgv
+
+### Static snapshot versus dynamic callback, and why this is a hybrid
+
+The industry has converged on cobra's `__complete`: a hidden subcommand printing `value\tdescription`
+lines plus a trailing `:<directive-bitmask>`, re-invoked on every Tab. kubectl, gh, docker, podman
+and npm all do a version of it, and it makes staleness structurally impossible.
+
+Measured on this machine before choosing (10–20 runs each): a bare `node` process floors at **18 ms**,
+`node` plus `import commander` plus `new Command()` at **24 ms**, `npm completion` at **59 ms**.
+Interactive bash startup is **1.5 ms** empty, **35.0 ms** with `eval "$(node …)"` in the rc file, and
+**1.0 ms** sourcing a pre-generated file.
+
+Neither pure form is right here:
+
+- A **pure callback** pays ~24 ms of Node bootstrap on _every_ Tab, including completing a verb name,
+  and requires a hidden `__complete` command plus a directive bitmask — roughly 300 lines of shell
+  protocol — inside a CLI whose entire design premise is that every command is enumerable and every
+  error names the next action. A hidden verb is the one thing this interface does not have.
+- A **pure snapshot** goes stale on two different clocks. Verbs change on _upgrade_; skillset names
+  change every time somebody runs `new`, `fork` or `init`.
+
+So: **structure static, values dynamic.** The command tree, its flags and its arguments are emitted
+from the live commander tree at generation time, which is correct-by-construction then and stale only
+across an upgrade — the same trade rustup and git make, and the script's header says so and names the
+command to regenerate. The only thing that changes without an upgrade, the skillset list, is fetched
+at completion time by calling back into `list`, whose stdout is already bare names one per line.
+v1 needed `sed 's/ (linked)$//'` for the same call; v2 does not.
+
+No tool found version-stamps and self-invalidates its script. Searched for it specifically; the
+ecosystem bifurcated into callback and "regenerate after upgrade" documentation.
+
+### Deriving the tree: use commander's Help helper, not the raw arrays
+
+Verified against the installed commander 14.0.3 with a synthetic program:
+
+| source                             | what it returns                                          |
+| ---------------------------------- | -------------------------------------------------------- |
+| `program.commands`                 | declaration order, **includes hidden**, **omits `help`** |
+| `helper.visibleCommands(cmd)`      | **excludes hidden**, **includes `help`**                 |
+| `cmd.options`                      | includes `-V, --version`, **omits `-h, --help`**         |
+| `helper.visibleOptions(cmd)`       | includes both                                            |
+| `helper.visibleGlobalOptions(cmd)` | **`[]` unless `showGlobalOptions` is set**               |
+
+`helper.prepareContext({ error: false, helpWidth: 80 })` must run before the `visible*` calls.
+`--help` and the `help` command are **materialized lazily** — `_helpOption` and `_helpCommand` are
+both `undefined` until help is rendered — so walking the raw arrays silently loses them. `help`
+carries one optional argument named `command`.
+
+`visibleGlobalOptions` returning `[]` is _correct_ for this CLI rather than a gap: `enablePositionalOptions()`
+scopes an option after a verb to that verb, which is exactly why every subcommand already declares
+its own `--json`. What `visibleOptions(subcommand)` reports is what that subcommand actually accepts.
+
+Commander itself will never ship this. The maintainer closed #385 ("Not currently planning to build
+tab completion into Commander itself"), #907 ("due to the added complexity and maintenance we would
+be taking on, including reliance on a third party") and #2008 ("I have not seen a currently
+maintained completion library which integrates nicely with Commander"). Grepping the installed
+package for `completion` returns zero hits across `lib/`, `typings/` and the readme.
+
+### Build, not adopt
+
+| package                | last publish   | deps                          | note                                                         |
+| ---------------------- | -------------- | ----------------------------- | ------------------------------------------------------------ |
+| `@bomb.sh/tab`         | 2026-08-04     | none                          | ESM, 124 K, maintainer-referenced — but **v0.0.22**, pre-1.0 |
+| `tabtab`               | **2018-10-06** | pulls **inquirer** at runtime | abandoned                                                    |
+| `@pnpm/tabtab`         | 2024-06-24     | pulls **enquirer**            | 1.1 MB; writes into `~/.bashrc` itself                       |
+| `omelette`             | 2021-09-21     | none                          | 48 K, but also appends to rc files via `fs.appendFileSync`   |
+| `commander-completion` | **2017-11-14** | dead `completion` pkg         | 252 downloads/week                                           |
+
+Every option that writes to a shell rc file is disqualified outright: this CLI's whole discipline is
+that it never mutates a file the user did not name. `@bomb.sh/tab` is the only live candidate and its
+generated output is 103 lines of bash and 220 of zsh — meaning its entire value over hand-rolling is
+the tree walk, which is ~30 lines against a public typed API. A pre-1.0 runtime dependency is a poor
+trade for that, in a package that currently has three production dependencies and none of them new.
+Its architecture is still worth stealing, and was read as the reference for the walk.
+
+### Install, and why there is no `postinstall`
+
+npm has **no `package.json` field for completions** — it has `man` and `directories.man`, and nothing
+analogous. Homebrew does (`bash_completion.install`, `generate_completions_from_executable`), which
+is why brew-installed tools appear to install completion "for free" and npm-installed ones cannot.
+
+A `postinstall` hook is the wrong answer regardless: `--ignore-scripts` silently skips it, pnpm ≥10
+disables postinstall by default, `/etc/bash_completion.d` needs root, guessing between `~/.bashrc`,
+`~/.bash_profile`, `~/.profile` and `~/.zshrc` is a coin flip, and a package that edits shell rc
+files on install is indistinguishable from the Shai-Hulud/`event-stream` shape. Even Homebrew
+declines to touch startup files. So the verb prints to stdout and does nothing else, and the
+install line is documentation — which is what npm, kubectl, gh, docker, rustup and deno all do.
+
+### The three bin names, and reading them rather than typing them
+
+`package.json` maps `nori-skillsets`, `nori-skillset` and `sks` to one script. bash accepts
+`complete -F _fn name1 name2 name3` and normalises it into three entries (verified); zsh's `compdef`
+takes a name list the same way. One function, one registration line, all three names — which is what
+`node --completion-bash` itself does (`complete … node node_g`). The names are read from
+`package.json` at generation time rather than typed into the generator, because v1 typed them and
+that is the same drift class as its command list.
+
+The callback inside the script invokes **`${COMP_WORDS[0]}`** (bash) / **`$words[1]`** (zsh), never a
+literal name. Cobra's comment states the reason exactly: _"Calling ${words[0]} instead of directly gh
+allows handling aliases."_ It also makes a build that is not on `PATH` work, which v1's hardcoding
+broke. Node preserves the invoked name — `process.argv[1]` is the symlink, not its target — so this
+holds for all three bins.
+
+### zsh: one artifact, two install modes
+
+The two modes are genuinely different. A `#compdef foo` file in `$fpath` is autoloaded by `compinit`
+and its _body_ is executed as the completion widget; an `eval`-ed script must call `compdef` itself,
+which **does not exist until `compinit` has run** — the single most-reported failure for
+`eval "$(tool completion zsh)"`. clap's idiom serves both from one file and is the one adopted:
+
+```zsh
+#compdef nori-skillsets nori-skillset sks
+_nori_skillsets() { … }
+if [ "$funcstack[1]" = "_nori_skillsets" ]; then
+  _nori_skillsets "$@"
+else
+  compdef _nori_skillsets nori-skillsets nori-skillset sks
+fi
+```
+
+The `compdef` call is left **unguarded** on purpose. The hardened variant seen in the wild,
+`(( $+functions[compdef] )) && compdef …`, turns "you have not run `compinit`" into a silent no-op;
+`compdef: command not found` is ugly but diagnosable, and it is the error whose fix is one line. The
+printed install note names `autoload -Uz compinit && compinit` for the same reason.
+
+`_arguments` was **not** used. Generating correct `_arguments` specs for a whole tree is where v1's
+zsh script acquired both its global-`state` bug and its divergence from the bash one; walking
+`$words`/`$CURRENT` directly mirrors the bash generator exactly, and `_describe` still gives zsh the
+one thing it has over bash — descriptions next to the candidates.
+
+### Verifying a script the shell will _execute_
+
+The repo has no subprocess tests by policy (`src/testing/docs.md`), with one carve-out already in
+place: `stack.test.ts` shells out to `git` behind `test.skipIf(!gitIsInstalled())`, and its comment
+says why — _"The only test here that can catch a wrong escape: every other one asserts nori's chosen
+encoding against itself."_ A completion script is the same case and more so, since its output is
+`eval`-ed. Three tiers, all verified to work:
+
+1. `bash -n` / `zsh -n` on the emitted text. Catches syntax errors; the cheapest possible check.
+2. Source and drive the function non-interactively, which works and needs no PTY:
+   ```
+   bash --norc -c 'source script; COMP_WORDS=(sks f); COMP_CWORD=1; COMP_LINE="sks f"; COMP_POINT=5
+                   _nori_skillsets sks f sks; printf "%s\n" "${COMPREPLY[@]}"'
+   ```
+   The three positional arguments (`$1` command, `$2` current word, `$3` previous word) must be
+   passed by hand — bash supplies them, a test harness must too.
+3. A full PTY. bash-completion's own suite is pytest + pexpect; zsh's is `Test/comptest` over the
+   `zsh/zpty` module. Both are real harnesses and neither is worth importing here.
+
+**zsh is not installed on this machine and its availability on `ubuntu-latest` was not assumed.** It
+was obtained for this increment by `apt-get download zsh zsh-common` and `dpkg-deb -x` into a temp
+prefix — which works without root, and gives a real 5.9 with `compinit` and `zpty` once
+`module_path` is set _inside_ the script (the `MODULE_PATH` environment variable is **not** imported
+at startup; verified, it silently keeps the compiled-in path). CI installs zsh properly instead.
+
+### Decisions taken for increment 9
+
+- **bash and zsh, not fish.** fish is genuinely the cheapest of the three to emit — one `complete`
+  line per command, native descriptions, `-a '(cmd)'` re-evaluated at completion time — but it would
+  be a third generator that no test on this machine or in CI could execute. Two verified beats three
+  where one is unverifiable. Recorded as an open question with the evidence.
+- **`completion <shell>` positional, kubectl's shape**, not `gh`'s `-s/--shell`. gh's flag form
+  additionally sniffs whether stdout is a TTY and silently defaults to bash when it is not, which is
+  both surprising and untestable, and is interactivity-dependent behaviour this repo's CLI skill
+  forbids outright.
+- **`UNKNOWN_SHELL`, `usage: true`, exit 2**, matching `config`'s `UNKNOWN_KEY` — the accepted set is
+  enumerable before anything runs. A missing shell name is commander's `missingArgument`, already 2.
+- **The script is generated in TypeScript from the tree, not shipped as an `assets/` file.** The
+  meta-skill's asset argument does not transfer: that file is prose that gets compiled into projects
+  unchanged, whereas the whole point here is that the command list is _derived_.
+- **The value-source tables are explicit, and a test makes drift unmergeable.** Argument names cannot
+  decide this — `<name>` means an existing skillset for `edit`/`layer`/`unlayer` and a _new_ one for
+  `new`/`init` and `fork`'s second argument — so a table keyed by command path is unavoidable. v1's
+  defect was not that it had a table; it was that nothing detected the table drifting from the tree.
+  A test walks the real program and fails if any command path, any argument position, or any
+  value-taking option lacks an entry.
+- **stdout carries the script and nothing else**, so `eval "$(…)"` is safe. The existing
+  learn-more pointer and the install note both go to stderr, where `$( )` does not see them.
+
+### Deliberately not adopted
+
+- **A hidden `__complete` subcommand and cobra's directive bitmask.** ~300 lines of shell protocol,
+  ~24 ms of Node on every Tab including verb-name completion, and a hidden verb in an interface whose
+  contract is that everything is enumerable and every error names the next action.
+- **`compgen -W`.** An eval sink with a live CVE and an untrusted input path in this very CLI.
+- **`_init_completion` / `_get_comp_words_by_ref`.** Both come from the bash-completion _package_,
+  not bash, and are absent on macOS and minimal containers. bash-completion 2.12 also renamed the
+  whole API to `_comp_*` and documents that any name containing `__` is private. cobra's "minimal
+  fallback" for macOS still calls `_get_comp_words_by_ref`, so it does not actually remove the
+  dependency.
+- **`_arguments` in the zsh script.** See above; it is where v1's zsh copy diverged from its bash one.
+- **A `postinstall` that installs the script.** Reasons above; every mechanism for it is either
+  disabled by default somewhere common or requires guessing which rc file the user sources.
+- **`@bomb.sh/tab`, `omelette`, `tabtab`.** Pre-1.0, or unmaintained, or writes to rc files, or all
+  three. The tree walk they exist to provide is ~30 lines here.
+- **Completing `--agent=claude` and other `--opt=value` forms.** `COMP_WORDBREAKS` contains `=`, so
+  handling it correctly is the `_get_comp_words_by_ref -n =` dance this script deliberately does not
+  depend on. The space-separated form completes fully; the `=` form falls back to filenames.

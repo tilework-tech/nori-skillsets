@@ -23,11 +23,23 @@ export const installRoot = path.resolve(here, "..");
 /** The directory holding `package.json`, which is one above the compiled tree. */
 export const packageRoot = path.resolve(installRoot, "..");
 
+type PackageManifest = { version: string; bin: Record<string, string> };
+
+const manifest = (): PackageManifest =>
+  JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")) as PackageManifest;
+
 /**
  * The version this package declares.
  *
  * Read at runtime rather than baked in, because the release pipeline rewrites `package.json`
  * at publish time — a hardcoded literal would report the placeholder forever.
  */
-export const packageVersion = (): string =>
-  JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")).version;
+export const packageVersion = (): string => manifest().version;
+
+/**
+ * Every command name this package installs.
+ *
+ * Read rather than typed out for the same reason as the version: v1's completion script had the
+ * three names written into it, which is the drift class that also cost it ten commands.
+ */
+export const packageBinNames = (): Array<string> => Object.keys(manifest().bin);

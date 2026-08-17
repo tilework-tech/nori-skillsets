@@ -35,6 +35,7 @@ npm install -g nori-skillsets
 | `clear`                | Remove the compiled output, keeping the stack that made it   |
 | `status`               | Report what is compiled here, and what has changed since     |
 | `explain <path>`       | Report which layer owns a path, or holds a block inside it   |
+| `completion <shell>`   | Print a shell completion script for bash or zsh              |
 
 Run `nori-skillsets --help` for the full interface, or `nori-skillsets <command> --help` for one
 command's options. Every command accepts `--json`.
@@ -214,6 +215,37 @@ rather than writing files an agent never reads.
 A compile verb's `--agent` flag overrides this setting for one folder and is remembered there, so a
 later `layer` in the same folder keeps compiling for the same targets without changing anything
 machine-wide.
+
+### Completing commands in your shell
+
+`completion` prints a script and nothing else on stdout, so it is safe to capture or redirect. bash
+and zsh are supported.
+
+```bash
+nori-skillsets completion bash > ~/.local/share/bash-completion/completions/nori-skillsets
+# or, in ~/.bashrc:
+eval "$(nori-skillsets completion bash)"
+```
+
+```bash
+nori-skillsets completion zsh > ~/.zsh/completions/_nori-skillsets   # a directory on your fpath
+# or, in ~/.zshrc, in this order:
+autoload -Uz compinit && compinit
+eval "$(nori-skillsets completion zsh)"
+```
+
+The `eval` form registers itself by calling `compdef`, which does not exist until `compinit` has
+run — put the two lines the other way round and zsh says `compdef: command not found` and nothing
+completes. The `fpath` form has no such requirement: `compinit` finds the file itself.
+
+One script serves `nori-skillsets`, `nori-skillset`, and `sks`, and it asks whichever name you
+actually typed, so your own alias works too and so does a build that is not on `PATH`.
+
+**The command list in the script is a snapshot**, taken when you ran the command. The script says so
+in its first lines and names the command that replaces it, so regenerate it after upgrading.
+Skillset names are not baked in: the script runs `list` while you are pressing Tab, so a skillset
+created since works straight away. Nothing a candidate contains is ever handed back to the shell to
+expand — a cache directory named `$(…)` is offered as text, not run.
 
 ## Designed for agents
 

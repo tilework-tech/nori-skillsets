@@ -21,7 +21,7 @@ architecture lives in the `docs.md` noridocs.
 | `edit`                                                      | done (prints a path, no editor) |
 | `login`, `logout`, `search`                                 | not started (needs registrar)   |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
-| `completion`                                                | not started                     |
+| `completion`                                                | done (bash and zsh)             |
 
 ---
 
@@ -71,8 +71,11 @@ verbs that depend on neither the registrar nor the compiler.
   `CARGO_HOME`. v2 ignores the v1 variable, so a stale v1 test env cannot redirect v2 writes.
 - **No client-side migration.** Spec §15 says caches are left alone; v2 starts empty and never
   reads, moves, or deletes `~/.nori/profiles/`.
-- **`list` exits 0 on an empty cache**, where v1 exited 1. "No results" is not an error. This
-  breaks v1's completion script contract, which treats nonzero as "no completions".
+- **`list` exits 0 on an empty cache**, where v1 exited 1. "No results" is not an error. The exit
+  code was never the thing that mattered — v1's completion script does not inspect it at all. What
+  v1 got wrong was the stream: its empty-cache message went to **stdout** (`@clack/prompts`'
+  `log.error` writes there by default), so the `2>/dev/null` in its completion script could not
+  suppress it and five words of prose were offered as skillset candidates.
 - **`new` scaffolds `nori.json` + an empty `AGENTS.md`**, matching spec §2.1's unit tree. v1 wrote
   only `nori.json`.
 - **`--json` is adopted** as the machine-readable spelling, and the **"learn more" pointer goes to
@@ -991,6 +994,151 @@ option stays, and the comment and the noridoc were both rewritten to stop claimi
 
 ---
 
+## Increment 9 — 2026-08-17 — `completion`, the last verb that needs no registrar
+
+Spec §9 lists `completion` beside `dir` under **utility** and says nothing else about it, so the
+brief was the CLI's own contract plus v1's failures — which turned out to say a great deal.
+
+The reframing fact, found before anything was written: **an agent never presses Tab.** It emits a
+whole command line at once, so readline never runs and `COMP_WORDS` is never populated, and agent
+harnesses run commands through a non-interactive `bash -c`, which does not read `~/.bashrc` at all.
+Searching the agent-CLI literature for an argument either way found silence rather than opposition;
+the most substantive piece prescribes exactly the four things this CLI already does and never
+mentions completion. So this ships as a **human affordance and is documented as one**. That is not a
+reason to skip it — §9 lists it, and a developer installs this from npm into their own shell — but it
+is the reason not to spend an agent-facing feature's budget on it.
+
+### Delivered
+
+- **`src/cli/commandTree.ts`** — `describeProgram` walks the live commander tree into plain data.
+  It goes through `createHelp()` + `visibleCommands`/`visibleOptions` rather than the raw
+  `commands`/`options` arrays, which is not interchangeable: the raw arrays include commands the CLI
+  hides and omit both `help` and `-h, --help`, because commander materialises those lazily the first
+  time help is rendered. Commander also adds a `help` under _every_ command with subcommands, so
+  `config help` is in the tree and is completed.
+- **`src/commands/completion.ts`** — the generator, pure and commander-free. It owns the
+  `CommandNode` types, so `cli/` imports them downward and `commands/` still imports nothing from
+  `cli/`. Refuses an unknown shell with `UNKNOWN_SHELL`, `usage: true`, the accepted set in the
+  message and a did-you-mean, matching `config`'s `UNKNOWN_KEY`.
+- **`src/core/pkg.ts`'s `packageBinNames()`** — the three installed names are read from
+  `package.json` rather than typed into the generator. v1 typed them, which is the same drift class
+  that cost its command list ten entries.
+- **`src/cli/run.ts`** — `buildProgram` is now exported, because the generator's input is the tree
+  this CLI registers. stdout is the script and nothing else, so `eval "$(…)"` is safe; the install
+  instruction joins the learn-more pointer on stderr, where a command substitution does not see it.
+- **CI installs zsh**, and the engines-floor smoke run pipes the generated script through `bash -n`.
+- **864 tests**, lint and build clean, and the built CLI smoke-tested end to end: a real cache, a
+  real `sks` on `PATH`, and a real bash completing `sks layer <TAB>` to the two skillsets in it.
+
+### Decisions taken (and what they cost)
+
+- **Structure static, values dynamic — neither of the two industry shapes.** A pure `__complete`
+  callback (cobra's, which kubectl, gh, docker and npm all copy) makes staleness structurally
+  impossible, but it costs ~24 ms of Node bootstrap on _every_ Tab including verb-name completion,
+  and it needs a hidden subcommand plus a directive bitmask — roughly 300 lines of shell protocol —
+  inside a CLI whose contract is that every command is enumerable and every error names the next
+  action. A pure snapshot goes stale on two clocks: verbs change on upgrade, skillset names change
+  every time somebody runs `new`. So the tree is baked in at generation time and the skillset list
+  alone is fetched at completion time. Measured before choosing: bare `node` floors at 18 ms, `node`
+  plus commander at 24 ms, an `eval` line in a bash rc costs 35 ms per shell start against 1 ms for
+  a sourced file. **Cost, stated rather than hidden: `list`'s stdout is now a compatibility surface**
+  — a script already on a user's machine parses it, so changing that format breaks installed scripts.
+- **No `compgen -W`, anywhere, and no `eval`.** The bash manual is explicit that the `-W` word list
+  undergoes command substitution, and it was verified locally that `compgen -W '$(…)'` runs the
+  command. This is not theoretical here: `cachedNames` returns raw directory names and deliberately
+  does not validate them, so a directory named `$(…)` is attacker-influenceable input reaching a
+  completion script. That is CVE-2026-25063 exactly — a Gradle task description containing backticks
+  ran when Tab was pressed in that directory, and the fix removed `compgen -W` rather than escaping
+  into it. Prefix matching is `[[ $candidate == "$cur"* ]]`, literal in both operands. `compgen -d`
+  and `-f` stay, because they _generate_ names rather than evaluating a list they were handed.
+- **The value tables are explicit, and a test makes drift unmergeable.** Argument names cannot decide
+  this — `<name>` is an existing skillset for `edit`, `layer` and `unlayer`, and a _new_ one for
+  `new`, `init` and `fork`'s second argument — so a table keyed by command path is unavoidable. v1's
+  defect was not that it had a table; it was that nothing noticed the table drifting. `unmappedValues`
+  reports every command path, argument slot and value-taking flag the tables miss, and a test asserts
+  it is empty against the real program.
+- **One script, every bin name, and the callback names none of them.** `complete -F _nori_skillsets
+nori-skillsets nori-skillset sks`, and inside it `${COMP_WORDS[0]}` / `$words[1]`. Cobra's comment
+  states the reason exactly: calling the invoked word rather than the tool "allows handling aliases".
+  It also makes a build that is not on `PATH` work, which v1's hardcoded `nori-skillsets` broke.
+- **zsh serves both install modes from one artifact**, with `#compdef` on the first line and clap's
+  `$funcstack[1]` guard at the bottom. **`compdef` is left unguarded on purpose**: the hardened
+  `(( $+functions[compdef] )) && compdef …` form turns "you have not run `compinit`" into a silent
+  no-op, where `compdef: command not found` is ugly but is the error whose fix is one line.
+- **No `_arguments`.** Both shells share one walk. v1 wrote zsh's half against `_arguments` and it
+  acquired a global-`state` bug (it omitted `local context state line`) _and_ a set of branches that
+  had drifted from the bash ones — `clear` was offered by one script and not the other.
+- **bash and zsh, not fish.** fish is genuinely the cheapest of the three to emit and the only one
+  where dynamic completion is a one-liner, but it would be a third generator that neither this
+  machine nor CI could execute, and untested shell that gets `eval`ed is the thing this increment
+  exists to avoid.
+- **`completion <shell>` positional, kubectl's shape**, not `gh`'s `-s/--shell` — which additionally
+  sniffs whether stdout is a TTY and silently defaults to bash when it is not, behaviour this repo's
+  CLI skill forbids outright.
+- **The script is generated in TypeScript rather than shipped from `assets/`.** The meta-skill's
+  asset argument does not transfer: that file is prose compiled into projects unchanged, whereas the
+  whole point here is that the command list is derived.
+
+### v1's completion, verified line by line, is worse than this document recorded
+
+Both claims increment 8 made about it were checked against the v1 source and both were wrong in
+detail; the corrections are in place above.
+
+- The stale command list omits **ten** registered commands, not four.
+- "Unreachable branch" is the wrong framing. The orphaned branch is `fork-skillset)`, and that _is_
+  reachable via a live hidden alias. The real defect is its mirror image: the **visible** `fork` has
+  no branch at all, and `clear`, `clear-current` and `syntax` are offered with none either.
+- Increment 1's stated reason for v1's `list` exit code mattering was wrong. v1's script never
+  inspects it; the real failure was that `@clack/prompts`' `log.error` writes to **stdout**, so
+  `2>/dev/null` could not suppress the empty-cache banner and five words of prose were offered as
+  skillset candidates.
+
+### Caught by the pre-implementation test review
+
+The review found **twelve tests that would have passed against a plausible wrong implementation**,
+and the worst of them is the one this increment was most at risk of repeating:
+
+- **The zsh script had no behavioural coverage at all, and failed open.** `test.skipIf(!zshInstalled)`
+  turns a missing shell into green, and a zsh "script" that was nothing but a comment block listing
+  the command names passed _every_ assertion in the suite. That is v1's defect reproduced exactly —
+  its one zsh test skipped itself into permanent green and its zsh script was never syntax-checked in
+  its whole life. A missing shell is now a **hard failure at import**, CI installs zsh, and a
+  `compadd`-standing-in harness drives the zsh script through the same fifteen cases as bash.
+- **The drift guard was vacuous.** `unmappedValues(realTree())` being empty says nothing if
+  `describeProgram` returns an empty tree. It now asserts the tree contains the CLI's verbs first.
+- **Three tests jointly encoded a `help` grammar the CLI does not have** — commander adds `help`
+  under every parent, and `config help get` is already an asserted-working invocation — which would
+  have pushed the implementation toward a wrong special case in its first hour.
+- **The bash harness never observed the function's exit status or stderr**, so a completion that
+  sprayed `command not found` across the user's prompt would have passed. It now propagates the
+  status and fails on any stderr.
+- **The tests could read the developer's real `~/.nori`.** Anyone who has run `npm link` has a real
+  `sks` on `PATH`; the scripts now run with their own `NORI_HOME`, `HOME` and a narrow `PATH`.
+- **The hostile-payload test could not tell "safe" from "the payload never fired"**, so it now runs a
+  control proving `$(touch …)` is live in that environment before asserting the script did not fire it.
+
+### Caught by the mutation sweep, after the tests were green
+
+Sixteen mutations, three survived the first sweep and all three were genuine test gaps:
+
+- **Never stepping over a flag's value survived**, because the test used `switch [names...]` — a
+  variadic verb, where miscounting the position lands on the same answer. It now uses
+  `fork <source> <name>`, whose second argument means something else.
+- **Offering subcommands at every argument position survived**, because no test typed a word that was
+  not a subcommand at a command that has some. `config bogus <TAB>` now asserts silence.
+- **Dropping zsh's `#compdef` header survived**, because nothing tested the `fpath` install path at
+  all. Two tests were added: the first line names every bin, and sourcing the script really calls
+  `compdef` with the function and all three names.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets completion bash` and `completion zsh` exist, and `--help`'s command list now names
+  them. Nothing else changed shape: this increment adds a verb and touches no other verb's output,
+  exit code or JSON.
+- A user upgrading from v1 keeps whatever v1 completion they installed. The two function names differ
+  (`_nori_skillsets` here, `_nori_skillsets_completions` in v1), so regenerating and re-sourcing
+  replaces the registration cleanly.
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -1124,12 +1272,15 @@ complete, which is the standalone-tool claim §0 makes as a design goal rather t
 
 `completion` is the last one, and it is a different shape from everything built so far — generating
 shell scripts rather than reading and writing files. v1's is the cautionary tale worth reading
-first: its command list was hardcoded and had gone stale, omitting `new`, `config`, `register` and
-`upload`, and one of its per-command branches was unreachable because the word list never offered
-the name it matched on. v2's root help derives its command list from what is registered, and the
-same discipline is what `completion` needs. Its one genuinely useful dynamic completion — skillset
-names for `switch`, `layer`, `unlayer`, `fork` and `edit` — is already served by `list` printing
-bare names one per line, where v1's needed a `sed` to strip a ` (linked)` suffix.
+first: its command list was hardcoded and had gone stale, omitting ten registered commands (`new`,
+`config`, `register`, `upload`, `import-mcp`, `upload-skill`, `download-subagent`, `list-agents`,
+`list-active`, `current`), and its per-command branches had drifted the other way too — the
+**visible** name `fork` has no branch at all, so `fork <TAB>` completes nothing, and `clear`,
+`clear-current` and `syntax` are likewise offered with no branch behind them. v2's root help
+derives its command list from what is registered, and the same discipline is what `completion`
+needs. Its one genuinely useful dynamic completion — skillset names for `switch`, `layer`,
+`unlayer`, `fork` and `edit` — is already served by `list` printing bare names one per line, where
+v1's needed a `sed` to strip a ` (linked)` suffix. **Built in increment 9.**
 
 `download` remains the first thing that needs the registrar, and it is what makes materialized
 dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
@@ -1192,3 +1343,35 @@ Added by increment 8:
     `mkdir` claim, so a concurrent reader can see a partial entry. Go hit this and answered with a
     `.partial` sentinel after backing out temp-dir-then-rename over a Windows failure. Nothing in
     this client reads the cache while writing it, so it is deferred to whichever verb first does.
+
+Added by increment 9:
+
+29. **Should `list`'s stdout become a stated, versioned contract?** It has been "bare names, one per
+    line, problems to stderr" since increment 1, but as of this increment a generated completion
+    script on a user's machine _parses_ it — and that script may be years older than the CLI it is
+    parsing. Nothing marks the format as load-bearing at the point where somebody would change it.
+    The cheap answer is a comment plus the test that now pins it; the real answer, if `list` ever
+    needs to say more, is a separate machine-shaped verb rather than a change to this one.
+30. **Should fish be supported?** It is the _cheapest_ of the three shells to emit — one `complete`
+    line per command, native descriptions, and `-a '(cmd)'` re-evaluated at completion time, so the
+    dynamic half is a one-liner. It was declined only because neither this machine nor CI could
+    execute it, which is a statement about the test rig rather than about fish. Revisit by installing
+    fish in CI first and generating second, in that order.
+31. **Should the zsh script carry descriptions?** zsh's one real advantage over bash here is showing
+    a description beside each candidate, and `_describe` is the one-line way to do it. It was dropped
+    so that both generators share one walk and one funnel (`compadd --`), which also removed
+    `_describe`'s colon-escaping requirement entirely. `compadd -d` would restore descriptions
+    without reintroducing `_describe`; it needs a parallel array and a test harness that reads it.
+32. **Should `config set agents --value <TAB>` offer the agent names?** It offers nothing today,
+    because `--value` is generic across config keys and the key is a positional argument the flag
+    cannot see. Getting it right means keying option values by command path _and_ by the argument
+    already typed — real machinery for a CLI that currently has exactly one config key.
+33. **A cache directory name containing a newline cannot survive the callback.** The script reads
+    `list` line by line, so such a name arrives as two candidates. No line-oriented protocol can do
+    better; a NUL-separated one could, and that is a change to `list`, not to the script. Filed here
+    because it is the one input class the security tests do _not_ fully handle.
+34. **Should the "what is valid here" oracle exist as a verb?** The completion engine answers "given
+    the words so far, what may come next", and that is exactly the machine-readable command index the
+    agent-CLI literature recommends in place of completion. It exists here only as generated shell.
+    Exposing it — as `--json` over the command tree, or a `schema` verb — would give an agent the
+    thing completion gives a human, and would make `config`'s declined `schema` subcommand (question 6) a special case of one general answer.
