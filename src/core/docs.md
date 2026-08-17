@@ -5,6 +5,7 @@ Path: @/src/core
 ### Overview
 
 - The bottom layer: where nori keeps things on disk, what a `nori.json` is allowed to say, what a unit may be named, which agents exist and what each of them can actually hold, how files are read and written safely — and the whole compile pipeline, from reading a cache entry into memory through resolving its templates to writing the result into a project without destroying anything the user owns.
+- It also holds the two passes that hang off that pipeline: a **read-only** one that re-checks everything the compiled manifest claims without touching a byte, and a **reverse** one that folds the agent configuration a project already has back into a single cache entry.
 - Pure logic with no CLI awareness — no argv, no streams, no exit codes. Every function either returns a value or a result object; only genuinely exceptional conditions throw.
 - Imports nothing from `commands/` or `cli/`. This is the invariant that keeps the whole tree testable in-process.
 
@@ -12,38 +13,48 @@ Path: @/src/core
 
 - [paths.ts](paths.ts) is the single seam for "where does nori keep things," and it answers for **two** roots: machine state (cache plus settings) resolved from `NORI_HOME`, and per-project compiled state resolved from an explicit project root. The second deliberately takes no `env` — see Things to Know.
 - **Two different things are called a manifest, and the docs must not blur them.** [manifest.ts](manifest.ts) is the schema for a unit's _hand-written_ `nori.json` (spec §3.1), validated on the write path by `new` and on the read path by `list` and by [skillset.ts](skillset.ts). [compiled.ts](compiled.ts) is the _compiled_ manifest (spec §3.4) that nori writes into a project folder to record what it put there. They share no schema, no location, and no failure posture.
-- **The compile pipeline is four modules with one direction of flow and exactly one caller.** [skillset.ts](skillset.ts) reads a cache entry into an in-memory IR, [compile.ts](compile.ts) merges an ordered stack of those into a desired state, [template.ts](template.ts) resolves the agent-neutral markers inside it, and [output.ts](output.ts) is the only module in the repo that writes compiled output into a user's project. [commands/stack.ts](../commands/stack.ts) is the sole caller of the first, second and fourth.
-- Only `output.ts` touches the project filesystem; `compile.ts` and `template.ts` are pure functions of their arguments, so the whole of spec §6's merge semantics is testable without a temp directory.
-- [blocks.ts](blocks.ts) is pure string-to-string and touches no filesystem, so the entire sentinel/splice contract is testable in isolation. `output.ts` is its only production consumer.
-- [agents.ts](agents.ts) is the capability table the compile pipeline is gated on: it decides which paths a target reads, which content it cannot hold, and which template variables have an answer. Spec §6.6 requires the target list itself to be an explicit stored choice rather than something inferred from which dot-directories a project happens to have.
+- **The forward compile pipeline is four modules with one direction of flow.** [skillset.ts](skillset.ts) reads a cache entry into an in-memory IR, [compile.ts](compile.ts) merges an ordered stack of those into a desired state, [template.ts](template.ts) resolves the agent-neutral markers inside it, and [output.ts](output.ts) is the only module in the repo that writes compiled output into a user's project. [commands/stack.ts](../commands/stack.ts) is the caller that sequences all four; [commands/init.ts](../commands/init.ts) reaches the same sequence through it.
+- **The reverse direction inverts the same table.** [adopt.ts](adopt.ts) reads a project's instruction file, skills, subagents and commands out of the per-target locations in [agents.ts](agents.ts) and folds them into one cache entry's worth of material, so `init` is `compile` run backwards. Both directions consult the same agent table, which is what stops them disagreeing about where a skill lives. [textTree.ts](textTree.ts) is the shared "every text file under a directory" reader that `skillset.ts` and `adopt.ts` both use, extracted precisely so the cache reader and the adopter cannot drift apart about what a unit contains.
+- **The read-only direction is [drift.ts](drift.ts)**, which loads the compiled manifest and re-checks every claim against the disk using the same helpers `output.ts` uses. [commands/inspect.ts](../commands/inspect.ts) is its consumer. It deliberately does not recompile: a folder has to stay inspectable after its cached skillsets are gone, so the answer must depend only on state the folder itself holds.
+- **[digest.ts](digest.ts) is the single answer to "is this file still what nori wrote."** Hashing and the read-a-path-or-say-why primitive live there so the writer and the inspector cannot diverge — an inspection that disagreed with the compiler would be believed and be wrong.
+- Only `output.ts`, `drift.ts` and `adopt.ts` touch the project filesystem, and of those only `output.ts` writes; `compile.ts` and `template.ts` are pure functions of their arguments, so the whole of spec §6's merge semantics is testable without a temp directory.
+- [blocks.ts](blocks.ts) is pure string-to-string and touches no filesystem, so the entire sentinel/splice contract is testable in isolation. `output.ts`, `drift.ts`, `adopt.ts` and [gitignore.ts](gitignore.ts) are its production consumers.
+- [gitignore.ts](gitignore.ts) owns nori's block in the project's own committed `.gitignore` — the one file nori writes into that the user commits — plus the git-work-tree probe that decides whether to write it at all, and the decoder that reads owned paths back out of it.
+- [agents.ts](agents.ts) is the capability table the compile pipeline is gated on: it decides which paths a target reads, which content it cannot hold, and which template variables have an answer. Spec §6.6 requires the target list itself to be an explicit stored choice rather than something inferred from which dot-directories a project happens to have — and adoption obeys the same rule, taking its targets as an argument rather than looking at which directories exist.
 - [names.ts](names.ts) governs the identity of a unit, because the name _becomes_ a directory name in the cache **and** a layer name inside a managed-block sentinel. [fsutil.ts](fsutil.ts) owns every whole-file write in the repo. [suggest.ts](suggest.ts) covers the near-miss cases commander cannot see — an unknown skillset name reaching `readSkillset` is a _value_, which the parser never gets to inspect.
 
 ```
-   commands/stack.ts        switch · layer · unlayer · clear
-           │
-           │ readSkillset(name, env)      once per layer, earliest first
-           ▼
-   core/skillset.ts    ~/.nori/skillsets/<name>/ ──► in-memory IR
-           │
-           │ compile({ root, layers, agents, strict })
-           ▼
-   core/compile.ts ───────────────► core/template.ts
-   selection, path grouping,        {{#claude}}…{{/}}, {{skills_dir}},
-   capability gaps, report          expanded per audience
-           │
-           │ ApplyRequest { files, blocks, layers, agents, selected }
-           ▼
-   core/output.ts      the only writer into a user's project
-    │           │              │
-    ▼           ▼              ▼
- blocks.ts   compiled.ts    fsutil.ts
- sentinels,  <project>/     temp file + rename
- fence scan, .nori/manifest (writeTextAtomic)
- splice      + .gitignore "*"
-    │           │              │
-    └───────────┴──────────────┘
-                ▼
-          core/paths.ts   containment + location
+ commands/init.ts       commands/stack.ts          commands/inspect.ts
+ adopt then compile     switch·layer·unlayer·clear  status · explain
+        │                       │                          │
+        │ readProjectConfig     │ readSkillset(name, env)   │ inspectCompiled(root)
+        ▼                       ▼                          ▼
+ core/adopt.ts           core/skillset.ts            core/drift.ts
+ project dirs ──► IR     cache entry ──► IR          manifest claims vs disk
+        │  (agents.ts inverted)  │                          │  writes nothing
+        │  └► core/textTree.ts ◄─┘                          │
+        │                       │ compile({ root, layers, agents,
+        │                       │           strict, inGitWorkTree })
+        │                       ▼
+        │               core/compile.ts ─────► core/template.ts
+        │               selection, grouping,   {{#claude}}…{{/}}, {{skills_dir}}
+        │               capability gaps,       expanded per audience
+        │               §6.3 ignore block ◄─── core/gitignore.ts
+        │                       │
+        │  ApplyRequest { files, blocks, layers, agents, selected, adopt }
+        └───────────────────────┼──────────────────────────┐
+                                ▼                          │
+                   core/output.ts   the only writer        │
+                    │        │        into a project       │
+                    ▼        ▼        ▼                    ▼
+              blocks.ts  compiled.ts  fsutil.ts      core/digest.ts
+              sentinels, <project>/   temp file +    sha256 over CRLF-
+              fence scan .nori/       rename         normalised bytes,
+              splice     manifest     (atomic)       readPath
+                    │        │        │                    │
+                    └────────┴────────┴────────────────────┘
+                                ▼
+                        core/paths.ts   containment + location
 ```
 
 ### Core Implementation
@@ -66,7 +77,7 @@ Path: @/src/core
 
   **Damage degrades a unit but refuses a skillset.** A skill directory with no `SKILL.md`, a materialized unit whose `nori.json` is unreadable, and a second instruction file sitting unused all become entries in `problems` while the rest of the read succeeds (Principle 7). A damaged `nori.json` on the skillset _itself_ is a typed refusal — the compiled manifest records a layer's version, so a layer that cannot say what version it is has nothing to record. An authored (inlined) unit wins a name collision against a materialized one, since authoring is the more specific statement of intent than depending.
 
-  **Anything the reader drops from a unit is dropped _and named_.** A symlink inside a unit is not followed — node's recursive `readdir` does not descend one, so a link cannot pull an unrelated tree into a compile, and that posture stays — but it is reported rather than vanishing, because it is content somebody deliberately put there for an agent to read. A file that is not valid UTF-8 is skipped for a harder reason: compiled output is text end to end and the writer hashes decoded text, so carrying the bytes through would substitute U+FFFD for every invalid sequence and write a corrupt file that still looks installed. Validity is decided by re-encoding the decoded string and comparing it to the bytes read.
+  **Anything the reader drops from a unit is dropped _and named_, and the rule lives in [textTree.ts](textTree.ts) so both readers share it.** A symlink inside a unit is not followed — node's recursive `readdir` does not descend one, so a link cannot pull an unrelated tree into a compile, and that posture stays — but it is reported rather than vanishing, because it is content somebody deliberately put there for an agent to read. A file that is not valid UTF-8 is skipped for a harder reason: compiled output is text end to end and the writer hashes decoded text, so carrying the bytes through would substitute U+FFFD for every invalid sequence and write a corrupt file that still looks installed. Validity is decided by re-encoding the decoded string and comparing it to the bytes read. The optional `accept` predicate is how a caller drops files with nothing said at all — the cache reader uses it to leave `nori.json` behind, the adopter to skip paths nori already owns.
 
 - **Templating happens against an _audience_, not an agent.** `expandTemplate` resolves block conditionals (`{{#claude}}…{{else codex}}…{{else}}…{{/}}`), inline ones (`{{claude X}}{{codex Y}}`), negation (`{{^claude}}`), and a closed set of five path variables (`skills_dir`, `subagents_dir`, `commands_dir`, `project_dir`, `skillsets_dir`) against the set of agents that read the file being produced — Codex and Cursor share a root `AGENTS.md`, so a shared file has two readers and no branch of it can be delivered to one alone. Source order decides when several readers match. A variable the audience has no single answer for expands to nothing and is reported, never to a plausible-looking path the agent never opens. A variable that _has_ a value is substituted through a **function** replacement, because a path is data and not a pattern: passed as a replacement string, a directory legitimately named `p$&6` would expand `$&` against the match and put the marker back into the file it was meant to replace.
 - **Merging a stack is two rules, split by what carries a version.** `compile` walks the layers earliest-first and resolves each name once:
@@ -79,7 +90,26 @@ Path: @/src/core
 
   Every collision is reported naming **both** layers rather than only the path, and `--strict` turns any collision into a refusal instead of a choice. The losing floor goes into the compiled manifest's `selected` map because it cannot be reconstructed afterwards.
 
-- **Output is grouped by path before anything is expanded**, so a file two agents both read is produced once, for both of them — two blocks carrying the same layer name in one file is a state the block engine refuses outright. Instruction text becomes one `html` managed block per (file, layer), never one per agent, with the layer's version in the block body; the `hash` style exists in [blocks.ts](blocks.ts) for the `.gitignore` case but nothing computes such a block yet. A capability gap is reported per target and only for content that exists, so a target is never told it lost something no layer was carrying. `describeReport` renders collisions, contested selections, gaps and layer problems into the lines the CLI prints.
+- **Output is grouped by path before anything is expanded**, so a file two agents both read is produced once, for both of them — two blocks carrying the same layer name in one file is a state the block engine refuses outright. Instruction text becomes one `html` managed block per (file, layer), never one per agent, with the layer's version in the block body. A capability gap is reported per target and only for content that exists, so a target is never told it lost something no layer was carrying. `describeReport` renders collisions, contested selections, gaps and layer problems into the lines the CLI prints.
+- **The `.gitignore` block is the one thing nori writes into a file the user commits, so its rules are narrow.** `compile` emits a single `hash`-style block named `compiled-output` — the one block name that is not a layer name — holding one entry per path nori owns **outright**. Files nori merely holds a _block_ in are never listed: ignoring `CLAUDE.md` because nori wrote part of it would take the user's own prose out of their repository. `.nori/` is absent too, since it ignores itself from the inside. Entries are anchored with a leading slash and have glob characters and a trailing space escaped, because an unanchored pattern also matches a namesake in a subdirectory the user does track, and git reads `[`, `*`, `?` and `\` as patterns. **Never a directory pattern**: git cannot re-include anything beneath an excluded directory, so `/.claude/` would make a hand-written skill permanently uncommittable — the loss spec §6.3 exists to prevent, reached from the other side. The list is sorted across the whole compile rather than grouped per layer, so reordering the stack does not churn a file the user reviews. Whether the block is written at all is decided by `isInGitWorkTree`, passed into `compile` as an argument because that module touches no filesystem; a project outside a work tree gets a reported problem instead of a block.
+- **`ownedFromGitignore` is the inverse of the entry encoder, and the two must agree exactly.** It is the only record of what nori owned that survives a fresh clone of a repository whose compiled output was force-added, because the compiled manifest lives under an uncommitted `.nori/`. `init` reads it so a second adoption in such a folder cannot copy nori's own output into a new skillset. Every failure is silence rather than an error — a hand edit that breaks the sentinels must not stop a command that never needed the answer to be complete.
+- **`inspectCompiled` re-checks claims and classifies each into one mutually exclusive state.** Words rather than a positional column string like rpm's `S.5....T.`, because those nine checks are independent and can fail together while these cannot. Each name is the observation of the state that would produce the matching refusal:
+
+  | state        | a claimed file               | a claimed block                     |
+  | ------------ | ---------------------------- | ----------------------------------- |
+  | `unchanged`  | bytes hash to the record     | canonical body hashes to the record |
+  | `edited`     | would refuse `PATH_MODIFIED` | would refuse `BLOCK_MODIFIED`       |
+  | `missing`    | nothing at the path          | file is there, that block is not    |
+  | `unmanaged`  | n/a                          | a block on disk nobody claims       |
+  | `unreadable` | a directory at the path      | sentinels no longer parse           |
+
+  A block nobody claims is reported rather than passed over, for the same reason the writer refuses one: the manifest is gitignored and the instruction file is not, so a colleague's fresh clone has every block present and no claim for any of them, and that is exactly the state that must never read clean.
+
+- **Adoption reads only where it was told to look, and never takes what nori already owns.** `readProjectConfig` takes the chosen targets and a set of project-relative paths nori accounts for, walks each target's instruction file, skills, subagents and commands directories, and returns one cache entry's worth of material plus the list of instruction files whose prose it took. `owned` is what stops adopting a folder nori compiled into from copying nori's own output into a new skillset and then compiling it a second time. A unit directory left with no files after that filter is skipped in silence — there is no degradation to report, and the alternative is telling the user their compiled skill is damaged.
+
+  **Collisions between two targets' copies of one name are resolved first-configured-wins and reported — unless the copies are identical.** Byte-identical copies are the ordinary state of a folder compiled for two agents, so treating that as a conflict would put a warning on the common case. The comparison key is **lower-cased**, because two names differing only in case cannot coexist on macOS or Windows and a cache entry holding both breaks the moment it is copied to either. Subagent identity is the _filename_, not a `name:` in frontmatter, which is why adoption needs no YAML parser. What a skillset cannot carry is named rather than dropped quietly: Codex's TOML subagents, MCP files, hooks and statusline.
+
+- **`templateMarkers` reports adopted prose the compiler would rewrite.** It returns the distinct markers expansion would act on — resolvable conditionals, inline tags and the five path variables — honouring the same backtick escape, and lives in [template.ts](template.ts) rather than in the adopter so "what the engine acts on" is stated once. A second scan with its own idea of the syntax would either warn about text the compiler ignores or stay silent about text it rewrites. Markers are reported, never escaped: rewriting them would edit the text on its way into a package the user is about to share.
 - **The agent table is a row per target** carrying project-relative locations for the instruction file, skills, subagents plus their on-disk format, commands, MCP, hooks, and statusline. `findAgent` returns `undefined` for a name it does not know, and `unsupportedCapabilities` _derives_ the gap list by asking each slot whether it is `null` — there is no second list to forget to update.
 
   |          | instruction file | skills           | subagents                   | commands           |
@@ -89,7 +119,7 @@ Path: @/src/core
   | `cursor` | `AGENTS.md`      | `.cursor/skills` | `.cursor/agents` (markdown) | none               |
 
 - **Config load and save, and atomic writes.** `loadConfig` maps an absent file to an empty config with no problems (a first run is not a fault), maps unreadable / unparseable / schema-invalid to a typed failure naming the file, and carries `problems` for stored values this version does not recognise. `writeTextAtomic` resolves a symlinked destination to the file it names, renders to a randomized dot-prefixed temp file **in the same directory** (a cross-filesystem rename fails `EXDEV`), writes with `flush: true`, then renames over the target, removing the temp file and rethrowing against the caller's path on any failure. Because every individual write is all-or-nothing, a crash part way through a set of files leaves each one entirely old or entirely new — which is what makes a journal unnecessary for the compile pipeline. The **async** `writeFile` is load-bearing: the sync one silently drops `flush` when handed a string.
-- **Managed blocks are a pure text transform.** `parseBlocks` reads back what a file holds; `spliceBlocks` rewrites nori's region to hold exactly the desired blocks in the order given, refusing a layer name that is empty or carries whitespace because a sentinel pattern stops at whitespace and such a block could never be read back. Both work on a line array where each line carries its own ending, so copied-through lines keep their original bytes and newly written lines take the file's _dominant_ ending. Sentinels are matched anchored at column zero across the whole line, in one of two styles:
+- **Managed blocks are a pure text transform.** `parseBlocks` reads back what a file holds; `spliceBlocks` rewrites nori's region to hold exactly the desired blocks in the order given, refusing a layer name that is empty or carries whitespace because a sentinel pattern stops at whitespace and such a block could never be read back. **The reader refuses everything the writer would**, interleaved user prose included — a reader that was more permissive would call a file healthy right up until the next compile refused it, which is the one thing an inspection verb must not do. Both work on a line array where each line carries its own ending, so copied-through lines keep their original bytes and newly written lines take the file's _dominant_ ending. Sentinels are matched anchored at column zero across the whole line, in one of two styles:
 
   | style  | used for                 | begin sentinel                               |
   | ------ | ------------------------ | -------------------------------------------- |
@@ -115,7 +145,9 @@ Path: @/src/core
 
   Refusals are per-path and never abort the run — `git checkout`'s all-or-nothing posture would let one edited skill block every other layer from updating, and each refusal already leaves the user's bytes in place. Each carries a code naming the reason (the path escapes the project, it exists but nori never wrote it, it was edited since nori wrote it, and so on), with per-block equivalents for the shared-file cases and the block parser's own failures passed straight through.
 
-  **Content is hashed as sha256 over bytes with CRLF collapsed to LF.** Normalising first means a `core.autocrlf` flip or a Windows checkout is not mistaken for an edit; hashing _bytes_ rather than a decoded string means invalid UTF-8 in a damaged file is not laundered through U+FFFD into something that re-encodes as unmodified. sha256 rather than md5 because the protected files _are_ the agent's instructions, which makes this a prompt-injection boundary. Directories are never recorded (pip's `RECORD` precedent); instead the prune walks only the ancestors of paths actually deleted, deepest first, strictly inside the project root, and decides emptiness by classifying `rmdir`'s errno rather than by a `readdir` pre-check that only adds a race window.
+  **`ApplyRequest.adopt` is the one exception to "an existing unclaimed path is refused."** With it set, such a path is CLAIMED instead of refused — but only when its bytes already hash to exactly what nori was about to write, so the branch provably cannot reach a write and "adoption destroys nothing" is a property of the condition rather than a promise. `init` is the only caller. As a general rule it would be wrong: a hand-written skill that happened to match one in a skillset would be claimed by an ordinary `switch` and deleted by the `clear` after it.
+
+  **Content is hashed as sha256 over bytes with CRLF collapsed to LF**, in [digest.ts](digest.ts), which both the writer and the inspector call. Normalising first means a `core.autocrlf` flip or a Windows checkout is not mistaken for an edit; hashing _bytes_ rather than a decoded string means invalid UTF-8 in a damaged file is not laundered through U+FFFD into something that re-encodes as unmodified. sha256 rather than md5 because the protected files _are_ the agent's instructions, which makes this a prompt-injection boundary. Directories are never recorded (pip's `RECORD` precedent); instead the prune walks only the ancestors of paths actually deleted, deepest first, strictly inside the project root, and decides emptiness by classifying `rmdir`'s errno rather than by a `readdir` pre-check that only adds a race window.
 
 ### Things to Know
 
@@ -132,6 +164,9 @@ Path: @/src/core
 - **Removal is `unlink`, never `fs.rm({ recursive: true })`, and it `lstat`s first.** A recorded path that has since become a directory must be refused, not recursively deleted along with whatever the user put inside it. A path that has become a **symlink** is refused too, and for the opposite reason: the writer deliberately follows a link to what it names, so nori's content is in the target. A shared file is deleted when removing nori's blocks leaves it empty — decided from the resulting text rather than from a stored "nori created this" flag.
 - **The manifest is written last, and the loss is chosen rather than avoided.** Manifest-first would leave it claiming digests for content never written, so the next run reports drift the user did not cause; false drift is the worse failure, because spurious prompts are what teach people to reach for a force flag. Manifest-last leaves an orphaned file, which folds into the "something that is not mine is here" refusal that has to exist anyway. Hashing is a text-only rule: LF normalisation would be wrong for binary assets, and the writer takes `string` contents only, so that question is deferred rather than answered.
 - **A file nori cannot understand is never auto-reset or backed up** — not `config.json`, not the compiled manifest. For the compiled manifest the consequence is stronger: an unreadable one aborts the whole run before any write. There is also no lock around read-modify-write anywhere; atomic rename prevents a torn file, not a lost update.
+- **`isInGitWorkTree` walks up looking for a `.git` entry of _any_ kind, not a directory.** In every linked worktree and every submodule `.git` is a **file** holding `gitdir: <path>`, so an `isDirectory()` test would have quietly turned the ignore block off for everyone working in a worktree. It is a walk rather than `git rev-parse` because this CLI runs no subprocesses; the case it does not detect — a `GIT_WORK_TREE` pointing at a directory with no `.git` of its own — is recorded rather than hidden.
+- **The `.gitignore` entry encoder and decoder are a matched pair, and drift between them is a data-loss bug.** The decoder is how `init` learns what nori owns in a clone with no `.nori/`; a decoder that disagreed with the encoder would let nori adopt its own compiled output back into a new skillset. Escaping was verified against git 2.43.0, where an unescaped `/d/a[1].md` leaves `d/a[1].md` tracked and silently ignores `d/a1.md` instead — wrong in both directions at once.
+- **Inspection never recompiles and never writes.** `inspectCompiled` answers only from the manifest and the disk, so a folder stays inspectable after its cached skillsets have been deleted, and so a read-only verb cannot turn "never compiled here" into "an empty stack was chosen here" — the distinction `switch` with no arguments depends on. Claims are visited in manifest order, which is compile order, so a shared file's blocks come back in stack order.
 - **A `null` in the agent table means "this agent has no such concept," never "nobody filled it in."** Codex and Cursor have no project-level custom slash commands, so writing command files for them would be writing files nothing reads — exactly the silent degradation spec §6.6 forbids. A subagent directory that reads TOML is the case a location alone cannot express, so `compile` treats a non-markdown `subagentFormat` as a gap of its own. Value validation is deliberately absent from the config schema: whether a value names a known agent is checked at the write boundary in [commands/config.ts](../commands/config.ts).
 - `semver.valid(s) === s` is the whole exact-version rule; a truthiness check silently re-introduces normalization. `noriHome` intentionally ignores v1's `NORI_GLOBAL_CONFIG`. `readJsonFile` keeps `absent`, `unreadable` and `unparseable` separate because a directory scan needs them separate — only `ENOENT` maps to `absent`, and returning rather than throwing is what stops one root-owned entry from aborting an entire `list` or degrading more than one unit of a skillset.
 - Name validation and near-miss suggestion are hand-rolled rather than pulled from `validate-npm-package-name` and `leven`: the former encodes registry policy instead of filesystem policy. `UNIT_TYPES`, `AGENT_NAMES`, `CONFIG_KEYS` and `TEMPLATE_VARIABLES` are the enums their error messages enumerate back to the user; adding an entry changes both validation and the message, and — for agents — is a compile error in the golden-path test until its documented paths are written down.

@@ -4,8 +4,8 @@ Skillsets client v2 — local skillset management and cross-agent compilation. W
 nori-skillsets.
 
 The client is useful with no registrar at all. Creating and listing skillsets, choosing which agents
-to compile for, and compiling a stack of skillsets into a project all work offline against local
-files.
+to compile for, compiling a stack of skillsets into a project, adopting the configuration a project
+already has, and inspecting what is compiled where all work offline against local files.
 
 ## Install
 
@@ -19,16 +19,19 @@ npm install -g nori-skillsets
 
 ## Commands
 
-| command               | what it does                                               |
-| --------------------- | ---------------------------------------------------------- |
-| `new <name>`          | Create a new skillset in the local cache                   |
-| `list`                | List the skillsets in the local cache                      |
-| `dir`                 | Print the local cache directory                            |
-| `config <subcommand>` | Read and change settings that apply to every project       |
-| `switch [names...]`   | Replace this folder's layer stack and compile it           |
-| `layer <name>`        | Add a skillset on top of this folder's stack and recompile |
-| `unlayer <name>`      | Remove a skillset from this folder's stack and recompile   |
-| `clear`               | Remove the compiled output, keeping the stack that made it |
+| command               | what it does                                                 |
+| --------------------- | ------------------------------------------------------------ |
+| `new <name>`          | Create a new skillset in the local cache                     |
+| `init <name>`         | Adopt the agent config this folder already has as a skillset |
+| `list`                | List the skillsets in the local cache                        |
+| `dir`                 | Print the local cache directory                              |
+| `config <subcommand>` | Read and change settings that apply to every project         |
+| `switch [names...]`   | Replace this folder's layer stack and compile it             |
+| `layer <name>`        | Add a skillset on top of this folder's stack and recompile   |
+| `unlayer <name>`      | Remove a skillset from this folder's stack and recompile     |
+| `clear`               | Remove the compiled output, keeping the stack that made it   |
+| `status`              | Report what is compiled here, and what has changed since     |
+| `explain <path>`      | Report which layer owns a path, or holds a block inside it   |
 
 Run `nori-skillsets --help` for the full interface, or `nori-skillsets <command> --help` for one
 command's options. Every command accepts `--json`.
@@ -90,6 +93,55 @@ Compilation writes files, so it is careful about what it did not write:
   output, or read stderr.
 - Content a target cannot hold — Codex has no project slash commands, its subagents are TOML — is
   dropped and reported per target, never written somewhere the agent will not look.
+- The files nori owns outright are added to your own `.gitignore`, in one delimited block, one
+  anchored entry per file and never a directory pattern — git cannot re-include anything under an
+  excluded directory, so ignoring `.claude/` would make a skill you wrote by hand permanently
+  uncommittable. Files nori only holds a _block_ in, like `CLAUDE.md`, are never listed: that would
+  take your own text out of your repository. Outside a git working tree nothing is written and the
+  compile says so.
+
+### Seeing what is compiled
+
+```bash
+sks status                         # every claimed path, and what has become of it
+sks explain .claude/skills/foo/SKILL.md   # which layer put it there
+```
+
+Both read the project's own record and change nothing — no recompile, no cache read, so a folder
+stays inspectable after the skillsets that produced it are gone. `status` prints one tab-separated
+record per line with the path last, and puts the layers, the targets and the per-state summary on
+stderr. A path is `unchanged`, `edited`, `missing`, `unreadable`, or — for a delimited block nori
+has no record of writing — `unmanaged`, which is what a colleague's fresh clone looks like, since
+the project record is not committed while the instruction file is.
+
+Finding drift is the answer, not a failure: both verbs exit `0`. `explain` also reports whether the
+path exists at all, separately from who owns it, so "nothing owns this" and "nothing is here" are
+distinguishable.
+
+### Adopting a project you already have
+
+```bash
+cd ~/code/my-project
+sks init my-project-baseline       # its CLAUDE.md, skills, subagents and commands become a skillset
+```
+
+`init` reads the instruction file, skills, subagents and commands the folder already has, writes
+them into `~/.nori/skillsets/<name>/`, and compiles that skillset straight back into the folder, so
+nori owns what was there. Compiling back is not optional: without it every adopted file would sit
+where the next `switch` wants to write with nothing recording that nori put it there, and your first
+compile would refuse all of it.
+
+Nothing is destroyed on the way. A file is claimed where it lies, only when its bytes already match
+what would have been written. Instruction prose is the one thing that moves rather than being
+claimed — the file is emptied and the same run puts the same text back inside nori's block — and the
+skillset is written and durable before anything is removed.
+
+`init` adds itself to the stack rather than replacing it, and what nori already owns is not
+adoptable, so running it in a folder nori manages cannot swallow its own output or delete an earlier
+layer. It reads only the directories belonging to the targets in force, and takes `--agent` and
+`--project` for the same reasons the compile verbs do. Anything it had to leave behind — two agents
+holding different copies of one skill, Codex's TOML subagents, MCP or hooks files, a template marker
+in your prose that compilation would rewrite — is reported rather than silently changed.
 
 ### Choosing which agents to compile for
 
@@ -136,8 +188,9 @@ The primary consumer of this CLI is a coding agent, so:
 - Unknown commands, flags, config keys, and setting values all report what was not understood,
   suggest the nearest match, enumerate the valid set, and name the source file to go read.
 - An expected-but-empty answer is not an error. `list` on an empty cache, `config get` on a key
-  nobody has set, `clear` or `unlayer` in a folder nothing was compiled into, and a compile that
-  refused to overwrite an edited file all exit `0`. The two verbs that can only remove do nothing
+  nobody has set, `clear` or `unlayer` in a folder nothing was compiled into, `status` in a folder
+  nothing was compiled into, `status` that found drift, and a compile that refused to overwrite an
+  edited file all exit `0`. The two verbs that can only remove do nothing
   at all in a folder that has never been compiled into, rather than recording an empty stack
   there — that would turn "never compiled" into "an empty stack was chosen" and leave `sks switch`
   with nothing to say.
@@ -165,7 +218,12 @@ NORI_HOME=/tmp/scratch-nori sks list
 What nori compiled into a project lives in that project, at `<project>/.nori/manifest.json`: the
 layer stack, the agents it was compiled for, and a digest of every file nori wrote. `NORI_HOME` does
 not move it, because it has to travel with the folder. That directory ignores itself — it writes its
-own `.gitignore` rather than touching yours, and your own additions to it are kept.
+own `.gitignore` there, and your own additions to that file are kept.
+
+Your project's own `.gitignore` is the one file nori writes into that you commit, and it gets a
+single delimited block naming the compiled files nori owns outright. That block is also the only
+record of what nori owned that survives a clone with no `.nori/` in it, which is what stops a
+second `sks init` in such a folder from adopting nori's own output.
 
 Every verb refuses a manifest it cannot read rather than replacing it, because it is the record of
 what nori is allowed to delete. `sks clear --purge` is the exception and the way out: it discards

@@ -6,7 +6,7 @@ Path: @/
 
 - Ships `nori-skillsets`, the local CLI that manages skillsets on a developer's machine and compiles them into whatever coding agent a project actually reads. It is a from-scratch rewrite of the v1 client at `~/code/nori/nori-skillsets`, published under the same npm package name so existing installs upgrade in place.
 - The primary consumer of this CLI is a coding agent, not a human: no colors, spinners, or prompts; every parameter is a flag; stdout carries data and stderr carries prose; `--json` yields one machine-readable document per invocation.
-- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything, and then the compile pipeline itself, write half first and now driven end to end by the four stack verbs. What is still missing locally is the adoption and inspection half of spec §9's verb table; everything remote-shaped waits on the registrar.
+- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything, then the compile pipeline itself driven end to end by the stack verbs, and now the two directions that hang off it — read-only inspection, and adoption of a folder's existing agent configuration. Everything remote-shaped still waits on the registrar.
 
 ### How it fits into the larger codebase
 
@@ -21,14 +21,17 @@ Path: @/
   ├── config.json    machine-wide       ├── .nori/
   │                  settings           │   ├── manifest.json  what nori compiled here
   └── skillsets/<name>/  one unit,      │   └── .gitignore     "*", so the state ignores itself
-      nori.json + instruction file      └── CLAUDE.md, .claude/skills/**, .gitignore
-                                            the compiled output the manifest accounts for
+      nori.json + instruction file      ├── CLAUDE.md, .claude/skills/**
+                                        │     the compiled output the manifest accounts for
+                                        └── .gitignore   the user's own, committed, carrying
+                                              one nori block listing what nori owns outright
 ```
 
 - `~/.nori/skillsets/<name>/` holds the _published_ form of a unit in the agent-neutral intermediate representation — template markers unresolved, which is what lets one cached copy compile for every target. It is not a git checkout and not a working tree; editing happens in a normal clone elsewhere.
 - **Which agents get compiled for is a stored choice, never a guess.** Spec §6.6 bans auto-detection by directory presence (`.claude/` may be nori's own prior output), so the compile pipeline reads its target list from an explicit flag, then the folder's own manifest, then config — and from nothing else.
 - **The layer stack is folder-local too, and lives in that same compiled manifest.** No global "active skillset" key exists: v1 kept one and then needed three separate mechanisms to stop directory-scoped operations mutating it. `switch`, `layer` and `unlayer` all read it, rewrite it, and recompile from scratch, so re-running any of them converges rather than accumulating. `clear` removes the compiled files while leaving the stack and the target list recorded, which is what makes `switch` with no arguments a restore; `clear --purge` is the one verb that forgets them.
-- **Nori deletes only files its own manifest says nori wrote** (spec §6.3), and refuses to clobber anything edited since it wrote it (spec §6.4). Files nori created are owned outright; files the user co-owns get one delimited block per layer instead. That is the whole coexistence contract, and it is enforced in one module — see [src/core/](src/core/docs.md).
+- **Nori deletes only files its own manifest says nori wrote** (spec §6.3), and refuses to clobber anything edited since it wrote it (spec §6.4). Files nori created are owned outright; files the user co-owns get one delimited block per layer instead. That is the whole coexistence contract, and it is enforced in one module — see [src/core/](src/core/docs.md). The same record answers "what is compiled here, and has anything changed underneath me" for free, which is what the inspection verbs are.
+- **Ownership is read back from three places and from nothing else**: the compiled manifest, the managed-block sentinels inside a shared file, and the one nori block in the project's committed `.gitignore`. There is deliberately no marker written inside an owned file. The ignore block matters beyond ignoring: it is the only one of the three that survives a fresh clone of a repository whose compiled output was force-added, since `.nori/` is not committed — which is what stops adoption from taking nori's own output back into a new skillset.
 
 ### Core Implementation
 

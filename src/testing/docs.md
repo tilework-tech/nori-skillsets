@@ -4,7 +4,7 @@ Path: @/src/testing
 
 ### Overview
 
-- Test-only helpers, shipped inside `src/` so they compile and type-check with everything else: per-test throwaway directories (a nori home and a project root), a builder that puts a cache entry on disk, an in-process CLI driver, and a global containment guard.
+- Test-only helpers, shipped inside `src/` so they compile and type-check with everything else: per-test throwaway directories (a nori home and a project root), builders that put a cache entry or a project's agent configuration on disk, an in-process CLI driver, and a global containment guard.
 - These modules are what make the suite hermetic — no shared fixture directory, no mutated `process.env`, no build step, no subprocesses.
 - Nothing in `cli/`, `commands/`, or `core/` imports from here; the dependency runs the other way.
 
@@ -13,6 +13,7 @@ Path: @/src/testing
 - [tmpHome.ts](tmpHome.ts) produces a `mkdtemp` directory plus an env object containing only `NORI_HOME`. Tests pass that env explicitly into the code under test, which is the concrete payoff of the "`env` is a parameter" invariant described in [src/docs.md](../docs.md).
 - It also produces a throwaway **project** root, which is a different shape of isolation for a different half of the codebase: compiled output is folder-local and reads nothing from `NORI_HOME`, so a test of the writer in [core/output.ts](../core/output.ts) needs a directory to be pointed at rather than an env to inherit.
 - [skillsets.ts](skillsets.ts) writes a cache entry directly, in the tree layout [core/skillset.ts](../core/skillset.ts) reads. It is the fixture the whole compile pipeline is tested through, and it exists because `download` — the verb that will eventually produce that tree — does not, and because a test needs to describe entries no verb could produce anyway: a materialized dependency, a damaged unit manifest, a legacy `CLAUDE.md`, a skill shipping reference files.
+- [projects.ts](projects.ts) is the counterpart on the other side of the pipeline: it writes agent configuration into a project directory the way a person would have, which is what the adoption path in [core/adopt.ts](../core/adopt.ts) reads. The material is written directly rather than produced by compiling a skillset, because the whole point of what is under test is that nori did **not** produce it. It also supplies the whole-tree listing and content snapshot that let a test assert a run changed nothing.
 - [runCli.ts](runCli.ts) calls [cli/run.ts](../cli/run.ts) with string-collecting sinks, so CLI-surface tests exercise the real commander program, the real help text, and the real exit code without spawning anything. It supplies `cwd` as well as `env`, because the `Io` the CLI takes carries both, and the `cwd` it supplies is disposable — see Things to Know. It also exports a helper that splits stdout into non-empty lines — the same parse an agent or a shell completion script would do.
 - [setup.ts](setup.ts) is registered as vitest's global setup file in `vitest.config.ts`, so it applies to every test file automatically.
 
