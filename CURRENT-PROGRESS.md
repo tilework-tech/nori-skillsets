@@ -14,8 +14,9 @@ architecture lives in the `docs.md` noridocs.
 | `list`                                                      | done                          |
 | `dir`                                                       | done                          |
 | `config`                                                    | done (one key: `agents`)      |
-| `init`, `fork`                                              | not started                   |
-| `status`, `explain <path>`                                  | not started                   |
+| `init`                                                      | done (no `--assist`)          |
+| `fork`                                                      | not started                   |
+| `status`, `explain <path>`                                  | done                          |
 | `switch`, `layer`, `unlayer`, `clear`                       | done                          |
 | `edit`                                                      | not started                   |
 | `login`, `logout`, `search`                                 | not started (needs registrar) |
@@ -522,6 +523,158 @@ the rest of this list — both are named now.
 
 ---
 
+## Increment 5 — 2026-08-16 — the `.gitignore` block, `status`, and `explain <path>`
+
+Spec §6.3's "nori manages its own block in `.gitignore`, since it is generating gitignored output"
+was the one line increment 4 left unimplemented, and it is the difference between a compile that
+pollutes a repository and one that does not. `status` and `explain` then needed almost no new
+machinery, since the manifest already records every path, its layer and its digest.
+
+### Delivered
+
+- **`src/core/gitignore.ts`** — one block named `compiled-output`, listing every path nori owns
+  outright, sorted across the whole compile, each anchored with `/` and glob-escaped. Plus
+  `isInGitWorkTree`, a walk rather than a subprocess.
+- **`src/core/digest.ts`** — `hashBytes`, `hashText` and `readPath` moved out of `output.ts`. Two
+  modules deciding independently whether a file on disk is what nori wrote is a silent-divergence bug
+  this design cannot afford, so the LF-normalisation rule is stated once.
+- **`src/core/drift.ts`** — `inspectCompiled`, the read-only pass that re-checks every manifest claim
+  against the disk. Five states: unchanged, edited, missing, unmanaged, unreadable. It never
+  recompiles, so a folder stays inspectable after its cached skillsets are gone.
+- **`src/commands/inspect.ts`** — `statusOf` and `explainPath`, wired into the CLI as `status` and
+  `explain <path>`.
+- **`parseBlocks` learned `BLOCK_INTERLEAVED`**, settling open question 10.
+
+### Decisions taken (and what they cost)
+
+- **A single block of file entries, not one block per layer.** Sorting globally keeps the diff stable
+  when the stack is reordered; per-layer regions would move on every reorder, inside a file the user
+  reviews and commits.
+- **Never a directory pattern, and never a path nori merely holds a block in.** git cannot re-include
+  anything beneath an excluded directory, so `/.claude/` would make a hand-written skill permanently
+  uncommittable — the loss §6.3 exists to prevent, reached by a different route.
+- **The block is written only inside a git work tree**, detected by walking up for a `.git` entry of
+  **either kind**, because `.git` is a file in every linked worktree and submodule. Outside one, the
+  compile says so once.
+- **Drift is exit 0.** A folder somebody edited is a state to report, not a failure.
+- **`explain` distinguishes "not ours" from "not there"**, which is the bug `dpkg -S` has.
+- **Not adopted**: `.git/info/exclude` (invisible to clones), a nested `.claude/.gitignore`
+  containing `*` (only works for a directory the tool owns whole, and `.claude/` is co-owned by
+  construction), and shelling out to `git check-ignore` (needs a subprocess this CLI does not have).
+
+---
+
+## Increment 6 — 2026-08-16 — `init`, adopting the agent config a folder already has
+
+Spec §14 names the client's local half as the thing to build first and lists it; everything on that
+list is now done except the meta-skill. §9 is the only place `init` is defined, in one clause —
+"adopts existing agent config in a folder; mechanical by default, `--assist` shells out to an agent
+for the fuzzy parts only" — so most of this increment was settling what "mechanical" covers.
+
+### Delivered
+
+- **`src/core/adopt.ts`** — `readProjectConfig`, the compile pipeline run backwards. It reads a
+  project's instruction file, skills, subagents and commands out of the per-target locations in the
+  §6.6 agent table and folds them into one cache entry's worth of material. Both directions consult
+  the same table, so they cannot come to disagree about where a skill lives.
+- **`src/core/textTree.ts`** — the shared "every text file under a directory, with symlinks and
+  non-UTF-8 skipped and named" reader, extracted from `skillset.ts`'s private `unitFiles`. Two
+  readers with independent policies is the divergence this codebase has already been bitten by, and
+  a hand-written skill now degrades exactly as a cached one does.
+- **`src/core/output.ts` gained `ApplyRequest.adopt`** — an unclaimed path already holding the wanted
+  bytes is claimed rather than refused. `init` is its only caller.
+- **`src/core/gitignore.ts` gained `ownedFromGitignore`**, the inverse of the entry encoder.
+- **`src/core/template.ts` gained `templateMarkers`**, the distinct markers expansion would act on,
+  honouring the backtick escape.
+- **`src/commands/init.ts`** — the verb, ending in `stack.ts`'s `applyStack`, which is now exported
+  along with `resolveAgents` so there is still one path that writes into a project.
+- **659 tests**, lint and build clean, and the built CLI smoke-tested through init → clear → switch →
+  reuse in a second project → a second init in the same folder. Nine behaviours were mutation-checked;
+  all nine are caught by the test named for them.
+
+### Decisions taken (and what they cost)
+
+- **`init` adopts _and_ compiles**, per §6.7, which lists it as a recompile trigger. This is not a
+  preference: the writer refuses any existing path with no claim, so a cache-only `init` would leave
+  every adopted file sitting exactly where the next `switch` wants to write, unclaimed, and the
+  user's first compile would refuse all of it with no way forward. Found by reading the writer, not
+  the spec.
+- **Files are claimed in place; instruction prose is moved.** The adopt rule can only fire where the
+  bytes already match, so it provably cannot write — but a block body can never match, because the
+  compile adds sentinels and a provenance header. So the instruction file is emptied and the same run
+  splices the same text back into it. Cost, stated rather than hidden: this is the one destructive
+  act in `init`, and after it that file is entirely nori's, so a later `clear` deletes it. The cache
+  entry is durable before anything is removed, and `switch` restores.
+- **The adopt rule is opt-in per request, not a general weakening.** As a general rule it would be
+  wrong: a skill somebody wrote by hand that happened to match one in a skillset would be claimed by
+  an ordinary `switch` and deleted by the `clear` after it. There is a test in `stack.test.ts` that
+  fails if `switch` ever starts passing it.
+- **Three ownership oracles**: the compiled manifest, the sentinels, and the `compiled-output` block
+  in `.gitignore`. The third looks redundant — in a fresh clone the files it names are gitignored and
+  therefore absent — but it is the only one left when somebody force-adds compiled output, which is
+  exactly the state in which re-adoption would silently double every skill.
+- **`init` adds itself to the stack rather than replacing it.** Only what nori does _not_ own is
+  adoptable, so replacing would delete the rest — including prose that an earlier `init` moved into
+  an earlier layer, which had been the user's own text. The mutation that switches this on deletes
+  it, and the test says so.
+- **Identical content across two targets is not a collision**, because that is the ordinary state of
+  a folder nori compiled for two agents. The collision key is **lower-cased**, so a cache entry can
+  never hold two names that cannot coexist on macOS or Windows.
+- **Everything adopts into `inlined-*`.** The forward mapping is identical for both trees, so the
+  origin is unrecoverable from output, and §5.3's materialized trees mean "came from a dependency",
+  which nothing here did.
+- **No frontmatter or TOML parser, and no new dependency.** A skill's name is its directory's, which
+  the Agent Skills spec requires the frontmatter to match anyway; a subagent's is its filename, which
+  both Claude Code and Cursor treat as the identity. Nothing opens a file to find out what it is.
+- **No `--assist`.** §9 defers the fuzzy half to an agent subprocess, and this CLI runs none — a
+  constraint `gitignore.ts` already states about itself.
+- **Adopting nothing is a failure**, naming the directories read and pointing at `new`, rather than a
+  cache entry with nothing in it.
+
+### Notable implementation traps, already handled
+
+- `.claude/agents/` and Cursor's skills root are scanned **recursively** by the agents themselves, so
+  a one-level `readdir` silently misses real content.
+- Template markers in adopted prose mean one thing on disk and another after expansion. Reported,
+  never rewritten — escaping automatically would edit prose on its way into a package the user is
+  about to share. The consequence is honest: the compiled bytes then differ, so the adopt rule
+  declines and the file is refused untouched.
+- An instruction file whose sentinels are broken is refused rather than repaired, because guessing
+  which prose was the user's would either drop their text or adopt nori's own.
+- `gray-matter` was researched and rejected: it is frozen at 4.0.3, its `matter.cache` is a shallow
+  copy so two parses of one input share a `.data` object, and it calls `eval()` on frontmatter whose
+  opening delimiter is `---javascript`. Not needed here, but recorded so it is not reached for later.
+
+### Caught before the implementation existed
+
+The pre-implementation test review found the red-phase suite would have passed against several wrong
+implementations. Three mattered:
+
+- **The `mtime` assertion guarding "claimed without rewriting" was measurably vacuous** — identical
+  200 times out of 200, because the clock is too coarse to separate a `stat` from the write after it.
+  An implementation that adopted by rewriting passed. Replaced with the inode, which the atomic
+  rename always changes.
+- **The agent-conditional fixture was text the engine ignores.** A block tag has to be alone on its
+  line; the single-line `{{#claude}}…{{/}}` the test used is passed through verbatim, so the test
+  demanded a warning about text the compiler provably leaves alone.
+- **`init` on a folder nori already manages was undefined**, and the test as written only passed under
+  layering semantics while the design note said `switch`. Settled as layering, for the reason above,
+  and pinned by a direct assertion on the resulting stack.
+
+### Caught by the mutation sweep, after the tests were green
+
+- **The `.gitignore` oracle had no real coverage.** Deleting it left the suite green, because the
+  fixture's first skillset carried only instructions — so there were no owned files for the block to
+  protect and the assertion was vacuous. The fixture now carries a skill, and the mutation fails.
+- **`src/core/adopt.ts` contained literal NUL bytes** in a digest separator, which made git treat the
+  whole module as binary and every future diff of it unreviewable. This is exactly the defect
+  increment 4's review found in `template.ts`, reintroduced in a new file within one increment of
+  being recorded. The separator is gone entirely — the digest is over a JSON encoding, which has no
+  separator-collision question to answer — and a check now confirms no source file in the repo
+  carries a control byte.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -580,16 +733,11 @@ Added by increment 3:
 
 Added by increment 4:
 
-12. **What goes in the `.gitignore` block, and when?** Spec §6.3 says nori manages one and increment
-    3 built the `hash` comment style for it, but nothing says which paths go in it, whether it is
-    written on every compile, or what happens outside a git work tree — and the user's own position
-    ("whether or not those are gitignored is sorta up to the end user") is in unreconciled tension
-    with the spec line. The research adds two alternatives to the root-file block that had not been
-    weighed: a nested `<dir>/.gitignore` containing `*`, which works without owning the parent
-    directory and is what pytest and husky ship, and `.git/info/exclude`, which dirties nothing
-    tracked. One rule is settled whichever form wins: ignore paths nori owns outright, never a path
-    it merely holds a block in — ignoring `CLAUDE.md` because nori writes part of it would be wrong.
-    **This is the first item of the next increment.**
+12. ~~**What goes in the `.gitignore` block, and when?**~~ **Settled in increment 5**: one block
+    named `compiled-output` holding every path nori owns outright, sorted and escaped, never a
+    directory pattern and never a path nori merely holds a block in, written into the project's own
+    committed `.gitignore` and only inside a git work tree. `.git/info/exclude` was rejected because
+    it does not survive a clone, and a nested self-ignoring directory because `.claude/` is co-owned.
 13. **Should compiling for Claude and Cursor together stop writing `.cursor/skills/`?** Cursor's
     documentation says it also reads `.claude/skills/` and `.codex/skills/`, so a stack compiled for
     both puts two copies of every skill in front of Cursor — the duplicate-description problem §6.2
@@ -606,6 +754,29 @@ Added by increment 4:
 16. **Should a compile report be its own verb?** `describeReport` currently reaches the user only as
     stderr notes on a compile. `status` and `explain <path>` are the verbs that want it, and they
     will want the structured form rather than the prose one.
+
+Added by increment 6:
+
+17. **Should `init` need a flag before it moves the instruction prose?** It is the one destructive
+    act in the verb, and after it the user's `CLAUDE.md` is entirely nori's, so a later `clear`
+    deletes the file. Nothing is lost — the prose is in the cache and `switch` restores it — but
+    somebody who ran `init` expecting a read-only survey finds a committed file rewritten. The
+    alternative that does not work is leaving the file alone, because then the prose exists twice.
+18. **Should `init` grow a `--dry-run`?** Claude Code's `/import`, the closest prior art, has one,
+    and in non-interactive mode it prints the command that would confirm the import rather than
+    acting. Declined for now because `status` plus the refusal list report the same ground after the
+    fact, and a flag that changes whether a command writes is a second path through the one module
+    that touches a user's project.
+19. **What does `fork` take?** §9 lists it beside `new` and `init`, but §5.1's "forked download" is a
+    remote operation while the obvious local reading is "copy a cache entry under a new name". This
+    is why increment 6 did not build it. When it is built, the version almost certainly resets rather
+    than carrying over: `name@version` is the key drift and digest logic is about to be keyed on, so
+    two different artifacts sharing one version is a correctness trap, not just a lie about lineage.
+20. **What is `init --assist` for?** §9 says "mechanical by default, `--assist` shells out to an
+    agent for the fuzzy parts only", and the mechanical half is now built, which makes the question
+    concrete for the first time: what is left is naming, description, and deciding whether two
+    disagreeing copies of a skill are really the same skill. It would also be the first subprocess
+    this CLI runs, which `gitignore.ts` currently states as an invariant about itself.
 
 ---
 
@@ -632,24 +803,15 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-**`status` and `explain <path>`, on top of the `.gitignore` block.** The block is the one spec line
-increment 4 left unimplemented, and it is the difference between a compile that pollutes a
-repository and one that does not, so it goes first. `status` and `explain` then need almost no new
-machinery: the manifest already records every path, its layer and its digest, and `parseBlocks`
-already reads back what is in a shared file. Two things to settle while doing it:
+**The bundled meta-skill (§9), which is the last item in §14's build-order list.** Everything else
+there is done. A skill that teaches an agent to drive this CLI is also the first consumer that will
+show whether the agent-facing output shape actually works, and §9 is specific that it must call the
+CLI rather than read the manifest, so the manifest stays an implementation detail.
 
-- **`parseBlocks` does not report interleaved prose** (open question 10), so `status` would read a
-  file cleanly that the next `switch` refuses. Either it learns to, or `status` runs the splice it
-  is not going to write.
-- **The compile report has no structured consumer.** `describeReport` produces prose; `status --json`
-  wants the collisions, selections and gaps as data, which makes the report shape an interface
-  rather than an implementation detail.
+Then `fork` and `edit`, both small, and `completion`. `fork` needs one decision first: §9 lists it
+beside `new` and `init`, but §5.1's "forked download" is a remote operation while the obvious local
+reading is "copy a cache entry under a new name". Building the wrong one is worse than waiting.
 
-After that, the verbs needing no registrar are `init` (adopt the agent config a folder already has),
-`fork` and `edit`. `init --assist` is the only one with an unresolved shape: §9 says "mechanical by
-default, `--assist` shells out to an agent for the fuzzy parts only", and what the mechanical part
-covers is described nowhere.
-
-`download` is the first thing that needs the registrar, and it is what makes materialized
+`download` remains the first thing that needs the registrar, and it is what makes materialized
 dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
 only reachable by hand.
