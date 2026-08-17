@@ -8,20 +8,20 @@ architecture lives in the `docs.md` noridocs.
 
 ## Verb surface (spec §9)
 
-| verb                                                        | status                        |
-| ----------------------------------------------------------- | ----------------------------- |
-| `new`                                                       | done                          |
-| `list`                                                      | done                          |
-| `dir`                                                       | done                          |
-| `config`                                                    | done (one key: `agents`)      |
-| `init`                                                      | done (no `--assist`)          |
-| `fork`                                                      | not started                   |
-| `status`, `explain <path>`                                  | done                          |
-| `switch`, `layer`, `unlayer`, `clear`                       | done                          |
-| `edit`                                                      | not started                   |
-| `login`, `logout`, `search`                                 | not started (needs registrar) |
-| `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar) |
-| `completion`                                                | not started                   |
+| verb                                                        | status                          |
+| ----------------------------------------------------------- | ------------------------------- |
+| `new`                                                       | done                            |
+| `list`                                                      | done                            |
+| `dir`                                                       | done                            |
+| `config`                                                    | done (one key: `agents`)        |
+| `init`                                                      | done (no `--assist`)            |
+| `fork`                                                      | done                            |
+| `status`, `explain <path>`                                  | done                            |
+| `switch`, `layer`, `unlayer`, `clear`                       | done                            |
+| `edit`                                                      | done (prints a path, no editor) |
+| `login`, `logout`, `search`                                 | not started (needs registrar)   |
+| `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
+| `completion`                                                | not started                     |
 
 ---
 
@@ -849,6 +849,148 @@ user really does have to choose between, and the whole suite passed against it.
 
 ---
 
+## Increment 8 — 2026-08-16 — `fork` and `edit`, the last two offline authoring verbs
+
+§14's build-order list finished with increment 7, so what remained that needs no registrar is §9's
+other "local, no remote" rows: `fork`, `edit` and the utility verb `completion`. `fork` and `edit`
+are one increment because they are one shape — "get me a cache entry I can change" — and because each
+is the other's next action: `fork` refuses a source whose manifest it cannot rewrite, and the only
+useful thing to say next is where that file is.
+
+### Delivered
+
+- **`src/commands/fork.ts`** — copy a cache entry under a new name. Everything decidable without
+  touching disk is decided first (both names, the source manifest, and the forked manifest validated
+  as a manifest in its own right), so a fork that was going to be refused has created nothing. The
+  destination is claimed with the same non-recursive `mkdir` `new` and `init` use, and a failure
+  after the claim removes the directory again.
+- **`src/commands/edit.ts`** — print the directory holding a skillset's source. With no name it
+  takes the **last** entry in the folder's compiled `layers`, which is the layer whose content wins.
+  It spawns no editor.
+- **`src/core/skillset.ts`'s `cachedNames` is now exported.** It, not `listUnits`, is the
+  did-you-mean candidate list for a skillset name: `listUnits` requires a `nori.json`, and an entry
+  whose manifest is missing or damaged is exactly the one these two verbs must still find.
+- **`assets/meta-skill/SKILL.md`** — step 2 of the change loop was `nori-skillsets dir`, the whole
+  cache, with prose explaining how to find the right subdirectory inside it. It is now
+  `nori-skillsets edit <layer>`, which is the hand-wave this verb exists to remove.
+- **769 tests**, lint and build clean, and the built CLI smoke-tested through
+  new → fork → edit → switch → `cd "$(sks edit)"` against a real git repository. Eleven behaviours
+  were mutation-checked; the three that survived the first sweep are described below.
+
+### Decisions taken (and what they cost)
+
+- **`fork` is local.** Open question 19 recorded the ambiguity — §9 lists it under "local, no
+  remote" while §5.1's "forked download" and §10's "import as a fork" are both remote. The tie-break
+  is the older spec this one supersedes, which lists "a user can fork an existing skillset" inside
+  its **local only view**, beside create, switch, layer and clear. §5.1's phrase describes what
+  `submit` copies for a unit that was downloaded and then edited, not a second verb of the same name.
+- **The version restarts, against the ecosystem's grain, and increment 6's stated reason for it was
+  wrong.** That reason — `name@version` is the key drift and digest logic is keyed on — does not
+  survive contact with the code: the sha carry-forward is keyed `name@version` and a fork's name
+  differs, so `alpha@2.7.3` and `beta@2.7.3` were never going to collide. The real reason is §3.1's
+  definition, "the version this will publish as": nothing named `beta` has published anything, so
+  inheriting `2.7.3` would make the first tag in that unit's series assert a history of 2.7.2 and
+  earlier that does not exist. Homebrew's `brew extract` carries the version over precisely because
+  it is preserving a specific historical build of the same software; a nori fork is the opposite.
+  `--version` is the escape hatch, and is the one flag this verb takes.
+- **`owner` is dropped and the drop is reported.** §3.1 sets it once at creation and a fork is a
+  creation; carrying it makes the registrar UI attribute the new unit to whoever wrote the old one.
+- **Nothing records where the fork came from.** OCI's image spec is the best prior art and its shape
+  is the argument against a bare pointer: it pairs a mutable `base.name` with an immutable
+  `base.digest` and says the digest SHOULD accompany the name. The immutable half does not exist
+  here — a local cache entry has no commit sha until `download` writes one — so a `forkedFrom` would
+  be the half that goes stale, in a manifest whose fields §3.1 enumerates and CI validates.
+- **Unknown manifest keys do not survive a fork, correcting this increment's own first draft.**
+  `parseManifest` is a `strictObject`, so an entry carrying one is already unreadable to
+  `readSkillset` and already a problem to `list`; a fork that preserved it would be the only place
+  in the tool that accepted it. The draft rule had been borrowed from `config`, which has a
+  deliberately open schema for the opposite reason.
+- **The copy is `fs.cp` with `verbatimSymlinks: true`, not a round trip through `readSkillset`.**
+  The IR reader skips symlinks and non-UTF-8 files by design, so round-tripping would silently drop
+  both. `verbatimSymlinks` is load-bearing rather than defensive: node's default rewrites a
+  _relative_ symlink into an **absolute** one pointing back into the source, so the fork would link
+  into the entry it was forked from.
+- **The `mkdir` claim is the no-clobber guard, not `fs.cp`'s `errorOnExist`.** That option was
+  ignored for directory-to-directory copies until Node v25.5.0, backported only to v24.13.1 and
+  v22.22.1 — all above this package's declared floor of 20.10.0.
+- **No copy-to-temp-then-rename.** Go's module cache did exactly that and backed it out in 1.16,
+  because on Windows the rename failed with `ERROR_ACCESS_DENIED` when an anti-virus scanner had the
+  temp directory open; it uses a `.partial` sentinel instead. Cost, stated rather than hidden: a
+  concurrent reader can observe a half-populated entry, which is the window `.partial` closes.
+  Nothing in this client reads the cache while writing it, and a sentinel is a mechanism `download`
+  should introduce when it has a reason to.
+- **`edit` prints a path and starts no editor**, and the reason is stronger than the existing
+  no-subprocess invariant. There is no convention that a tool prints a path when it is not on a
+  TTY; the attested pattern is an interactive `edit` paired with a separately named read verb —
+  `systemctl cat`, `crontab -l`, `git config --list`, `kubectl get -o yaml`, `npm root`. systemd was
+  asked for precisely the TTY-conditional behaviour this would have needed and refused it by name
+  ("an explicit call makes more sense then to make an explicitly interactive operation magic in some
+  cases"), shipping `systemctl edit --stdin` two years later. Cost: `edit` is one word longer to use
+  than v1's, which opened VS Code.
+- **`edit` does not go through `readSkillset`.** A cache entry whose manifest is damaged or missing
+  is precisely the one somebody needs to open, so `edit` validates the name, resolves the directory,
+  and checks it is a directory. `fork` refuses that same entry, because it has a manifest to rewrite.
+  The asymmetry is deliberate and both sides are pinned by a test.
+- **`edit` with no name takes the top layer, not the whole stack**, so a single line is always safe
+  to substitute — `cd "$(sks edit)"` works in both forms. `status` already reports the whole stack.
+
+### Notable implementation traps, already handled
+
+- **`fs.cp`'s `force` defaults to `true`**, so an unguarded `fs.cp(src, dest, {recursive: true})`
+  onto an existing name silently merges and overwrites. It is passed as `false` here, though the
+  `mkdir` claim means nothing observable depends on it — which the mutation sweep proved, and which
+  the comment now says rather than overclaiming.
+- **`fs.cp` has no atomicity and no rollback**: a throw mid-walk leaves a partly populated
+  destination, which is why the rollback is written by hand.
+- **`fs.cp` is Stability 1 (Experimental) on Node 20**, this package's declared floor, and became
+  stable in v22.3.0. Every option used here has existed since v16.15.0.
+- **An invalid name out of the compiled manifest is not a usage error.** `edit`'s no-name form can
+  reach a `layers` entry that no longer validates, via a hand edit or an older client; telling the
+  user to fix an argument they never typed would be wrong, so `usage` follows where the name came
+  from rather than what is wrong with it.
+
+### Caught by the pre-implementation test review
+
+The review found **two tests that were green against zero implementation**: both asserted only
+`exitCode === 2`, which is also what commander returns for an unknown command — so "this verb does
+not exist" and "this verb rejected the name" were the same observation. Both now assert the error
+code under `--json`. Four more would have passed against a plausible wrong implementation:
+
+- **Every multi-layer stack in the increment was `alpha, omega`**, so alphabetical order and compile
+  order agreed and `layers.sort().pop()` would have passed the test that exists to pin "last wins".
+  The stacks are now compiled in reverse alphabetical order, which is the guard `inspect.test.ts`
+  already codified with a comment for the same reason.
+- **`listUnits` cannot see the residue these tests claimed was absent.** Two tests asserted "creating
+  nothing" via the unit listing, which skips both directories with no manifest and entries whose
+  manifest is invalid — the exact two states a wrong implementation would leave behind. They use
+  `readdirSorted` now.
+- **Every manifest assertion was a partial match**, so an implementation writing a `forkedFrom` field
+  would have passed the test whose whole point is that nothing records the source. One `toEqual` over
+  the fork's entire manifest now pins the key set.
+- **`dropped` was only ever asserted positively**, so a hardcoded `["owner"]` passed. A fork of a
+  source with no owner now asserts it is empty.
+
+Empty stubs were then written deliberately before the real implementation: all 41 command tests and
+all 24 CLI tests failed against them, so no assertion in the increment was green before the behaviour
+existed.
+
+### Caught by the mutation sweep, after the tests were green
+
+Three of eleven mutations survived the first sweep. Two were untested branches, now covered: `edit`
+accepting any directory entry rather than a directory (a plain file in the cache), and the
+usage-versus-run distinction for a name that came out of the manifest. The third —
+removing `force: false` — survived because it is genuinely unreachable behind the `mkdir` claim; the
+option stays, and the comment and the noridoc were both rewritten to stop claiming it is the guard.
+
+### Behaviour changes a user will notice
+
+- The bundled meta-skill's change loop now names `edit` where it named `dir`, so an agent following
+  it gets one directory instead of the cache root plus instructions for finding the right
+  subdirectory. The skill body changed, so the first compile after upgrading rewrites that file —
+  which is the ordinary content-update path, not a refusal.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -941,11 +1083,11 @@ Added by increment 6:
     acting. Declined for now because `status` plus the refusal list report the same ground after the
     fact, and a flag that changes whether a command writes is a second path through the one module
     that touches a user's project.
-19. **What does `fork` take?** §9 lists it beside `new` and `init`, but §5.1's "forked download" is a
-    remote operation while the obvious local reading is "copy a cache entry under a new name". This
-    is why increment 6 did not build it. When it is built, the version almost certainly resets rather
-    than carrying over: `name@version` is the key drift and digest logic is about to be keyed on, so
-    two different artifacts sharing one version is a correctness trap, not just a lie about lineage.
+19. ~~**What does `fork` take?**~~ **Settled in increment 8** as the local reading, on the strength
+    of the older spec's local-only list. The version does reset — but _not_ for the reason recorded
+    here, which does not hold: the sha carry-forward is keyed `name@version` and a fork's name
+    differs, so two artifacts sharing a version was never reachable this way. The reason is §3.1's
+    "the version this will publish as".
 20. **What is `init --assist` for?** §9 says "mechanical by default, `--assist` shells out to an
     agent for the fuzzy parts only", and the mechanical half is now built, which makes the question
     concrete for the first time: what is left is naming, description, and deciding whether two
@@ -977,19 +1119,23 @@ now**, so that premise no longer holds.
 
 ## Suggested next increment
 
-**§14's build-order list for the client's local half is now complete.** `new`, `init`, `switch`,
-`layer`, `clear`, the compile, the manifest, hash-on-write and the meta-skill are all done, which
-is the point §14 nominates as the moment to start against a registrar.
+**Every verb that works offline now exists except `completion`.** §9's "local, no remote" rows are
+complete, which is the standalone-tool claim §0 makes as a design goal rather than an accident.
 
-The remaining local verbs are `edit` and `completion`, both small, and `fork`, which still needs
-one decision first: §9 lists it beside `new` and `init`, but §5.1's "forked download" is a remote
-operation while the obvious local reading is "copy a cache entry under a new name". Building the
-wrong one is worse than waiting.
+`completion` is the last one, and it is a different shape from everything built so far — generating
+shell scripts rather than reading and writing files. v1's is the cautionary tale worth reading
+first: its command list was hardcoded and had gone stale, omitting `new`, `config`, `register` and
+`upload`, and one of its per-command branches was unreachable because the word list never offered
+the name it matched on. v2's root help derives its command list from what is registered, and the
+same discipline is what `completion` needs. Its one genuinely useful dynamic completion — skillset
+names for `switch`, `layer`, `unlayer`, `fork` and `edit` — is already served by `list` printing
+bare names one per line, where v1's needed a `sed` to strip a ` (linked)` suffix.
 
 `download` remains the first thing that needs the registrar, and it is what makes materialized
 dependencies real — until it exists, every `skills/` and `subagents/` path the compiler reads is
 only reachable by hand. It is also what would give a layer a `sha` to record, which the compiled
-manifest already carries a field for and nothing currently writes.
+manifest already carries a field for and nothing currently writes, and which `fork` named as the
+missing half of a provenance pointer.
 
 Added by increment 7:
 
@@ -1018,3 +1164,31 @@ Added by increment 7:
     that exist are real ones: ship a skill of that name in a layer, or use Claude Code's own
     `skillOverrides`. Revisit only with a concrete report, and never by documenting an opt-out that
     does not actually opt out — which is ESLint's `--no-ignore` mistake.
+
+Added by increment 8:
+
+25. **`new` disagrees with every later verb about the exit code for a rejected name.** `new` returns
+    exit 1, documented in its own bullet as "a rejected name is a runtime outcome, not CLI misuse".
+    `init`, `switch`, `layer`, and now `fork` and `edit` return 2, and the rule written down in
+    increment 2 — `usage` means "the CLI could have rejected this input before running anything" —
+    plainly covers a syntactically invalid name. `new` is the outlier and predates the rule. It was
+    left alone here because changing it is a user-visible contract change with an explicit test
+    asserting the current behaviour, and doing it inside a `fork` increment would bury it. The
+    recommendation is to change `new` to 2 in its own commit, since an agent that learns the rule
+    from one creation verb and applies it to another currently gets it wrong.
+26. **Should `edit` grow an `--open` flag, or a `git var GIT_EDITOR`-style companion?** No, on
+    today's evidence, but the shape worth revisiting is not the flag: it is systemd's, where the
+    interactive verb and the scriptable one are separate names. If an editor launch is ever wanted
+    it should be a distinct verb, and it will need git's `sh -c '<editor> "$@"'` discipline, which
+    Node's `shell: true` cannot express — it concatenates, so the path would be shell-interpreted.
+27. **Should `fork` exclude anything from the copy?** v1's unmerged fix had to exclude `.git`,
+    `node_modules`, `.nori-version` and generated agent state, because a v1 cache entry could
+    contain all of them. Nothing v2 writes into a cache entry produces any: §5.3's `download`
+    materializes into the entry and §5.4's `clone` checks out somewhere else. Not pre-built, but it
+    is the first question `download` and `clone` should each answer, because the failure mode is a
+    fork that silently inherits the source's remote or its registrar provenance — which in v1 made
+    `switch` refetch the fork's name from the source's registrar and replace the fork's directory.
+28. **Is a half-populated cache entry worth closing?** `fork` populates in place behind an atomic
+    `mkdir` claim, so a concurrent reader can see a partial entry. Go hit this and answered with a
+    `.partial` sentinel after backing out temp-dir-then-rename over a Windows failure. Nothing in
+    this client reads the cache while writing it, so it is deferred to whichever verb first does.

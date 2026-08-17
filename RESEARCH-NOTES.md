@@ -656,7 +656,8 @@ optimal-string-alignment distance in `src/core/suggest.ts`, matching commander's
   existing `new <name>` shape; repeated flags are what make list keys expressible without a
   comma-escaping scheme.
 - **No `config edit`.** Spec §9 lists `edit` as a separate verb about editing _skillsets_, not
-  config, and shelling out to `$EDITOR` is interactive — which the CLI contract forbids.
+  config, and shelling out to `$EDITOR` is interactive — which the CLI contract forbids. Increment 8
+  reaches the same conclusion for the skillset verb, with the evidence behind it.
 - **An exit-code rule, written down rather than left implicit.** 2 when the rejected input came
   from a set the CLI could have enumerated; 1 when a command ran and failed. Before this increment
   the only exit-2 cases came from commander, so the question never arose; adding enumerable-value
@@ -1925,7 +1926,8 @@ scan, not a parse.
 - **Auto-escaping template markers** in adopted prose.
 - **`fork`.** Spec §9 lists it beside `new` and `init`, but never says what it takes: §5.1's "forked
   download" is a remote operation, while the obvious local reading is "copy a cache entry under a new
-  name". Building the wrong one is worse than waiting.
+  name". Building the wrong one is worse than waiting. **Settled in increment 8** as the local
+  reading, on the older spec's local-only list.
 
 ---
 
@@ -2173,3 +2175,238 @@ and the fix was to make the file change only when it was actually wrong. A gener
   the entries already carry the layer name.
 - **Enumerating the verb surface in the skill body.** v1's `nori-info` delegates to `--help` and has
   needed one content edit in six months; an enumeration would need one per increment.
+
+---
+
+## 2026-08-16 — Increment 8: `fork` and `edit`, the last two offline authoring verbs
+
+Spec §14's build-order list for the client's local half is complete, so what is left that needs no
+registrar is §9's remaining "local, no remote" rows: `fork`, `edit` and the utility verb
+`completion`. `fork` and `edit` are taken together because they are one shape — "get me a cache entry
+I can change" — and because each is the other's next action: `fork` refuses a source whose manifest
+it cannot rewrite, and the only useful thing to say next is where that file is.
+
+Two entries in these notes are superseded by this increment and are corrected here rather than left
+to contradict it: increment 6's **"`fork` … building the wrong one is worse than waiting"**, and
+increment 2's **"shelling out to `$EDITOR` is interactive — which the CLI contract forbids"**, which
+was written about `config edit` and is here confirmed as the rule for the skillset verb too.
+
+### What `fork` is: §9's table settles it, and the original spec confirms it
+
+Open question 19 recorded the ambiguity — §9 lists `fork` under **local, no remote** beside `new` and
+`init`, while §5.1's "forked download" and §10's "import as a fork with a provenance pointer" are
+both remote operations. The tie-break is that the older spec this one supersedes
+(`~/code/nori/skillsetsv2.md`, quoted in the design transcript at line 97) lists "a user can fork an
+existing skillset" inside its **local only view**, in the same list as create, switch, layer and
+clear. §5.1's "forked download" is a property of `submit` — what it copies for a unit that was
+downloaded and then edited — not a second verb wearing the same name. So `fork` is local: copy a
+cache entry under a new name.
+
+### The version question: the ecosystem carries it over, and that is not applicable here
+
+This was worth checking because increment 6 pre-committed to resetting and the ecosystem does the
+opposite.
+
+- **SemVer 2.0.0** (retrieved 2026-08-16) says only that a released version's contents must not
+  change. It has **no rule about renaming or forking**, and no rule that two artifacts may not share
+  a version number.
+- **npm's unpublish policy** states the real invariant: "once `package@version` has been used, you
+  can never use it again … no other package can ever be published with that name at that version."
+  The constraint binds the **pair**. A rename already vacates a fresh coordinate space.
+- **Homebrew `brew extract`** — the closest existing "copy this package somewhere I can change it"
+  verb — **carries the version over and encodes it in the new filename** (`foo@1.2.3.rb`). **Go**
+  forks via `replace`, which keeps the upstream path and version entirely. **`npm init` in a copied
+  directory "will keep any fields and values that were already set"**, so `1.0.0` is npm's
+  _authored-from-nothing_ default, not its _copy_ default.
+- **Ubuntu's `ubuntu1` suffix** is the case that proves the rule: it exists because a downstream fork
+  of a Debian package **cannot change the name**, so the fork has to be encoded in the version. A
+  nori fork changes the name, so it needs no such encoding.
+
+So there is no citable rule requiring a reset, and increment 6's stated reason — that `name@version`
+is the key drift and digest logic is keyed on — **does not survive contact with the code**: the sha
+carry-forward in `stack.ts` is keyed `` `${name}@${version}` ``, and a fork's name differs, so
+`alpha@2.7.3` and `beta@2.7.3` were never going to collide.
+
+**The version is reset anyway, for a different and better reason.** §3.1 defines the field as "the
+version this will publish as; publish rejects if the tag exists". Nothing named `beta` has ever been
+published, so a fork inheriting `2.7.3` would create `skillsets/beta@2.7.3` as the _first_ tag in
+that unit's series, asserting a history of 2.7.2 and earlier that does not exist. Homebrew's
+counter-example carries the version precisely because `brew extract` is preserving a _specific
+historical build of the same software_; a nori fork is the opposite — the user is forking in order to
+change it. The reset is to `new`'s `DEFAULT_VERSION`, from the same constant, and `--version`
+overrides it for anyone who does want to continue the source's series.
+
+### Provenance is reported, not recorded
+
+OCI's image spec is the best prior art for a fork pointer, and its shape is instructive: it pairs a
+**mutable** reference (`org.opencontainers.image.base.name`) with an **immutable** content id
+(`…base.digest`), and says the digest SHOULD accompany the name. That pairing is the whole answer to
+staleness — and the immutable half does not exist here, because a local cache entry has no commit sha
+until `download` writes one (the compiled manifest carries a `sha` field that nothing yet fills).
+
+Recording a bare `forkedFrom: "alpha"` would therefore be the half of the OCI shape that goes stale,
+in a manifest whose fields §3.1 enumerates and CI validates as a `strictObject`. No ecosystem
+surveyed has a first-class fork field at all; the nearest analogues are OCI's pair and Ubuntu's
+`XSBC-Original-Maintainer`. So the source and its version are **reported on stderr and in `--json`**
+and nothing is written into `nori.json`.
+
+`owner` is the one inherited field that is dropped rather than carried, because §3.1 defines it as
+"set once at creation" and a fork is a creation: carrying it makes the registrar UI attribute the new
+unit to the person who wrote the old one. The drop is named in the run's notes.
+
+### `fs.cp` has three defaults that are wrong for this
+
+Read against the Node source (`lib/internal/fs/cp/cp.js`, v20/v22/v24 branch heads, retrieved
+2026-08-16):
+
+- **`force` defaults to `true`.** `fs.cp(src, dest, {recursive: true})` onto an existing entry
+  silently merges and overwrites. The destination must be guarded before the copy, not by `fs.cp`.
+- **`errorOnExist` was ignored for directory-to-directory copies** until
+  [nodejs/node#58947](https://github.com/nodejs/node/issues/58947), fixed only in v25.5.0 and
+  backported to v24.13.1 / v22.22.1 — all **above** this package's declared floor of Node 20.10.0. It
+  cannot be the guard.
+- **`verbatimSymlinks` defaults to `false`**, which rewrites a _relative_ symlink into an **absolute**
+  path pointing back into the source tree ([nodejs/node#41693](https://github.com/nodejs/node/issues/41693),
+  2022; the option was added in v16.15.0 but the default was never changed). A fork would end up with
+  links into the entry it was forked from.
+
+Also: mode bits are preserved by an unconditional `chmod`, hardlinks are **not** preserved, sockets
+and FIFOs throw, mtimes are not preserved by default, and there is **no atomicity and no rollback** —
+a throw mid-walk leaves a partly populated destination. `fs.cp` is Stability 1 (Experimental) in Node
+20 and became stable in v22.3.0; every option relied on here has existed since v16.15.0.
+
+### Atomicity: Go abandoned the temp-dir-then-rename dance, and this codebase already has the answer
+
+The obvious "copy to a temp sibling, then rename into place" is what Go's module cache **used** to
+do and deliberately stopped doing. Verbatim from `src/cmd/go/internal/modfetch/fetch.go`:
+
+> Before Go 1.16, we extracted to a temporary directory with a random name then renamed it into
+> place with os.Rename. On Windows, this failed with ERROR_ACCESS_DENIED when another process
+> (usually an anti-virus scanner) opened files in the temporary directory.
+
+Go replaced it with a `.partial` sentinel file written before extraction and removed after, with
+readers treating its presence as "not there". npm's `cacache` sidesteps the question entirely by
+being content-addressed, and `@npmcli/fs`'s `move-file` catches **`EPERM` alongside `EXDEV`** — the
+Windows case — before falling back to a per-entry copy.
+
+None of that is needed here. This repo already has the idiom, used twice verbatim in `new.ts` and
+`init.ts`: a **non-recursive `mkdir`** whose `EEXIST` is the name-taken answer, populate in place, and
+`fs.rm` the entry if a later step fails. It is the same atomic no-clobber guarantee, it is the
+concurrency guard, it covers the name-taken-by-a-file case, and it does not inherit a failure mode Go
+had to back out of. The cost, stated: a concurrent reader can observe a half-populated entry, which
+is the state `.partial` exists to hide. Nothing in this client reads the cache concurrently with a
+write, and a sentinel is a mechanism `download` should introduce when it has a reason to.
+
+### `edit` does not spawn an editor, and the evidence is unusually one-sided
+
+The conventional `edit` verb runs `$VISUAL`/`$EDITOR`. That is not available here — the CLI runs no
+subprocesses and takes no interactive path — so the question was whether the invariant should bend.
+It should not, and the research argues it more strongly than the invariant does.
+
+**There is no convention that a tool prints a path when it is not on a TTY.** The attested pattern is
+the opposite: `edit` stays explicitly interactive, and the non-interactive half is a **separately
+named verb or flag**. The pairing is remarkably consistent —
+
+| interactive         | non-interactive read          | non-interactive write      |
+| ------------------- | ----------------------------- | -------------------------- |
+| `systemctl edit`    | `systemctl cat`               | `systemctl edit --stdin`   |
+| `crontab -e`        | `crontab -l`                  | `crontab <file>`           |
+| `git config --edit` | `git config --list` / `--get` | `git config <key> <value>` |
+| `kubectl edit`      | `kubectl get -o yaml`         | `kubectl apply -f -`       |
+| `npm edit`          | `npm root`, `npm prefix`      | —                          |
+
+And when systemd was asked for exactly the TTY-conditional behaviour under consideration here, it was
+rejected by name ([systemd#21862](https://github.com/systemd/systemd/issues/21862), 2022-01-31):
+
+> That's really not what `systemctl edit` is for. Seems to me a nicer fix … if we had `systemctl
+write` or so, which can create unit files from data you pass in stdin … i.e. an **explicit call
+> makes more sense then to make an explicitly interactive operation magic in some cases**.
+
+systemd shipped `systemctl edit --stdin` in v256 — the explicit flag, not the ambient-state switch.
+TTY detection is independently unreliable: `pre-commit#1459` records `stderr.isatty()` false while
+stdin and stdout are true on macOS, with no correct fd to probe, and an agent harness is exactly the
+environment where the answer is wrong.
+
+So v2's `edit <name>` is v1's _fallback path_ promoted to the whole verb: print the cache directory,
+one line on stdout, notes on stderr. It is `systemctl cat`'s slot in the table above, and it makes
+`cd "$(sks edit foo)"` work.
+
+**What spawning would have cost, recorded so it is not reached for later.** git passes the editor
+through `sh -c '<editor> "$@"'` (`run-command.c`), which shell-evaluates the _editor string_ while
+keeping the _path_ a separate `argv` element — a deliberate injection boundary. **Node's
+`shell: true` has no `"$@"` equivalent**: it concatenates command and arguments into one string, so
+`spawn(editor, [dir], {shell: true})` genuinely shell-interprets the directory path, and Node's own
+docs say "do not pass unsanitized user input to this function". Skipping the shell is not an option
+either — a git maintainer's still-open [cli/cli#925](https://github.com/cli/cli/issues/925) explains
+that `VISUAL='f() { vim "$@"; };f'` is a real configuration and that "while it is very tempting to
+try to avoid invoking the shell … it is actually required for compatibility with Git". On top of
+that: GUI editors that return immediately are undetectable in principle (each needs a differently
+spelled flag — `code --wait`, `subl -n -w`, `gvim -f`, `nvim-qt --nofork`), so kubectl gives up and
+compares stripped content instead; Windows `.cmd` shims cannot be spawned directly (CVE-2024-27980,
+DEP0190), which is what `code` is on Windows; and `gh` still has an open data-loss bug
+([cli/cli#9737](https://github.com/cli/cli/issues/9737)) from `defer`-deleting the temp file across a
+later fallible step.
+
+### v1's `edit` and `fork` are prior art mostly by way of their defects
+
+- **`edit` runs `execFile("code", [dir])`** — hardcoded, no `$EDITOR`, no `--wait`, no `detached`, no
+  TTY check, and it has never been touched since the day it was added. Its failure path prints the
+  directory and **returns success**, so "VS Code is not installed" and "the editor opened" are
+  reported identically. v1's own `dir` verb does the spawn correctly (`detached: true`,
+  `stdio: "ignore"`, `unref()`), which makes the omission a slip rather than a decision.
+- **`fork` copies with a bare `fs.cp(src, dest, {recursive: true})`** — every default above left as-is
+  — and rewrites exactly one field, `nori.json`'s `name`. That rewrite was itself a bug fix (#389,
+  Feb 2026: "forking copied `nori.json` as-is, leaving the source skillset's name in the forked
+  copy"), and **four tests assert the version carries over**.
+- **The inherited-identity bug that follows from it is real and was never shipped as fixed.** A fork
+  also copies `.nori-version` and `nori.json`'s server-set `registryURL`, so `switch`'s
+  `resolveRedownloadSource` sees a non-null registry alongside the fork's _new_ identity and refetches
+  `personal/my-fork` from the source's registrar — a name that 404s or belongs to somebody else, after
+  which `registryDownloadMain` replaces the fork's directory. An unmerged branch (PR #558) fixes the
+  whole class — excluding `.nori-version`, `delete metadata.registryURL`, rejecting symlinks,
+  submodules and nested repos, and `git init`-ing a fresh repo — and never landed. v2 has no such
+  field yet, which is the argument for deciding the rule _now_: a fork inherits nothing that names the
+  source.
+
+### Decisions taken for increment 8
+
+- **`fork <source> <name>` is local**, per §9's table and the original spec's local-only list.
+- **The version resets to `DEFAULT_VERSION`**, from `new`'s constant, because §3.1's version is what
+  the unit _will publish as_ and the fork has published nothing. `--version` overrides.
+- **`owner` is dropped; every other manifest field is carried through.** Not unknown keys, though:
+  `parseManifest` is a `strictObject`, so a manifest carrying one is already unreadable to
+  `readSkillset` and already a problem to `list`. A fork that preserved it would be the only place
+  in the tool that accepted it, so the source is parsed and the fork is built from the parsed value.
+  (This corrects the first draft of this note, which borrowed `config`'s spread-through rule — that
+  file has a deliberately open schema and this one does not.)
+- **Nothing records the source in the manifest.** The fork's origin is reported, not stored, because
+  the OCI shape needs an immutable id this client cannot yet produce.
+- **The copy is `fs.cp` with `recursive: true`, `verbatimSymlinks: true` and `force: false`**, after a
+  non-recursive `mkdir` has claimed the name, with `fs.rm` rollback if a later step fails.
+- **A source whose `nori.json` cannot be parsed, or whose forked manifest would not validate, is
+  refused** — the alternative is v1's #389, a fork that claims to be its source — and the refusal
+  names `edit <source>` as the next action.
+- **`edit [name]` prints a directory and spawns nothing.** With no name it resolves the **last**
+  layer in the folder's compiled manifest, which is the layer whose content wins.
+- **`edit` deliberately does not go through `readSkillset`.** A cache entry with a damaged manifest is
+  precisely the one a user needs to open, so `edit` validates the name, resolves the directory and
+  checks that it is there — nothing more. It is the one verb that must work on a broken unit.
+
+### Deliberately not adopted
+
+- **Spawning `$VISUAL`/`$EDITOR`, with or without a TTY check.** Reasons above; the shortest of them
+  is that Node cannot reproduce git's `"$@"` injection boundary under `shell: true`.
+- **A `forkedFrom` field in `nori.json`.** The mutable half of the OCI pair without the immutable
+  half, in a schema the spec enumerates and CI validates.
+- **Copy-to-temp-then-rename.** Go backed it out over Windows `ERROR_ACCESS_DENIED`; the `mkdir`
+  EEXIST idiom already in `new.ts` gives the same no-clobber guarantee.
+- **A `.partial` sentinel.** The right answer to the half-populated-entry window, and a mechanism to
+  add when something actually reads the cache concurrently with a write.
+- **Excluding `.git`, `node_modules` or `.nori-version` from the copy**, which v1's unmerged fix
+  needed. Nothing v2 writes into a cache entry produces any of them: §5.3's `download` materializes
+  into the entry and §5.4's `clone` checks out somewhere else entirely. Recorded as a question for
+  whichever of those lands first rather than pre-built.
+- **`fork --description/--owner/--license/--keywords`.** `--version` is carried because it is the one
+  field this verb decides against the ecosystem's grain; the rest are `edit`'s job now.
+- **`edit` printing the file contents** (`systemctl cat`'s other half). `status` and `explain` already
+  report the compiled side, and the cache side is a directory rather than one file.

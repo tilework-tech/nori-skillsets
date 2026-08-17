@@ -40,9 +40,10 @@ to check whether a path is safe to create.
 Editing a compiled file directly is the one thing that does not work. Instead:
 
 1. `nori-skillsets explain <path>` — find the layer that owns it.
-2. `nori-skillsets dir` — the cache directory holding every layer, one subdirectory per skillset.
+2. `nori-skillsets edit <layer>` — the directory holding that layer's source, one line on stdout.
    Edit the file there. A skill lives at `<layer>/inlined-skills/<skill>/SKILL.md`, a subagent at
    `<layer>/inlined-subagents/<name>/SUBAGENT.md`, and instruction prose in `<layer>/AGENTS.md`.
+   With no name it answers for the last layer compiled here, which is the one whose content wins.
 3. `nori-skillsets switch` — recompile the stack already recorded here, and the edit lands.
 
 If a compile refused a path because it was edited in place, copy the wanted change into the layer
@@ -56,6 +57,7 @@ nori-skillsets switch <name...>    # replace this folder's stack, earliest layer
 nori-skillsets layer <name>        # add one on top; its instructions read last
 nori-skillsets unlayer <name>      # take one off
 nori-skillsets clear               # remove the compiled files, keeping the stack
+nori-skillsets fork <from> <name>  # copy a skillset to change it without touching the original
 ```
 
 `nori-skillsets switch` with no name recompiles the stack the folder already recorded, which is

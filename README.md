@@ -5,7 +5,8 @@ nori-skillsets.
 
 The client is useful with no registrar at all. Creating and listing skillsets, choosing which agents
 to compile for, compiling a stack of skillsets into a project, adopting the configuration a project
-already has, and inspecting what is compiled where all work offline against local files.
+already has, forking a skillset so it can be changed without touching the original, and inspecting
+what is compiled where all work offline against local files.
 
 ## Install
 
@@ -19,19 +20,21 @@ npm install -g nori-skillsets
 
 ## Commands
 
-| command               | what it does                                                 |
-| --------------------- | ------------------------------------------------------------ |
-| `new <name>`          | Create a new skillset in the local cache                     |
-| `init <name>`         | Adopt the agent config this folder already has as a skillset |
-| `list`                | List the skillsets in the local cache                        |
-| `dir`                 | Print the local cache directory                              |
-| `config <subcommand>` | Read and change settings that apply to every project         |
-| `switch [names...]`   | Replace this folder's layer stack and compile it             |
-| `layer <name>`        | Add a skillset on top of this folder's stack and recompile   |
-| `unlayer <name>`      | Remove a skillset from this folder's stack and recompile     |
-| `clear`               | Remove the compiled output, keeping the stack that made it   |
-| `status`              | Report what is compiled here, and what has changed since     |
-| `explain <path>`      | Report which layer owns a path, or holds a block inside it   |
+| command                | what it does                                                 |
+| ---------------------- | ------------------------------------------------------------ |
+| `new <name>`           | Create a new skillset in the local cache                     |
+| `init <name>`          | Adopt the agent config this folder already has as a skillset |
+| `fork <source> <name>` | Copy a skillset in the cache under a new name                |
+| `list`                 | List the skillsets in the local cache                        |
+| `dir`                  | Print the local cache directory                              |
+| `edit [name]`          | Print the directory holding a skillset's source              |
+| `config <subcommand>`  | Read and change settings that apply to every project         |
+| `switch [names...]`    | Replace this folder's layer stack and compile it             |
+| `layer <name>`         | Add a skillset on top of this folder's stack and recompile   |
+| `unlayer <name>`       | Remove a skillset from this folder's stack and recompile     |
+| `clear`                | Remove the compiled output, keeping the stack that made it   |
+| `status`               | Report what is compiled here, and what has changed since     |
+| `explain <path>`       | Report which layer owns a path, or holds a block inside it   |
 
 Run `nori-skillsets --help` for the full interface, or `nori-skillsets <command> --help` for one
 command's options. Every command accepts `--json`.
@@ -156,6 +159,34 @@ holding different copies of one skill, Codex's TOML subagents, a subagent filed 
 that has nowhere to go in the flat compiled layout, MCP or hooks files, a template marker in your
 prose that compilation would rewrite — is reported rather than silently changed.
 
+### Changing a skillset, including one you did not write
+
+```bash
+sks fork org-baseline my-baseline    # copy it under a name of your own
+cd "$(sks edit my-baseline)"         # the directory holding that skillset's source
+$EDITOR AGENTS.md                    # change it there, where it survives a recompile
+sks switch my-baseline --project ~/code/my-project
+```
+
+`fork` copies the source's content and nothing that identifies it. The version restarts at `1.0.0`
+unless `--version` says otherwise — the copy has published nothing, so inheriting `2.7.3` would make
+its first release claim a history that never happened — and `owner` is dropped, since it names who
+created a unit and a fork is a new one. Both are reported rather than dropped quietly. Nothing
+records where the fork came from: that pointer needs an id that cannot change under it, and a local
+copy has none until it comes from a registrar. The source is left exactly as it was, a name already
+in the cache is refused rather than merged into, and a source whose `nori.json` cannot be read is
+refused too, naming `sks edit <source>` — copying it would leave the source's name inside your copy.
+
+`edit` prints one directory and nothing else, and starts no editor. It is the read half of the pair
+that tools like `systemctl` split into `edit` and `cat`, which is what makes `cd "$(sks edit foo)"`
+work — a tool that opened an editor here would have nothing to say when it is not on a terminal. With
+no name it answers for the last layer compiled into the folder, which is the layer whose content
+wins and therefore the one a change belongs in. It is also the one command that still answers for a
+skillset whose `nori.json` is missing or damaged, because that is exactly when you need to open it.
+
+Editing a compiled file in the project instead does not survive: the next compile refuses the path
+and reports it, which is edit detection working rather than an error.
+
 ### Choosing which agents to compile for
 
 Targets are chosen explicitly and never guessed from which dot-directories a project happens to
@@ -188,7 +219,9 @@ machine-wide.
 
 The primary consumer of this CLI is a coding agent, so:
 
-- No colors, spinners, animations, or interactive prompts. Every parameter has a flag.
+- No colors, spinners, animations, or interactive prompts. Every parameter has a flag, and nothing
+  hands you off to another program — `sks edit` prints the directory a change belongs in rather than
+  opening an editor there, so the answer is the same whether or not anyone is at a terminal.
 - `--json` emits a single machine-readable document on stdout:
   `{"ok":true,"data":{…}}` or `{"ok":false,"error":{"code":…,"message":…}}`.
 - stdout carries data only; prose, warnings, and the "learn more" pointer go to stderr. That is

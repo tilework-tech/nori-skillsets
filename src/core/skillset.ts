@@ -227,8 +227,14 @@ const readInstructions = async (
   return chosen?.contents;
 };
 
-/** The cache entries a mistyped name might have meant. */
-const cachedNames = async (env: NodeJS.ProcessEnv): Promise<Array<string>> => {
+/**
+ * The cache entries a mistyped name might have meant.
+ *
+ * Deliberately not `listUnits`, which requires a `nori.json`: an entry whose manifest is missing or
+ * damaged is still a directory the user named, and leaving it out of the candidates would answer a
+ * typo for a broken skillset with "no such thing" instead of the name they meant.
+ */
+export const cachedNames = async (env: NodeJS.ProcessEnv): Promise<Array<string>> => {
   const entries = await fs
     .readdir(skillsetsDir(env), { withFileTypes: true })
     .catch((err: NodeJS.ErrnoException) => {

@@ -18,7 +18,7 @@ Path: @/assets
 ### Core Implementation
 
 - `meta-skill/SKILL.md` carries agent frontmatter (`name`, `description`) and prose. The description is the trigger surface — it names the situations that should make an agent reach for it: a `NORI MANAGED BLOCK` marker, a refused compile, a mention of layers or skillsets.
-- It is a **pointer document, not an enumeration**. It teaches the loop — ask `status` what is compiled, ask `explain` who owns a path, edit the layer in the cache directory, recompile with `switch` — and defers the flag surface to `--help`, so it cannot fall out of step with the tool.
+- It is a **pointer document, not an enumeration**. It teaches the loop — ask `status` what is compiled, ask `explain` who owns a path, ask `edit` which directory holds that layer's source, change the file there, recompile with `switch` — and defers the flag surface to `--help`, so it cannot fall out of step with the tool. Every step of that loop names a verb rather than a location, which is why the edit step points at `edit <layer>` rather than at the cache directory as a whole: a reader given the whole cache still has to work out which subdirectory holds the layer that owns the file they just asked about.
 - It states the ground rules the CLI enforces: the compiled files are generated, editing one works only until the next compile refuses it, and `.nori/manifest.json` is an implementation detail whose shape will change while the verbs will not.
 
 ### Things to Know

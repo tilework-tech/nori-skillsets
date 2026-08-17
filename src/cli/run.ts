@@ -14,6 +14,8 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
+import { editSkillset } from "../commands/edit.js";
+import { forkSkillset, type ForkResult } from "../commands/fork.js";
 import {
   explainPath,
   statusOf,
@@ -168,11 +170,99 @@ const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
       collect({ ok: true, lines: [dir], data: { dir } });
     });
 
+  program
+    .command("fork")
+    .description("Copy a skillset in the local cache under a new name")
+    .argument("<source>", "skillset to copy; it is left untouched")
+    .argument("<name>", "name for the copy, used as its directory name")
+    .option("--version <version>", "exact version for the copy; defaults to a fresh 1.0.0")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/fork")}`)
+    .action(async (source: string, name: string, options: { version?: string }) => {
+      collect(forkOutcome(await forkSkillset({ source, name, version: options.version }, io.env)));
+    });
+
+  program
+    .command("edit")
+    .description("Print the directory holding a skillset's source, so a change can be made there")
+    .argument("[name]", "skillset to locate; omit for the last layer compiled into this folder")
+    .option("--project <dir>", "project whose stack to read; defaults to the working directory")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/edit")}`)
+    .action(async (name: string | undefined, options: { project?: string }) => {
+      collect(await editOutcome(name, options.project ?? io.cwd, io.env));
+    });
+
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+/**
+ * A fork's outcome, as both prose and JSON.
+ *
+ * stdout is the one directory the caller now wants to be in, so `cd "$(… fork a b)"` works; what the
+ * fork did not inherit goes to stderr, because a dropped field the user cannot see is the silent
+ * loss this verb exists to avoid.
+ */
+const forkOutcome = (result: ForkResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/fork"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.dir],
+    data: {
+      name: result.name,
+      dir: result.dir,
+      version: result.version,
+      source: result.source,
+      sourceVersion: result.sourceVersion,
+      dropped: result.dropped,
+    },
+    notes: [
+      `forked ${result.source}@${result.sourceVersion} as ${result.name}@${result.version}`,
+      ...result.dropped.map(
+        (field) => `dropped ${field}, which names the source rather than its content`,
+      ),
+    ],
+  };
+};
+
+/** Where a skillset's source lives, as both prose and JSON. */
+const editOutcome = async (
+  name: string | undefined,
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Outcome> => {
+  const result = await editSkillset({ name, root }, env);
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/edit"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.dir],
+    data: { name: result.name, dir: result.dir, fromStack: result.fromStack },
+    notes: result.fromStack
+      ? [`${result.name} is the last layer compiled into ${root}, so its content wins`]
+      : [],
+  };
 };
 
 const CONFIG_SOURCE = `\nSource: ${sourceFile("commands/config")}`;

@@ -28,6 +28,8 @@ const VERBS = [
   "status",
   "explain",
   "init",
+  "fork",
+  "edit",
 ];
 
 const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
@@ -1120,5 +1122,183 @@ describe("the name of the built-in layer", () => {
     expect(result.exitCode).toBe(1);
     const error = soleJsonDocument(result).error as Record<string, unknown>;
     expect(String(error.message)).toMatch(/reserved|built-in/i);
+  });
+});
+
+describe("fork", () => {
+  test("prints the new cache directory and nothing else, so it can be substituted", async () => {
+    await writeSkillset(tmp, "alpha", { instructions: "alpha instructions\n" });
+
+    const result = await runCli(["fork", "alpha", "beta"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const printed = stdoutLines(result);
+    expect(printed).toHaveLength(1);
+    await expect(fs.readFile(path.join(printed[0] as string, "AGENTS.md"), "utf8")).resolves.toBe(
+      "alpha instructions\n",
+    );
+  });
+
+  test("reports the source it copied on stderr, where it cannot corrupt the path", async () => {
+    await writeSkillset(tmp, "alpha", { version: "2.7.3" });
+
+    const result = await runCli(["fork", "alpha", "beta"], tmp.env);
+
+    expect(result.stderr).toContain("alpha@2.7.3");
+  });
+
+  test("names the owner it dropped, rather than dropping it silently", async () => {
+    await writeSkillset(tmp, "alpha", {
+      rawManifest: `${JSON.stringify({
+        name: "alpha",
+        version: "1.0.0",
+        type: "skillset",
+        owner: "jane@corp.com",
+      })}\n`,
+    });
+
+    const result = await runCli(["fork", "alpha", "beta"], tmp.env);
+
+    expect(result.stderr).toContain("owner");
+  });
+
+  test("reports the same directory under --json as it does in prose", async () => {
+    await writeSkillset(tmp, "alpha", { version: "2.7.3" });
+
+    const prose = await runCli(["fork", "alpha", "beta"], tmp.env);
+    const json = await runCli(["fork", "alpha", "gamma", "--json"], tmp.env);
+
+    const data = soleJsonDocument(json).data as Record<string, unknown>;
+    expect(data).toMatchObject({ name: "gamma", source: "alpha", sourceVersion: "2.7.3" });
+    expect(String(data.dir)).toBe(
+      path.join(path.dirname(stdoutLines(prose)[0] as string), "gamma"),
+    );
+  });
+
+  test("starts the fork at its own first version", async () => {
+    await writeSkillset(tmp, "alpha", { version: "2.7.3" });
+
+    const result = await runCli(["fork", "alpha", "beta"], tmp.env);
+
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(stdoutLines(result)[0] as string, "nori.json"), "utf8"),
+    );
+    expect(manifest).toMatchObject({ name: "beta", version: "1.0.0" });
+  });
+
+  test("sets the version it was given rather than starting a new series", async () => {
+    await writeSkillset(tmp, "alpha", { version: "2.7.3" });
+
+    const result = await runCli(["fork", "alpha", "beta", "--version", "2.7.4"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(stdoutLines(result)[0] as string, "nori.json"), "utf8"),
+    );
+    expect(manifest.version).toBe("2.7.4");
+  });
+
+  test("reports a missing source as a run that failed, with a suggestion", async () => {
+    await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["fork", "alpah", "beta", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.code).toBe("SOURCE_NOT_FOUND");
+    expect(error.suggestions).toContain("alpha");
+  });
+
+  test("reports a name already taken as a run that failed", async () => {
+    await writeSkillset(tmp, "alpha");
+    await writeSkillset(tmp, "beta");
+
+    const result = await runCli(["fork", "alpha", "beta", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("ALREADY_EXISTS");
+  });
+
+  test("reports an unusable new name as a usage error, naming what was wrong", async () => {
+    await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["fork", "alpha", "Beta", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
+describe("edit", () => {
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("prints the directory of the skillset it was asked about, and nothing else", async () => {
+    const dir = await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["edit", "alpha"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutLines(result)).toEqual([dir]);
+  });
+
+  test("prints one substitutable line for the folder's own layer too", async () => {
+    await writeSkillset(tmp, "omega", { instructions: "omega instructions\n" });
+    await writeSkillset(tmp, "alpha", { instructions: "alpha instructions\n" });
+    await runCli(["switch", "omega", "alpha", "--project", project.root], tmp.env);
+
+    const result = await runCli(["edit", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const printed = stdoutLines(result);
+    expect(printed).toHaveLength(1);
+    await expect(fs.readFile(path.join(printed[0] as string, "AGENTS.md"), "utf8")).resolves.toBe(
+      "alpha instructions\n",
+    );
+  });
+
+  test("reports the same directory under --json as it does in prose", async () => {
+    const dir = await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["edit", "alpha", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    expect(soleJsonDocument(result).data).toMatchObject({
+      name: "alpha",
+      dir,
+      fromStack: false,
+    });
+  });
+
+  test("reports a name that is not in the cache as a run that failed", async () => {
+    await writeSkillset(tmp, "alpha");
+
+    const result = await runCli(["edit", "alpah", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.code).toBe("SKILLSET_NOT_FOUND");
+    expect(error.suggestions).toContain("alpha");
+  });
+
+  test("reports a folder with no stack as a run that failed", async () => {
+    const result = await runCli(["edit", "--project", project.root, "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("NO_STACK");
+  });
+
+  test("reports an unusable name as a usage error, naming what was wrong", async () => {
+    const result = await runCli(["edit", "Alpha", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect((soleJsonDocument(result).error as Record<string, unknown>).code).toBe("INVALID_NAME");
   });
 });
