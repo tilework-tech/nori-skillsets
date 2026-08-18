@@ -9,6 +9,7 @@ import { SHELLS } from "../commands/completion.js";
 import { configPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
+import { claudeEnvelope, printingStub, writeStubAgent } from "../testing/stubAgent.js";
 import {
   makeTmpHome,
   makeTmpProject,
@@ -972,7 +973,82 @@ describe("init", () => {
     // did-you-mean ran at all.
     expect(result.stderr).toMatch(/did you mean[^\n]*\bclaude\b/i);
   });
-});
+
+  test("refuses as usage when given neither a name nor something to ask", async () => {
+    // Both halves of the name are now optional to commander, so the CLI has to say this itself.
+    const result = await runCli(["init", "--project", project.root], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toMatch(/name/i);
+  });
+
+  test("--json says which name the agent supplied and which the user did", async () => {
+    // The distinction is the whole point of the block: a caller has to be able to tell a name it
+    // chose from one a model invented.
+    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "nori-run-agent-"));
+    try {
+      const command = await writeStubAgent(
+        agentDir,
+        "agent",
+        printingStub(claudeEnvelope('{"name":"from-agent","description":"chosen"}')),
+      );
+      const env = {
+        ...tmp.env,
+        PATH: process.env.PATH,
+        NORI_ASSIST_COMMAND: `'${command}'`,
+        NORI_ASSIST_TIMEOUT_MS: "5000",
+      };
+
+      const chosen = await runCli(
+        ["init", "--project", project.root, "--assist", "--json"],
+        env,
+      );
+
+      const data = soleJsonDocument(chosen).data as Record<string, unknown>;
+      expect(data).toMatchObject({ name: "from-agent" });
+      expect(data.assist).toMatchObject({ engine: "claude", name: "from-agent" });
+    } finally {
+      await fs.rm(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  test("--json still parses, and still adopts, when the agent could not be run", async () => {
+    // Principle 7 in the machine-readable form: a caller parsing this must not have to handle a
+    // document that is not there.
+    const result = await runCli(
+      ["init", "typed", "--project", project.root, "--assist", "--json"],
+      { ...tmp.env, NORI_ASSIST_COMMAND: path.join(os.tmpdir(), "nori-absent-agent") },
+    );
+
+    expect(result.exitCode).toBe(0);
+    const data = soleJsonDocument(result).data as Record<string, unknown>;
+    expect(data).toMatchObject({ name: "typed" });
+    expect((data.assist as Record<string, unknown>).name).toBeUndefined();
+    expect((data.assist as { notes: Array<string> }).notes.length).toBeGreaterThan(0);
+  });
+
+  test("names the engines it will accept when asked for one it will not", async () => {
+    const result = await runCli(
+      ["init", "adopted", "--project", project.root, "--assist", "clode"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("codex");
+    expect(result.stderr).toMatch(/did you mean[^\n]*\bclaude\b/i);
+  });
+
+  test("refuses a compile target that is not an engine it can ask", async () => {
+    // The engine list and the agent list are different sets, and `cursor` is in exactly one of
+    // them. An implementation that routes this through the agent validator accepts it.
+    const result = await runCli(
+      ["init", "adopted", "--project", project.root, "--assist", "cursor"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(2);
+  });
+});});
 
 describe("explain", () => {
   let project: TmpProject;

@@ -31,6 +31,22 @@ import { readTextTree, type TextFile } from "./textTree.js";
 /** A skill or subagent taken out of a project, in the shape the cache stores it. */
 export type AdoptedUnit = { name: string; files: Array<TextFile> };
 
+/**
+ * A unit two targets hold different copies of, with both copies kept.
+ *
+ * The mechanical read still picks the first-configured target's copy, and still says so. This is
+ * the record that lets something later — `init --assist`, and nothing else today — choose the other
+ * one, which used to be impossible because the loser was dropped the moment a winner was found.
+ *
+ * A command is carried as a one-file unit named for its relative path, so every contender has the
+ * same shape whatever kind it is.
+ */
+export type AdoptedCollision = {
+  kind: "skill" | "subagent" | "command";
+  name: string;
+  contenders: Array<{ from: string; unit: AdoptedUnit }>;
+};
+
 export type ProjectConfig = {
   /** The instruction prose, with nori's own managed blocks removed. */
   instructions: string | undefined;
@@ -47,6 +63,8 @@ export type ProjectConfig = {
   /** Where this looked, so a folder with nothing in it can say what was expected. */
   sources: Array<string>;
   problems: Array<string>;
+  /** Units held in more than one differing copy, in the order the targets were read. */
+  collisions: Array<AdoptedCollision>;
 };
 
 export type ReadProjectOptions = {
@@ -100,7 +118,10 @@ const subdirectories = async (dir: string): Promise<Array<string>> => {
 const digestOf = (files: ReadonlyArray<TextFile>): string =>
   hashText(JSON.stringify(files.map((file) => [file.relative, file.contents])));
 
-type Claimed<T> = { value: T; from: string };
+/** A command as a one-file unit, so every contender has the same shape whatever kind it is. */
+const asUnit = (file: TextFile): AdoptedUnit => ({ name: file.relative, files: [file] });
+
+type Claimed<T> = { value: T; from: string; /** The name as written, before it was lower-cased. */ key: string };
 
 /**
  * Keeps the first target's copy of a name, reporting only a copy that actually differs.
@@ -120,14 +141,23 @@ const keepFirst = <T>(
   differs: (left: T, right: T) => boolean,
   describe: (from: string, held: string) => string,
   problems: Array<string>,
+  /** Called with both copies when they really are two copies of the same name. */
+  dispute?: (held: Claimed<T>, next: Claimed<T>) => void,
 ): void => {
   const held = into.get(key.toLowerCase());
   if (held === undefined) {
-    into.set(key.toLowerCase(), { value, from });
+    into.set(key.toLowerCase(), { value, from, key });
     return;
   }
-  if (differs(held.value, value)) {
-    problems.push(describe(from, held.from));
+  if (!differs(held.value, value)) {
+    return;
+  }
+  problems.push(describe(from, held.from));
+  // Names that differ only in case are not offered as a choice. Portability decided that one —
+  // the two cannot coexist on macOS or Windows — so there is no preference left to express, and
+  // offering it would invite an answer nori would have to refuse.
+  if (held.key === key) {
+    dispute?.(held, { value, from, key });
   }
 };
 
@@ -218,6 +248,28 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
 
   const problems: Array<string> = [];
   const sources: Array<string> = [];
+  const disputes = new Map<string, AdoptedCollision>();
+
+  /**
+   * Records both copies of a name two targets disagree about.
+   *
+   * Keyed by kind and name so a skill and a subagent called the same thing stay separate, and
+   * appending rather than replacing so a third target's copy joins the other two.
+   */
+  const dispute = (
+    kind: AdoptedCollision["kind"],
+    name: string,
+    held: { from: string; unit: AdoptedUnit },
+    next: { from: string; unit: AdoptedUnit },
+  ): void => {
+    const key = `${kind}:${name.toLowerCase()}`;
+    const existing = disputes.get(key);
+    if (existing === undefined) {
+      disputes.set(key, { kind, name, contenders: [held, next] });
+      return;
+    }
+    existing.contenders.push(next);
+  };
   const skills = new Map<string, Claimed<AdoptedUnit>>();
   const subagents = new Map<string, Claimed<AdoptedUnit>>();
   const commands = new Map<string, Claimed<TextFile>>();
@@ -277,6 +329,13 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
             `skill "${unit.name}" differs between ${held} and ${from}; ` +
             `the copy in ${held} is the one adopted`,
           problems,
+          (held, next) =>
+            dispute(
+              "skill",
+              unit.name,
+              { from: held.from, unit: held.value },
+              { from: next.from, unit: next.value },
+            ),
         );
       }
     }
@@ -308,6 +367,13 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
               `subagent "${unit.name}" differs between ${held} and ${from}; ` +
               `the copy in ${held} is the one adopted`,
             problems,
+            (held, next) =>
+              dispute(
+                "subagent",
+                unit.name,
+                { from: held.from, unit: held.value },
+                { from: next.from, unit: next.value },
+              ),
           );
         }
       }
@@ -333,6 +399,13 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
             `command "${file.relative}" differs between ${held} and ${from}; ` +
             `the copy in ${held} is the one adopted`,
           problems,
+          (held, next) =>
+            dispute(
+              "command",
+              file.relative,
+              { from: held.from, unit: asUnit(held.value) },
+              { from: next.from, unit: asUnit(next.value) },
+            ),
         );
       }
     }
@@ -384,5 +457,6 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
     commands: adoptedCommands,
     sources: [...new Set(sources)],
     problems,
+    collisions: [...disputes.values()],
   };
 };

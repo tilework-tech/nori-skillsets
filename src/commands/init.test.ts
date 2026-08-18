@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -10,6 +11,7 @@ import { type AgentName } from "../core/agents.js";
 import { compiledStateDir, skillsetDir } from "../core/paths.js";
 import { readSkillset } from "../core/skillset.js";
 import { projectSnapshot, projectTree, writeProjectFiles } from "../testing/projects.js";
+import { claudeEnvelope, printingStub, writeStubAgent } from "../testing/stubAgent.js";
 import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
 
 let tmp: TmpHome;
@@ -391,5 +393,205 @@ describe("init given the name of the built-in layer", () => {
 
     expect(result.message).toMatch(/reserved|built-in/i);
     expect(await inCache("nori", "nori.json")).toBe(false);
+  });
+});
+
+describe("init --assist", () => {
+  let agentDir: string;
+
+  beforeEach(async () => {
+    agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "nori-init-agent-"));
+    await writeProjectFiles(project.root, {
+      "CLAUDE.md": "Always run the tests.\n",
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+    });
+  });
+
+  afterEach(async () => {
+    await fs.rm(agentDir, { recursive: true, force: true });
+  });
+
+  /** An agent that answers with exactly `answer`, reachable only through the env. */
+  const agentSaying = async (answer: string): Promise<NodeJS.ProcessEnv> => {
+    const command = await writeStubAgent(
+      agentDir,
+      "agent",
+      printingStub(claudeEnvelope(answer)),
+    );
+    return {
+      ...tmp.env,
+      PATH: process.env.PATH,
+      NORI_ASSIST_COMMAND: `'${command}'`,
+      NORI_ASSIST_TIMEOUT_MS: "5000",
+    };
+  };
+
+  /** An env naming a program that is not there, which is every degradation at once. */
+  const noAgent = (): NodeJS.ProcessEnv => ({
+    ...tmp.env,
+    PATH: process.env.PATH,
+    NORI_ASSIST_COMMAND: path.join(agentDir, "absent"),
+  });
+
+  const assisted = async (
+    env: NodeJS.ProcessEnv,
+    options: { name?: string; agents?: Array<string>; root?: string } = {},
+  ): Promise<InitResult> =>
+    initProject(
+      {
+        root: options.root ?? project.root,
+        name: options.name,
+        agents: options.agents as Array<AgentName> | undefined,
+        assist: "claude",
+      },
+      env,
+    );
+
+  test("adopts under the name the agent chose, when none was given", async () => {
+    const env = await agentSaying('{"name":"team-baseline","description":"the team rules"}');
+
+    const result = await assisted(env);
+
+    if (!result.ok) {
+      throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
+    }
+    expect(result.name).toBe("team-baseline");
+    expect(JSON.parse(await cacheFile("team-baseline", "nori.json")).description).toBe(
+      "the team rules",
+    );
+  });
+
+  test("keeps the name the user typed, and asks only for the rest", async () => {
+    // A name given on the command line is not a fuzzy part, so nothing the agent says may move it.
+    const env = await agentSaying('{"name":"agent-picked","description":"still wanted"}');
+
+    const result = await assisted(env, { name: "mine" });
+
+    if (!result.ok) {
+      throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
+    }
+    expect(result.name).toBe("mine");
+    expect(await inCache("agent-picked", "nori.json")).toBe(false);
+    expect(JSON.parse(await cacheFile("mine", "nori.json")).description).toBe("still wanted");
+  });
+
+  test("writes no description at all when the agent offers none", async () => {
+    // `new` omits unsupplied optional fields rather than writing nulls, and a manifest nori wrote
+    // has to read back through the same parser that would refuse one.
+    const env = await agentSaying('{"name":"nameless"}');
+
+    await assisted(env);
+
+    expect(JSON.parse(await cacheFile("nameless", "nori.json"))).not.toHaveProperty("description");
+  });
+
+  test("adopts the copy of a disputed skill the agent chose, not the first one", async () => {
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "the claude copy\n",
+      ".cursor/skills/alpha/SKILL.md": "the cursor copy\n",
+    });
+    const env = await agentSaying('{"name":"chosen","collisions":[{"name":"alpha","keep":1}]}');
+
+    await assisted(env, { agents: ["claude", "cursor"] });
+
+    expect(await cacheFile("chosen", "inlined-skills", "alpha", "SKILL.md")).toBe(
+      "the cursor copy\n",
+    );
+  });
+
+  test("keeps the first copy when the agent cannot be reached to choose", async () => {
+    // Degradation with nothing pending is the boring case. This is the one the feature exists for.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "the claude copy\n",
+      ".cursor/skills/alpha/SKILL.md": "the cursor copy\n",
+    });
+
+    const result = await assisted(noAgent(), { name: "degraded", agents: ["claude", "cursor"] });
+
+    if (!result.ok) {
+      throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
+    }
+    expect(await cacheFile("degraded", "inlined-skills", "alpha", "SKILL.md")).toBe(
+      "the claude copy\n",
+    );
+  });
+
+  test("adopts exactly what a run without the flag would, when the agent cannot be reached", async () => {
+    // Principle 7: a missing capability logs and continues. The comparison is against a real
+    // mechanical run in its own untouched folder, so the two cannot drift apart on paper.
+    const twin = await makeTmpProject();
+    try {
+      const files = {
+        "CLAUDE.md": "Always run the tests.\n",
+        ".claude/skills/alpha/SKILL.md": "# alpha\n",
+      };
+      await writeProjectFiles(twin.root, files);
+      const mechanical = await initProject({ root: twin.root, name: "mechanical" }, tmp.env);
+      if (!mechanical.ok) {
+        throw new Error(`expected an adoption, got ${mechanical.code}`);
+      }
+
+      const result = await assisted(noAgent(), { name: "degraded" });
+
+      if (!result.ok) {
+        throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
+      }
+      expect(result.adopted).toEqual(mechanical.adopted);
+      expect(await projectSnapshot(project.root)).toEqual(await projectSnapshot(twin.root));
+      expect(result.notes.join("\n")).toMatch(/could not (be )?run|not run|absent/i);
+    } finally {
+      await twin.cleanup();
+    }
+  });
+
+  test("refuses without touching the project when nobody can supply a name", async () => {
+    // The one thing that cannot degrade: there is no mechanical name to fall back to, and
+    // inventing one from the directory would be a naming rule nothing in the spec grants.
+    const before = await projectSnapshot(project.root);
+
+    const result = await assisted(noAgent());
+
+    if (result.ok) {
+      throw new Error("expected a refusal, but the folder was adopted");
+    }
+    expect(result.message).toMatch(/name/i);
+    expect(await projectSnapshot(project.root)).toEqual(before);
+  });
+});
+
+describe("init without --assist", () => {
+  test("starts no agent at all, even when one is configured and reachable", async () => {
+    // Otherwise the flag is decoration: every adoption on a developer's machine would make a real,
+    // billed model call, and this suite would make one per test.
+    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "nori-unwanted-agent-"));
+    try {
+      const sentinel = path.join(agentDir, "AGENT-RAN");
+      const command = await writeStubAgent(agentDir, "agent", `touch '${sentinel}'`);
+      await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
+
+      await initProject(
+        { root: project.root, name: "adopted" },
+        { ...tmp.env, PATH: process.env.PATH, NORI_ASSIST_COMMAND: `'${command}'` },
+      );
+
+      expect(await fs.access(sentinel).then(() => true).catch(() => false)).toBe(false);
+    } finally {
+      await fs.rm(agentDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("init with neither a name nor an agent to ask", () => {
+  test("is refused as usage, because the CLI could have said so before reading anything", async () => {
+    await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
+    const before = await projectSnapshot(project.root);
+
+    const result = await initProject({ root: project.root }, tmp.env);
+
+    if (result.ok) {
+      throw new Error("expected a refusal, but the folder was adopted");
+    }
+    expect(result.usage).toBe(true);
+    expect(await projectSnapshot(project.root)).toEqual(before);
   });
 });

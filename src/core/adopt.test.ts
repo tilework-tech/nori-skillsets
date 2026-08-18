@@ -245,3 +245,92 @@ describe("prose that would mean something different once compiled", () => {
     expect(config.problems).toEqual([]);
   });
 });
+
+describe("a skill two agents disagree about", () => {
+  beforeEach(async () => {
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "from claude\n",
+      ".cursor/skills/alpha/SKILL.md": "from cursor\n",
+    });
+  });
+
+  test("keeps both copies, so something later can still choose the other one", async () => {
+    // The mechanical read has to pick one, and it picks first-configured. But the losing copy is
+    // the whole subject of the decision `--assist` exists to make, and it used to be dropped on
+    // the floor the moment the winner was chosen.
+    const config = await adopt(["claude", "cursor"]);
+
+    const collision = config.collisions.find((one) => one.name === "alpha");
+    expect(collision?.contenders.map((one) => one.from)).toEqual([
+      ".claude/skills/alpha",
+      ".cursor/skills/alpha",
+    ]);
+    expect(collision?.contenders.map((one) => fileIn([one.unit], "alpha", "SKILL.md"))).toEqual([
+      "from claude\n",
+      "from cursor\n",
+    ]);
+  });
+
+  test("still adopts the first agent's copy and still says so", async () => {
+    // Recording the contenders must not change what a run without `--assist` does, or every
+    // adoption in the wild changes behaviour on upgrade.
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(fileIn(config.skills, "alpha", "SKILL.md")).toBe("from claude\n");
+    expect(config.problems.join("\n")).toContain(".cursor/skills/alpha");
+  });
+});
+
+describe("a subagent two agents disagree about", () => {
+  test("is offered as its own kind of choice, not as a skill", async () => {
+    // `kind` is what tells a later reader which tree to put the chosen copy back into, so a
+    // collision set that only ever says "skill" would be a field with one possible value.
+    await writeProjectFiles(project.root, {
+      ".claude/agents/reviewer.md": "from claude\n",
+      ".cursor/agents/reviewer.md": "from cursor\n",
+    });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(config.collisions.map((one) => [one.kind, one.name])).toEqual([
+      ["subagent", "reviewer"],
+    ]);
+  });
+});
+
+describe("names that differ only in case", () => {
+  test("are not offered as a choice, because portability decided it and preference cannot", async () => {
+    // Two such names cannot coexist on macOS or Windows, so this is not a question of which copy
+    // is better — a cache entry holding both breaks the moment it is copied to either.
+    await writeProjectFiles(project.root, {
+      ".claude/skills/Alpha/SKILL.md": "from claude\n",
+      ".cursor/skills/alpha/SKILL.md": "from cursor\n",
+    });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(config.collisions).toEqual([]);
+    expect(config.problems.join("\n")).toContain(".cursor/skills/alpha");
+  });
+});
+
+describe("a skill only one agent has", () => {
+  test("is not offered as a choice when both copies are the same", async () => {
+    await writeProjectFiles(project.root, {
+      ".claude/skills/alpha/SKILL.md": "# alpha\n",
+      ".cursor/skills/alpha/SKILL.md": "# alpha\n",
+    });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(config.collisions).toEqual([]);
+  });
+
+  test("is not offered as a choice when nothing else claims the name", async () => {
+    await writeProjectFiles(project.root, { ".cursor/skills/beta/SKILL.md": "# beta\n" });
+
+    const config = await adopt(["claude", "cursor"]);
+
+    expect(config.collisions).toEqual([]);
+  });
+});
