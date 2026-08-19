@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { SHELLS } from "../commands/completion.js";
+import { saveCredentials } from "../core/credentials.js";
 import { configPath, credentialsPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
@@ -1616,6 +1617,32 @@ describe("logout", () => {
 describe("new exit code for invalid names", () => {
   test("an invalid name exits with the usage-error code", async () => {
     const result = await runCli(["new", "!!!invalid!!!", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
+describe("download", () => {
+  test("a missing argument is a usage error", async () => {
+    const result = await runCli(["download"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("exits 1 when not logged in", async () => {
+    const result = await runCli(["download", "my-skillset", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NOT_LOGGED_IN");
+  });
+
+  test("exits 2 for an invalid name", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+
+    const result = await runCli(["download", "INVALID", "--json"], tmp.env);
 
     expect(result.exitCode).toBe(2);
     const payload = soleJsonDocument(result);

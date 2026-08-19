@@ -22,6 +22,7 @@ export const VERBS = [
   "edit",
   "login",
   "logout",
+  "download",
   "export",
   "completion",
 ];

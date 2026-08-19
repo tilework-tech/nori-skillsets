@@ -104,6 +104,7 @@ const ARGUMENT_VALUES: Record<string, ReadonlyArray<ValueSource>> = {
   fork: ["skillsets", "none"],
   edit: ["skillsets"],
   export: ["skillsets", "directories"],
+  download: ["none"],
   login: [],
   logout: [],
   completion: ["shells"],

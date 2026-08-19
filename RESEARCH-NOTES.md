@@ -3237,3 +3237,210 @@ command's failure branch, matching the pattern used by `init` for `INVALID_ENGIN
 - **`--token-stdin` flag.** While secure piping patterns exist (`echo TOKEN | nori login --token-stdin`),
   the simpler `--token TOKEN` flag is sufficient for v2 where the primary consumer is an agent. Env
   var `NORI_TOKEN` covers the CI/CD case where command-line exposure matters.
+
+---
+
+## 2026-08-19 — Increment 13: `download`, the first remote verb
+
+Spec §5.3: "`nori download <unit>[@version]` resolves via the registrar and fetches into
+`~/.nori/skillsets/<name>`. The cache entry is **repo source + deps materialized inline, with
+`nori.json` still recording the dep refs**." §14 sanctions building it "against the old registrar"
+as the cheapest way to exercise the client half before the v2 registrar's contract is settled.
+
+### The v1 registrar's API — what `download` talks to
+
+The v1 registrar at `https://noriskillsets.dev` serves an npm-packument-compatible REST API. Auth
+is `Authorization: Bearer <token>`, accepted as either a Firebase ID token or an API key
+(`nori_<orgId>_<64hex>`). The v2 credential model already stores these as `token` in
+`credentials.json` or `NORI_TOKEN`.
+
+Per-org registries use `<orgId>.noriskillsets.dev`. The `registrar` field in credentials carries
+the full base URL.
+
+**Endpoints that `download` needs:**
+
+| method | path                                          | returns                                       |
+| ------ | --------------------------------------------- | --------------------------------------------- |
+| GET    | `/api/skillsets/:name`                        | packument (all versions, dist-tags, tarballs) |
+| GET    | `/api/skills/:name`                           | skill packument (same shape)                  |
+| GET    | `/api/subagents/:name`                        | subagent packument (same shape)               |
+| GET    | `/api/skillsets/:name/tarball/:name-:ver.tgz` | gzipped tarball                               |
+| GET    | `/api/skills/:name/tarball/:name-:ver.tgz`    | gzipped tarball                               |
+| GET    | `/api/subagents/:name/tarball/:name-:ver.tgz` | gzipped tarball                               |
+
+The v1 client uses `fetchWithFallback` to try `/api/skillsets/` then `/api/profiles/` on 404 —
+a backward-compatibility alias the server mounts on both paths. v2 does not need the fallback.
+
+**Packument shape** (verified against server routes):
+
+```jsonc
+{
+  "name": "foo-skillset",
+  "description": "...",
+  "dist-tags": { "latest": "1.0.0" },
+  "versions": {
+    "1.0.0": {
+      // ... version metadata
+      "dist": {
+        "shasum": "sha512-<base64>",
+        "tarball": "/api/skillsets/foo-skillset/tarball/foo-skillset-1.0.0.tgz",
+      },
+    },
+  },
+}
+```
+
+The `dist.tarball` is a relative path prepended with the registrar base URL by the client.
+`dist.shasum` is `sha512-<base64>` computed over the raw tarball bytes.
+
+**v1's download flow** (from `skillDownload.ts`, 679 lines):
+
+1. Parse package spec (`org/name@version` format)
+2. Resolve registry URL from orgId
+3. Fetch packument
+4. Compare with existing installed version (`.nori-version` file)
+5. Download tarball
+6. Verify checksum (`sha512`)
+7. Extract (fresh install or atomic replace)
+8. Write `.nori-version` provenance
+9. Copy to skillset's dependencies
+10. Template substitution on `.md` files
+11. Update skillset manifest
+
+v2 does none of steps 9–11 — `download` goes to cache only, `switch` handles compilation.
+
+### What the transcript settles about download
+
+- **Line 1521**: `download <unit>[@ver]` → `~/.nori/skillsets`, cache only, no compile.
+- **Line 1527**: Old verbs collapsed — `registry-download`/`registry-install`/`skill-download`/
+  `subagent-download` all become `download`.
+- **Line 424**: "by default, downloading does NOT load an editable copy" — the cache holds the
+  published version, not a git checkout.
+- **Line 428**: "these are always best effort, it will log if things are missing but not fail" —
+  Principle 7 applies to missing deps during download.
+- **Line 1139**: `~/.nori/skillsets/<name>` should be the "published version, i.e. what you'd get
+  from an npm install."
+- **Line 1788**: "The cache entry is repo source + deps materialized inline, with `nori.json`
+  still recording the dep refs."
+- **Resolution happens at publish time, not download time** (line 1233, settling Q15). The
+  `nori.lock` at the tagged commit already contains resolved versions.
+- **Only named registrar endpoint**: `POST /resolve` (line 1708) — for dependency resolution at
+  publish time. The download flow uses the packument endpoints instead.
+
+### HTTP client: Node's built-in `fetch()`
+
+Native `fetch()` is available since Node 18 (backed by undici). Zero dependencies, follows
+redirects by default, returns `Response` with `.ok`, `.status`, `.arrayBuffer()`, `.json()`.
+
+**Does NOT throw on non-2xx** — `response.ok` must be checked explicitly. This is a feature for a
+CLI: the status code drives the error message.
+
+Retry: a simple exponential backoff wrapper (~15 lines) for transient errors (5xx, network
+failures). Retrying on 429 is worth doing but the v1 registrar does not return `Retry-After`.
+
+No additional dependency needed.
+
+### Tarball extraction: `tar` (node-tar v7)
+
+`tar` is the standard Node.js tar library, used by npm itself. v7.x is ESM-only, requires
+Node >= 18. Ships its own types. MIT license.
+
+Key API:
+
+```ts
+import { extract } from "tar";
+await extract({ cwd: destination, strip: 1, file: tarballPath });
+// or from a buffer:
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+const readable = Readable.from(Buffer.from(arrayBuffer));
+await pipeline(readable, extract({ cwd: destination, strip: 1 }));
+```
+
+`strip: 1` removes the top-level `package/` directory that npm-style tarballs wrap content in.
+
+Verified against v1's `archive.ts`, which uses `tar.x()` (the same function under a different
+import name).
+
+### Integrity verification
+
+v1 uses `sha512-<base64>`: `createHash("sha512").update(Buffer.from(data)).digest("base64")`,
+prefixed with `sha512-`. Compared against `packument.versions[ver].dist.shasum`. Skipped when
+shasum is null/empty (older registrar versions).
+
+v2 will follow the same pattern. Integrity failure is a hard error, not a degradation — corrupt
+content in the cache produces silent misbehaviour.
+
+### Unit type resolution
+
+Spec §9 shows one `download <unit>` verb. The v1 registrar has separate endpoints per type. The
+v2 approach: try `/api/skillsets/<name>` first (the common case), then `/api/skills/<name>`, then
+`/api/subagents/<name>`. Three HTTP requests in the worst case, one in the common case.
+
+This is the same shape as v1's `fetchWithFallback` (try two paths, first success wins) extended to
+three types. When the v2 registrar ships a unified lookup, this collapses to one call.
+
+### Cache entry handling on re-download
+
+Three cases:
+
+1. **Same version already cached**: report "already installed" at exit 0. Wasteful to re-extract
+   identical content, and the user may have legitimate local edits they have not yet forked.
+2. **Different version cached**: overwrite. The cache holds "the published version" (line 1139),
+   so updating it is correct. The previous version is not preserved — this matches npm's semantics.
+3. **No existing entry**: fresh install.
+
+For case 2, extraction to a sibling temp directory then rename, with rollback on failure —
+matching `fork`'s pattern of cleaning up partial state.
+
+### Open question 3 (origin buckets) — still deferred
+
+The cache is flat at `~/.nori/skillsets/<name>/`. Two same-named units from different registries
+cannot coexist. This was flagged in increment 1 and grows more expensive each increment. For this
+increment: `download` refuses when a cache entry already exists with a **different registrar URL**
+(recorded in a provenance sidecar), and the message names the conflict and suggests `fork`. This
+is the least-destructive resolution that preserves the flat cache, and it is the one observation
+`download` makes that no local verb needed.
+
+Actually, after more thought: this check is premature. The v2 spec explicitly says single-tenant
+(one registrar), and the v1 client does not track which registrar a cached entry came from. Adding
+a provenance check that the v1 registrar cannot populate would block every download. **Deferred.**
+
+### Provenance recording
+
+The v1 writes `.nori-version` (`{ version, registryUrl, orgId }`). The v2 spec does not mention
+this file. The compiled manifest already has a `sha` field per layer, currently unwritten.
+
+For this increment: no provenance sidecar. The extracted `nori.json` carries the version, which is
+all `readSkillset` and `compile` need. When the v2 registrar provides commit SHAs, the download
+command will record them — but that is a v2-registrar concern, not a v1-compat one.
+
+### Decisions taken for increment 13
+
+- **Node's built-in `fetch()`** — zero dependencies, adequate for the simple GET patterns here.
+  No library needed.
+- **`tar` v7 as a production dependency** — the standard, used by npm. Required for extracting
+  tarballs from the v1 registrar. ESM-only, types included.
+- **Try-in-order for unit type** — skillsets → skills → subagents. One request in the common case.
+- **Overwrite on version change, skip on same version** — matching npm's update semantics.
+- **No provenance sidecar** — the extracted manifest carries what the compiler needs.
+- **No `--force` flag** — overwriting a different version is not destructive in the cache's model
+  ("published version, not editable copy"). v1 has no force flag for download either.
+- **Origin bucket question deferred** — the v2 spec is single-tenant. Adding multi-registry
+  tracking before the v2 registrar exists would be speculative.
+
+### Deliberately not adopted
+
+- **`got` or `undici` as HTTP client.** `got` has built-in retries and hooks but adds ~200KB.
+  `undici` gives pool control but is what Node's `fetch()` already wraps. Neither is justified for
+  the two GET calls this increment makes.
+- **`pacote`** (npm's package fetcher). Only works with npm-registry-shaped tarballs, not
+  arbitrary subdirectories from a git repo. Not applicable when the v2 registrar moves to
+  forge-API-based content fetching.
+- **Streaming extraction** (pipe HTTP response directly to `tar.extract()`). Simpler to download
+  the whole buffer first, verify integrity, then extract. Tarballs are small (skill text) and the
+  integrity check needs the whole body. When binary assets are added this should be revisited.
+- **`.nori-download.json` sidecar** — provenance recording beyond what `nori.json` carries. No
+  consumer exists for it yet. Adding an unread file to every download teaches contributors that
+  the pattern is "write a file for potential future use", which is precisely what increment 1
+  argued against.

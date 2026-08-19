@@ -18,6 +18,7 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
+import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { editSkillset } from "../commands/edit.js";
 import { exportSkillset, type ExportResult } from "../commands/export.js";
 import { forkSkillset, type ForkResult } from "../commands/fork.js";
@@ -254,6 +255,16 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("download")
+    .description("Download a unit from the registrar into the local cache")
+    .argument("<unit>", "unit to download, optionally with @version")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/download")}`)
+    .action(async (unit: string) => {
+      collect(downloadOutcome(await downloadUnit({ spec: unit }, io.env)));
+    });
+
+  program
     .command("completion")
     .description("Print a shell completion script for this CLI")
     .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
@@ -268,6 +279,33 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+const downloadOutcome = (result: DownloadResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/download"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.dir],
+    data: {
+      name: result.name,
+      dir: result.dir,
+      version: result.version,
+      type: result.type,
+      skipped: result.skipped,
+    },
+    notes: result.skipped
+      ? [`${result.name}@${result.version} is already in the cache`]
+      : [`downloaded ${result.name}@${result.version}`],
+  };
 };
 
 const loginOutcome = (result: LoginResult): Outcome => {

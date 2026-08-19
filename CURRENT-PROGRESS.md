@@ -1426,6 +1426,84 @@ that store and clear them, plus a long-standing exit-code inconsistency (open qu
 
 ---
 
+## Increment 13 — 2026-08-19 — `download`, the first remote verb
+
+The first verb that talks to the registrar. Resolves a unit (skillset, skill, or subagent) via the
+v1 registrar's npm-packument-compatible API, downloads its tarball, verifies SHA-1 integrity, and
+extracts it into the local cache. This is what makes materialized dependencies real — until it
+exists, every `skills/` and `subagents/` path the compiler reads is only reachable by hand.
+
+### Delivered
+
+- **`src/core/registrar.ts`** — HTTP client for the v1 registrar. Three exports:
+  - `parseDownloadSpec(input)` parses `name`, `name@version`, and `name@latest` specifiers.
+    Rejects empty strings, trailing `@`, invalid semver, and version ranges.
+  - `resolveUnit(spec, env, fetcher?)` resolves a unit by trying the skillsets → skills → subagents
+    endpoints in order. Returns the name, type, version, tarball URL, and optional shasum. Checks
+    credentials first (NOT_LOGGED_IN), validates the name (INVALID_NAME), handles 404 cascades
+    (NOT_FOUND), missing versions (VERSION_NOT_FOUND), and network errors (NETWORK_ERROR).
+  - `fetchTarball(url, token, fetcher?)` downloads a tarball with optional auth header. Returns the
+    buffer or an error (HTTP_ERROR, NETWORK_ERROR).
+  - `Fetcher` type `(url, init?) => Promise<Response>` is an injectable dependency, defaulting to
+    the global `fetch`. Same pattern as `env: NodeJS.ProcessEnv` — passed through, not mocked.
+- **`src/core/archive.ts`** — Tarball utilities. Two exports:
+  - `verifyShasum(buffer, expected)` computes SHA-1 and compares.
+  - `extractTarball(buffer, destination)` writes the buffer to a temp file and extracts via
+    `tar.extract({ strip: 1 })` to remove npm's `package/` prefix. Creates the destination
+    directory if needed. Cleans up the temp file in a `finally` block.
+- **`src/commands/download.ts`** — Download orchestration. `downloadUnit({ spec }, env, fetcher?)`
+  parses the spec, resolves via the registrar, checks the cache (same version → skip, different
+  version → overwrite), fetches the tarball, verifies integrity when shasum is available, and
+  extracts. Returns a discriminated union with 10 possible failure codes, each classified as
+  usage (exit 2) or runtime (exit 1). Cleans up the destination on extraction failure.
+- **`src/cli/run.ts`** — `download` registered with `<unit>` argument, `--json` flag, and
+  source-file pointer. `downloadOutcome` maps the result to the standard `Outcome` type. stdout
+  is the cache directory. Skip is reported as a note.
+- **`src/commands/completion.ts`** — `download: ["none"]` in `ARGUMENT_VALUES`.
+- **`src/testing/verbs.ts`** — `"download"` added to `VERBS`.
+- **`package.json`** — `tar` ^7.5.22 added as a production dependency (6 packages total).
+- **1073 tests pass, 37 test files, 0 failures.** 50 new tests added across `registrar.test.ts`
+  (24), `archive.test.ts` (6), `download.test.ts` (12), and `run.test.ts` (3 + 5 existing that
+  now exercise `download` via VERBS).
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets download <unit>` downloads a unit from the registrar into `~/.nori/skillsets/`.
+- `nori-skillsets download <unit>@<version>` downloads a specific version.
+- `nori-skillsets download <unit>@latest` is equivalent to omitting the version.
+- If the cache already has the same version, the download is skipped.
+- If the cache has a different version, it is overwritten.
+- SHA-1 integrity is verified when the registrar provides a shasum.
+- Requires `login` first; exits 1 with NOT_LOGGED_IN otherwise.
+- A completion script generated before this upgrade will not offer `download` until regenerated.
+
+### Design decisions
+
+- **Try-in-order for unit type resolution.** The v2 spec has one `download <unit>` verb but the v1
+  registrar has separate endpoints per type. Rather than requiring users to specify the type, the
+  client tries skillsets → skills → subagents and takes the first hit. This matches npm's
+  behaviour — `npm install foo` does not ask "is foo a library or a tool?"
+- **Injectable `Fetcher` over mock frameworks.** The `Fetcher` type follows the same pattern as
+  `env` — a parameter that tests pass and production code defaults. No mock framework needed, no
+  global state mutation, no cleanup. The test creates a function that returns canned `Response`
+  objects.
+- **Temp file for extraction.** `tar.extract()` with `strip: 1` and a temp file is simpler and
+  more reliable than streaming from a buffer. The temp file is cleaned up in a `finally` block.
+- **No origin buckets.** Open question 3 remains open. The cache is flat — `~/.nori/skillsets/<name>/`.
+  Two same-named units from different origins cannot coexist. This matches the v1 client.
+
+---
+
+## Suggested next increment
+
+**`download` is done.** The next logical step is `publish`, which is the write side of the
+registrar interaction. However, `publish` depends on the v2 registrar contract, which is not yet
+settled (§14). If a registrar-free increment is preferred, dependency resolution during compilation
+(§5.3's "deps materialized inline" behaviour) is the natural follow-up — it would make `download`'s
+cache entries usable by the compiler's dependency resolver.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -1552,29 +1630,9 @@ now**, so that premise no longer holds.
 
 ---
 
-## Suggested next increment
+## Previous suggested next increment (superseded)
 
-**The local half is finished.** §9's "local, no remote" rows were complete after increment 8, and
-§6's last unbuilt clause — §6.8's plugin distribution path — closed in increment 10. Spec §14's
-build order ("the client's local half first ... all of §6") has nothing left in it, and the
-standalone-tool claim §0 makes as a design goal rather than an accident is now literally true: every
-verb that exists works with no registrar at all.
-
-**So `download` is next, and it is the first thing that cannot be built without one.** It is what
-makes materialized dependencies real — until it exists, every `skills/` and `subagents/` path the
-compiler reads is only reachable by hand — and it is what would give a layer a `sha` to record,
-which the compiled manifest already carries a field for and nothing currently writes, and which
-`fork` named as the missing half of a provenance pointer. It also forces open question 3 (whether
-the cache needs origin buckets), which increment 4 noted gets more expensive the longer it waits,
-because the compiler addresses a layer by its directory name and two same-named units from different
-origins cannot both be layered. §14 sanctions building it "against the old registrar" in the
-meantime, which is the cheapest way to exercise the client half before the v2 registrar's contract
-is settled.
-
-The one thing worth doing first if a registrar-free increment is wanted instead is small and
-recorded below: changing `new`'s exit code to 2 (open question 25), which is a user-visible
-contract change deserving its own commit. `init --assist` (question 20) was completed in
-increment 11.
+**`download` was the suggested next increment after increment 12 and was built in increment 13.**
 
 ### Superseded
 
