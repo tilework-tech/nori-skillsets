@@ -121,7 +121,11 @@ const digestOf = (files: ReadonlyArray<TextFile>): string =>
 /** A command as a one-file unit, so every contender has the same shape whatever kind it is. */
 const asUnit = (file: TextFile): AdoptedUnit => ({ name: file.relative, files: [file] });
 
-type Claimed<T> = { value: T; from: string; /** The name as written, before it was lower-cased. */ key: string };
+type Claimed<T> = {
+  value: T;
+  from: string;
+  /** The name as written, before it was lower-cased. */ key: string;
+};
 
 /**
  * Keeps the first target's copy of a name, reporting only a copy that actually differs.

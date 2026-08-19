@@ -60,8 +60,7 @@ export type AssistOutcome = {
   notes: Array<string>;
 };
 
-export const collisionKey = (kind: string, name: string): string =>
-  `${kind}:${name.toLowerCase()}`;
+export const collisionKey = (kind: string, name: string): string => `${kind}:${name.toLowerCase()}`;
 
 /** No published CLI-level figure exists; this is a one-shot question, not a coding turn. */
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -153,14 +152,7 @@ const ENGINES: Record<AssistEngine, EngineRow> = {
     // `--sandbox read-only` is the load-bearing half of the mitigation. The prompt necessarily
     // carries untrusted content, so the only leg left to deny is the ability to act on it.
     // `--skip-git-repo-check` because a project folder need not be a repository.
-    args: (prompt) => [
-      "exec",
-      "--json",
-      "--sandbox",
-      "read-only",
-      "--skip-git-repo-check",
-      prompt,
-    ],
+    args: (prompt) => ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", prompt],
     extract: extractCodex,
   },
 };
@@ -441,10 +433,7 @@ export const requestAssistance = async (
   }
 
   const offered = new Map(
-    question.collisions.map((collision) => [
-      collision.name.toLowerCase(),
-      collision,
-    ]),
+    question.collisions.map((collision) => [collision.name.toLowerCase(), collision]),
   );
   for (const choice of said.collisions ?? []) {
     const collision = offered.get(choice.name.toLowerCase());
@@ -457,7 +446,11 @@ export const requestAssistance = async (
     }
     // The one thing this answer may do is choose between copies nori already read. Anything that
     // is not an index into those is the shape an answer takes when it is reaching further.
-    if (!Number.isInteger(choice.keep) || choice.keep < 0 || choice.keep >= collision.contenders.length) {
+    if (
+      !Number.isInteger(choice.keep) ||
+      choice.keep < 0 ||
+      choice.keep >= collision.contenders.length
+    ) {
       notes.push(
         `${command} chose copy ${String(choice.keep)} of ${JSON.stringify(choice.name)}, which is ` +
           `not one of the ${collision.contenders.length} nori found, so the choice was ignored`,

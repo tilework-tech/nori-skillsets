@@ -3012,10 +3012,10 @@ and is docs-only. Five findings decided the design:
   Gemini's `Loaded cached credentials.`). None corrupts stdout. So stdout and stderr are captured as
   separate pipes and `2>&1` is never used.
 
-| engine | invocation | answer read from |
-|---|---|---|
-| `claude` | `claude -p <prompt> --output-format json` | envelope `.result`, after checking `is_error` |
-| `codex` | `codex exec --json --sandbox read-only --skip-git-repo-check <prompt>` | last JSONL `item.completed` whose `item.type === "agent_message"`, field `.text` |
+| engine   | invocation                                                             | answer read from                                                                 |
+| -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `claude` | `claude -p <prompt> --output-format json`                              | envelope `.result`, after checking `is_error`                                    |
+| `codex`  | `codex exec --json --sandbox read-only --skip-git-repo-check <prompt>` | last JSONL `item.completed` whose `item.type === "agent_message"`, field `.text` |
 
 `gemini`, `cursor-agent` and `copilot` are **declined with reasons on the record**: the first two
 return empty stdout on failure, so a degradation could not be explained to the user; GitHub publishes
@@ -3056,14 +3056,14 @@ if (strcspn(argv[0], "|&;<>()$`\\\"' \t\n*?[#~=%") != strlen(argv[0])) {
 strvec_pushv(out, argv);
 ```
 
-A metacharacter-free command is `execvp`'d directly. When a shell *is* used, the arguments are never
+A metacharacter-free command is `execvp`'d directly. When a shell _is_ used, the arguments are never
 interpolated into the command string — the script is `<command> "$@"` and the real arguments arrive
 as separate argv entries, so the shell never re-parses them.
 
 Node's `{ shell: true }` does the opposite, and the failure was reproduced rather than assumed:
 `lib/child_process.js` builds `` `${file} ${args.join(' ')}` `` with **no quoting**, so
 `spawnSync(editor, ["/tmp/my notes; touch /tmp/PWNED"], { shell: true })` word-split the filename
-*and executed `touch`*. Node has since made this a runtime deprecation, **DEP0190** (v24.0.0):
+_and executed `touch`_. Node has since made this a runtime deprecation, **DEP0190** (v24.0.0):
 "the values are not escaped, only space-separated, which can lead to shell injection." This CLI
 therefore never passes `shell: true`; it applies git's metacharacter scan and, when one is present,
 spawns `sh -c '<command> "$@"' <command> <args...>`.
@@ -3082,7 +3082,7 @@ LLM01). Anthropic's current guidance is more specific than tag-delimiting and is
   to follow."
 - **Minimum privilege**: the spawn is read-only and tool-less (`--sandbox read-only` for codex),
   which denies the third leg of Simon Willison's "lethal trifecta" — private data plus untrusted
-  content plus *external communication*. The first two are present by construction; only the third
+  content plus _external communication_. The first two are present by construction; only the third
   is deniable, so it is denied.
 
 The load-bearing mitigation is the last one, and it is structural rather than textual: **the agent's
@@ -3111,7 +3111,7 @@ No published CLI-level default for an LLM call exists; the only real anchors are
 OpenAI SDKs' 600s and Claude Code's own 10-minute background ceiling. **120s** is used, overridable
 by `NORI_ASSIST_TIMEOUT_MS`, on the grounds that a one-shot naming call is far cheaper than a coding
 turn — and a real Cursor bug report describes `-p` headless mode hanging indefinitely, so the
-assumption is that the agent *can* hang.
+assumption is that the agent _can_ hang.
 
 Node's own caveat decides the kill: "On Linux, child processes of child processes will not be
 terminated when attempting to kill their parent. This is likely to happen when running a new process
@@ -3123,7 +3123,7 @@ Windows.
 ### Prior art for the flag itself
 
 - **k8sgpt** is the closest shape: `k8sgpt analyze` runs deterministic analyzers offline and
-  `--explain` is what sends anything to a model. Opt-in per invocation, and the flag *is* the data-
+  `--explain` is what sends anything to a model. Opt-in per invocation, and the flag _is_ the data-
   egress contract rather than a UX preference. Its `--anonymize` — masking object names before
   transmission — is the established answer to "send structure, not identifiers".
 - **`gh aw`** is the best prior art for pluggable agent binaries: a closed enum of engine ids

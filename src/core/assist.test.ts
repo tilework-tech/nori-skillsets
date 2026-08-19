@@ -80,7 +80,11 @@ const recordingStub = async (
     // Single-quoted, because `NORI_ASSIST_COMMAND` is a command line rather than a path — a user
     // whose agent lives behind a space quotes it exactly as they would for `core.editor`.
     command: `'${file}'`,
-    args: () => fs.readFileSync(dump, "utf8").split("\0").filter((one) => one.length > 0),
+    args: () =>
+      fs
+        .readFileSync(dump, "utf8")
+        .split("\0")
+        .filter((one) => one.length > 0),
   };
 };
 
@@ -430,7 +434,10 @@ describe("a prompt built out of the user's own files", () => {
     const outcome = await ask(command, { instructions: "rules with spaces" });
 
     expect(outcome.answer.name).toBe("ok");
-    const args = fs.readFileSync(dump, "utf8").split("\0").filter((one) => one.length > 0);
+    const args = fs
+      .readFileSync(dump, "utf8")
+      .split("\0")
+      .filter((one) => one.length > 0);
     expect(args.filter((one) => one.includes("rules with spaces"))).toHaveLength(1);
   });
 
@@ -446,7 +453,10 @@ describe("a prompt built out of the user's own files", () => {
     const outcome = await ask(`'${file}' --model something`);
 
     expect(outcome.answer.name).toBe("ok");
-    const args = fs.readFileSync(dump, "utf8").split("\0").filter((one) => one.length > 0);
+    const args = fs
+      .readFileSync(dump, "utf8")
+      .split("\0")
+      .filter((one) => one.length > 0);
     expect(args.slice(0, 2)).toEqual(["--model", "something"]);
   });
 
