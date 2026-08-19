@@ -27,6 +27,9 @@ export const skillsetsDir = (env: NodeJS.ProcessEnv = process.env): string =>
 export const configPath = (env: NodeJS.ProcessEnv = process.env): string =>
   path.join(noriHome(env), "config.json");
 
+export const credentialsPath = (env: NodeJS.ProcessEnv = process.env): string =>
+  path.join(noriHome(env), "credentials.json");
+
 /**
  * Where nori keeps its own state inside a project it has compiled into.
  *

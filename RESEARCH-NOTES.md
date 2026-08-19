@@ -3156,3 +3156,84 @@ Windows.
 - **`--max-turns 1`.** Verified that `--json-schema` turns `stop_reason` into `'tool_use'`, so a
   turn cap interacts with structured output in a way that is not documented. The wall-clock timeout
   bounds the call without guessing at that.
+
+## Increment 12 — `login`, `logout`, and `new` exit-code fix
+
+### Motivation
+
+The local half of the CLI is finished (increments 1–11). Every remote verb (`download`, `publish`,
+`search`, `delete`) needs a registrar URL and a personal access token. `login` and `logout` are the
+prerequisite for all of them: they store and clear credentials that the remote verbs consume. The
+`new` exit-code fix (open question 25) is included because it is trivial and blocks nothing.
+
+### Credential storage
+
+- **Separate file**: `~/.nori/credentials.json` is distinct from `~/.nori/config.json`. Config is
+  version-neutral machine preferences; credentials are secrets that should never be committed, logged,
+  or printed. Keeping them in a separate file means `config list` never leaks a token, and the
+  credentials file can have stricter permissions (0o600) without affecting config.
+- **Schema**: `z.looseObject({ registrar: z.string().optional(), token: z.string().optional() })`.
+  `looseObject` preserves unknown keys from future versions, matching the pattern in `config.ts`.
+- **Env var overrides**: `NORI_REGISTRAR` and `NORI_TOKEN` override stored credentials. Standard
+  CI/CD pattern — the file is for developer machines, the env vars are for automation. Env vars take
+  precedence unconditionally; a resolve function checks env first, falls back to file.
+- **File permissions**: `0o600` (owner read/write only) on the credentials file. Applied after atomic
+  write via `chmod`. Not applied on Windows where POSIX permissions are not meaningful.
+- **Atomic writes**: Same `writeJsonAtomic` pattern as config. Guard read before write to prevent
+  overwriting an unreadable file.
+- **`credentialsPath(env)`**: Added to `paths.ts` following the `configPath` pattern.
+
+### Prior art: CLI auth patterns
+
+- **gh (GitHub CLI)**: `gh auth login` stores a token in `~/.config/gh/hosts.yml`. Interactive by
+  default (OAuth device flow), but `gh auth login --with-token < file` is the non-interactive path.
+  Supports multiple hosts. `gh auth logout` clears the stored credential.
+- **npm**: `npm login` writes `//registry.npmjs.org/:_authToken=TOKEN` to `~/.npmrc`. `npm logout`
+  removes it. The token is a bearer token, not username/password. `NPM_TOKEN` env var overrides.
+- **cargo**: Uses `cargo login TOKEN` which writes to `~/.cargo/credentials.toml` as
+  `[registries.crates-io]\ntoken = "TOKEN"`. `cargo logout` removes it.
+- **docker**: `docker login` writes to `~/.docker/config.json` with credential helpers for OS
+  keychain integration. The JSON file stores `{"auths": {"registry": {"auth": "base64"}}}`.
+
+All of these: (1) store in a dotfile, (2) have an env var override, (3) separate auth state from
+config, (4) have a login/logout pair. Our design follows the same pattern.
+
+### v1 comparison
+
+v1 used Firebase Auth with Google SSO (interactive browser flow) plus API tokens for non-interactive
+use. The transcript says "PAT seems easiest since its just one repo" — v2 simplifies to just a PAT
+and registrar URL. No Firebase, no OAuth, no browser flow.
+
+### `new` exit-code fix
+
+The `new` command's failure type `NewSkillsetResult` has `code: "INVALID_NAME" | "INVALID_MANIFEST" |
+"ALREADY_EXISTS"` but no `usage: boolean`. In `run.ts`, the failure mapping defaults to `EXIT_FAILED`
+(1). `INVALID_NAME` is a usage error — the user gave input from a known-bad set — and should exit 2.
+
+Fix: In `run.ts`, add `exit: EXIT_USAGE` when `result.code === "INVALID_NAME"` in the `new`
+command's failure branch, matching the pattern used by `init` for `INVALID_ENGINE`.
+
+### Key codebase patterns to follow
+
+- **Discriminated union returns**: `{ ok: true; ... } | { ok: false; code; message; ... }` — every
+  command function returns this, never throws for expected failures.
+- **`env` parameter threading**: All path functions take `env: NodeJS.ProcessEnv` for test isolation.
+- **looseObject schema**: Preserves unknown keys during read-modify-write for version compatibility.
+- **Outcome mapping in run.ts**: Each command has a helper function that maps its result type to the
+  `Outcome` type. Login/logout will follow this pattern.
+- **VERBS array**: Must add `"login"` and `"logout"` for test coverage.
+- **ARGUMENT_VALUES / OPTION_VALUES**: Must add entries for completion coverage.
+- **sourceFile pointer**: Every command's help text ends with `\nSource: ${sourceFile("commands/...")}`.
+
+### Deliberately not adopted
+
+- **Keychain integration.** macOS Keychain, Windows Credential Manager, or libsecret on Linux would
+  be more secure than a file. But it adds platform-specific dependencies and complexity for a v2
+  that targets developer machines with short-lived PATs. File with 0o600 is the standard CLI pattern.
+- **Multiple registries.** The transcript says "whichever PAT is set up is what ends up being used" —
+  one registrar at a time. Multi-registry support can come later if needed.
+- **Token validation on login.** We store what the user gives us. Validation happens when a remote
+  verb first tries to use the credential — keeping `login` offline and fast.
+- **`--token-stdin` flag.** While secure piping patterns exist (`echo TOKEN | nori login --token-stdin`),
+  the simpler `--token TOKEN` flag is sufficient for v2 where the primary consumer is an agent. Env
+  var `NORI_TOKEN` covers the CI/CD case where command-line exposure matters.

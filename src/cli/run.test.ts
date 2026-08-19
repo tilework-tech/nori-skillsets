@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { SHELLS } from "../commands/completion.js";
-import { configPath } from "../core/paths.js";
+import { configPath, credentialsPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
 import { claudeEnvelope, printingStub, writeStubAgent } from "../testing/stubAgent.js";
@@ -383,10 +383,10 @@ describe("new", () => {
     expect(manifest.description).toBe("--json");
   });
 
-  test("reports a rejected name as a runtime failure, not a usage error", async () => {
+  test("reports a rejected name as a usage error", async () => {
     const result = await runCli(["new", "My Skillset"], tmp.env);
 
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(2);
     expect(result.stderr).toMatch(/lowercase|uppercase/i);
   });
 
@@ -1177,7 +1177,7 @@ describe("the name of the built-in layer", () => {
   test("is refused as a skillset name, with the reason a reader can act on", async () => {
     const result = await runCli(["new", "nori", "--json"], tmp.env);
 
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(2);
     const error = soleJsonDocument(result).error as Record<string, unknown>;
     expect(String(error.message)).toMatch(/reserved|built-in/i);
   });
@@ -1553,5 +1553,72 @@ describe("completion", () => {
     const result = await runCli(["completion"], tmp.env);
 
     expect(result.exitCode).toBe(2);
+  });
+});
+
+describe("login", () => {
+  test("stores credentials and exits 0", async () => {
+    const result = await runCli(
+      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(true);
+  });
+
+  test("reports the registrar in the success output", async () => {
+    const result = await runCli(
+      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      tmp.env,
+    );
+
+    const payload = soleJsonDocument(result);
+    expect((payload.data as Record<string, unknown>).registrar).toBe("https://r.example.com");
+  });
+
+  test("a missing --registrar flag is a usage error", async () => {
+    const result = await runCli(["login", "--token", "pat_abc"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("a missing --token flag is a usage error", async () => {
+    const result = await runCli(["login", "--registrar", "https://r.example.com"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+});
+
+describe("logout", () => {
+  test("exits 0 even when no credentials are stored", async () => {
+    const result = await runCli(["logout", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(true);
+  });
+
+  test("clears previously stored credentials", async () => {
+    await runCli(
+      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      tmp.env,
+    );
+
+    const result = await runCli(["logout", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    await expect(fs.access(credentialsPath(tmp.env))).rejects.toThrow();
+  });
+});
+
+describe("new exit code for invalid names", () => {
+  test("an invalid name exits with the usage-error code", async () => {
+    const result = await runCli(["new", "!!!invalid!!!", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
   });
 });

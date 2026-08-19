@@ -29,6 +29,8 @@ import {
   type StatusResult,
 } from "../commands/inspect.js";
 import { initProject, type InitResult } from "../commands/init.js";
+import { login, type LoginResult } from "../commands/login.js";
+import { logout } from "../commands/logout.js";
 import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
@@ -155,7 +157,12 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
       collect(
         result.ok
           ? { ok: true, lines: [result.dir], data: { name: result.name, dir: result.dir } }
-          : { ok: false, code: result.code, message: result.message },
+          : {
+              ok: false,
+              code: result.code,
+              message: result.message,
+              exit: result.code === "INVALID_NAME" ? EXIT_USAGE : EXIT_FAILED,
+            },
       );
     });
 
@@ -221,6 +228,32 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("login")
+    .description("Store registrar credentials for remote operations")
+    .requiredOption("--registrar <url>", "registrar URL to authenticate against")
+    .requiredOption("--token <token>", "personal access token")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/login")}`)
+    .action(async (options: { registrar: string; token: string }) => {
+      const result = await login({ registrar: options.registrar, token: options.token }, io.env);
+      collect(loginOutcome(result));
+    });
+
+  program
+    .command("logout")
+    .description("Clear stored registrar credentials")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/logout")}`)
+    .action(async () => {
+      const result = await logout(io.env);
+      collect({
+        ok: true,
+        lines: [result.path],
+        data: { path: result.path },
+      });
+    });
+
+  program
     .command("completion")
     .description("Print a shell completion script for this CLI")
     .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
@@ -235,6 +268,22 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+const loginOutcome = (result: LoginResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      source: sourceFile("commands/login"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.registrar],
+    data: { registrar: result.registrar, path: result.path },
+  };
 };
 
 /**

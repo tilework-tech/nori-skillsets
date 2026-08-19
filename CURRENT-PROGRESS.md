@@ -19,7 +19,8 @@ architecture lives in the `docs.md` noridocs.
 | `status`, `explain <path>`                                  | done                            |
 | `switch`, `layer`, `unlayer`, `clear`                       | done                            |
 | `edit`                                                      | done (prints a path, no editor) |
-| `login`, `logout`, `search`                                 | not started (needs registrar)   |
+| `login`, `logout`                                           | done                            |
+| `search`                                                    | not started (needs registrar)   |
 | `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
 | `completion`                                                | done (bash and zsh)             |
 | `export`                                                    | done (§6.8, Claude plugin)      |
@@ -1382,6 +1383,49 @@ This increment completes that wiring.
 - `--json` output includes an `assist` key when the flag was used.
 - A completion script generated before this upgrade will not offer `--assist` until regenerated.
 
+## Increment 12 — 2026-08-19 — `login`, `logout`, and the `new` exit-code fix
+
+The local half is complete. Every remote verb needs credentials. This increment adds the two verbs
+that store and clear them, plus a long-standing exit-code inconsistency (open question 25).
+
+### Delivered
+
+- **`src/core/credentials.ts`** — Credential storage module, structurally mirroring `config.ts`.
+  Schema is `z.looseObject({ registrar: z.string().optional(), token: z.string().optional() })`,
+  preserving unknown keys from future versions. Provides `loadCredentials`, `saveCredentials`,
+  `resolveCredentials`, and `clearCredentials`. File is `~/.nori/credentials.json`, separate from
+  config to prevent token leakage via `config list`. Permissions are 0o600 on Unix. Atomic writes
+  via `writeJsonAtomic` with guard-read-before-write.
+- **`src/core/paths.ts`** — Added `credentialsPath(env)`.
+- **`src/commands/login.ts`** — `login({ registrar, token }, env)` stores both in credentials.json
+  via `saveCredentials`. Returns `{ ok: true; registrar; path }` or failure. Does not validate the
+  token or URL — that happens at use-time in the remote verbs.
+- **`src/commands/logout.ts`** — `logout(env)` calls `clearCredentials` to remove the file. Returns
+  `{ ok: true; path }`. Succeeds when no credentials exist.
+- **`src/cli/run.ts`** — `login` registered with `--registrar <url>` (required) and `--token <token>`
+  (required), both via `requiredOption`. `logout` registered with no arguments. Both have `--json`
+  and source-file pointers. `loginOutcome` maps the result to the standard `Outcome` type.
+- **`src/cli/run.ts`** — `new`'s failure branch now maps `INVALID_NAME` to `EXIT_USAGE` (2) instead
+  of the default `EXIT_FAILED` (1). Three existing tests updated to match.
+- **`src/commands/completion.ts`** — `login: []` and `logout: []` in `ARGUMENT_VALUES`;
+  `"--registrar": "none"` and `"--token": "none"` in `OPTION_VALUES`.
+- **`src/testing/verbs.ts`** — `"login"` and `"logout"` added to `VERBS`.
+- **`resolveCredentials(env)`** — Checks `NORI_REGISTRAR` and `NORI_TOKEN` env vars first, falls
+  back to file. Standard CI/CD override pattern. Remote verbs will call this function.
+- **1023 tests pass, 34 test files, 0 failures.** 37 new tests added across `credentials.test.ts`,
+  `login.test.ts`, `logout.test.ts`, and `run.test.ts`.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets login --registrar <url> --token <token>` stores credentials.
+- `nori-skillsets logout` clears them.
+- `NORI_REGISTRAR` and `NORI_TOKEN` env vars override stored credentials.
+- `nori-skillsets new <invalid-name>` now exits 2 (usage error) instead of 1 (runtime failure).
+- A completion script generated before this upgrade will not offer `login`, `logout`, `--registrar`,
+  or `--token` until regenerated.
+
+---
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -1576,15 +1620,9 @@ Added by increment 7:
 
 Added by increment 8:
 
-25. **`new` disagrees with every later verb about the exit code for a rejected name.** `new` returns
-    exit 1, documented in its own bullet as "a rejected name is a runtime outcome, not CLI misuse".
-    `init`, `switch`, `layer`, and now `fork` and `edit` return 2, and the rule written down in
-    increment 2 — `usage` means "the CLI could have rejected this input before running anything" —
-    plainly covers a syntactically invalid name. `new` is the outlier and predates the rule. It was
-    left alone here because changing it is a user-visible contract change with an explicit test
-    asserting the current behaviour, and doing it inside a `fork` increment would bury it. The
-    recommendation is to change `new` to 2 in its own commit, since an agent that learns the rule
-    from one creation verb and applies it to another currently gets it wrong.
+25. ~~**`new` disagrees with every later verb about the exit code for a rejected name.**~~ **Resolved
+    in increment 12.** `new` now exits 2 for `INVALID_NAME`, matching every other verb. Three tests
+    updated.
 26. **Should `edit` grow an `--open` flag, or a `git var GIT_EDITOR`-style companion?** No, on
     today's evidence, but the shape worth revisiting is not the flag: it is systemd's, where the
     interactive verb and the scriptable one are separate names. If an editor launch is ever wanted

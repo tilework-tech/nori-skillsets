@@ -104,6 +104,8 @@ const ARGUMENT_VALUES: Record<string, ReadonlyArray<ValueSource>> = {
   fork: ["skillsets", "none"],
   edit: ["skillsets"],
   export: ["skillsets", "directories"],
+  login: [],
+  logout: [],
   completion: ["shells"],
   config: [],
   "config get": ["config-keys"],
@@ -134,6 +136,8 @@ const OPTION_VALUES: Record<string, ValueSource> = {
   // `config set agents --value <x>` could offer that key's allowed values, but the key is an
   // argument rather than part of the flag, so the flag alone cannot know which key it belongs to.
   "--value": "none",
+  "--registrar": "none",
+  "--token": "none",
   "--version": "none",
   "--description": "none",
   "--owner": "none",

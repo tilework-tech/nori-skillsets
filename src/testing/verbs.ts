@@ -20,6 +20,8 @@ export const VERBS = [
   "init",
   "fork",
   "edit",
+  "login",
+  "logout",
   "export",
   "completion",
 ];

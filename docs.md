@@ -6,7 +6,7 @@ Path: @/
 
 - Ships `nori-skillsets`, the local CLI that manages skillsets on a developer's machine and compiles them into whatever coding agent a project actually reads. It is a from-scratch rewrite of the v1 client at `~/code/nori/nori-skillsets`, published under the same npm package name so existing installs upgrade in place.
 - The primary consumer of this CLI is a coding agent, not a human: no colors, spinners, or prompts; every parameter is a flag; stdout carries data and stderr carries prose; `--json` yields one machine-readable document per invocation.
-- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything, then the compile pipeline itself driven end to end by the stack verbs, then the directions that hang off it (read-only inspection, adoption of a folder's existing agent configuration, and the bundled meta-skill that closes the loop by teaching an agent to drive this CLI from inside the projects it compiles), then the verbs that make a layer changeable in place and the shell-completion generator, and finally spec §6.8's second distribution path — writing one skillset out as a Claude Code plugin, which closes the local half. Everything remote-shaped still waits on the registrar.
+- The verb surface arrives in increments, local half first (spec §14): the cache verbs that need neither registrar nor compiler, the target-selection layer — `config` and the agent capability table — that spec §6.6 makes a precondition for compiling anything, then the compile pipeline itself driven end to end by the stack verbs, then the directions that hang off it (read-only inspection, adoption of a folder's existing agent configuration, and the bundled meta-skill that closes the loop by teaching an agent to drive this CLI from inside the projects it compiles), then the verbs that make a layer changeable in place and the shell-completion generator, then spec §6.8's second distribution path — writing one skillset out as a Claude Code plugin, which closes the local half — and then `login`/`logout`, the credential verbs that store and clear the registrar URL and PAT token the remote verbs will consume. The remote verbs themselves (`download`, `publish`, `search`, `delete`) still wait on the registrar.
 
 ### How it fits into the larger codebase
 
@@ -14,17 +14,17 @@ Path: @/
 - [RESEARCH-NOTES.md](RESEARCH-NOTES.md) is the running record of _why_ the non-obvious choices were made — dependency pins, the rejections of candidate libraries, measured CLI-convention comparisons, per-agent vendor-doc findings behind the capability table, and what v1 prior art is worth carrying. Read it before changing a decision it covers.
 - The companion service is the registrar (`nori-registrar-v2`, separate repo). Nothing here talks to it yet; the cache this repo owns is the handoff point — `download`/`clone` will populate the same `~/.nori/skillsets/<name>/` tree that `list` scans and that the compiler now reads, whose layout this client fixes: the org-repo layout of spec §2.1 plus top-level `skills/` and `subagents/` trees holding materialized dependencies.
 - Relative to v1: the cache moved from `~/.nori/profiles/` (with `personal/`, `public/`, `<org>/` buckets) to a flat `~/.nori/skillsets/`, the settings file moved from `~/.nori-config.json` into the root at `~/.nori/config.json`, and the test/relocation override is `NORI_HOME` (naming the `.nori` root, like `CARGO_HOME`) rather than v1's `NORI_GLOBAL_CONFIG` (which named the home directory). v2 deliberately ignores the v1 variable and never reads, moves, or deletes the v1 directory or its config; there is no client-side migration.
-- **State lives in exactly two places, and the split is a design decision rather than an accident.** Everything nori owns _on a machine_ is under one root that a single override isolates. Everything nori owns _in a project_ is inside that project, because spec §3.4 requires it to survive `cp -r`, a new worktree, and a moved checkout — a global path table keyed on an absolute path answers for the wrong directory the moment any of those happen.
+- **State lives in exactly two places, and the split is a design decision rather than an accident.** Everything nori owns _on a machine_ is under one root that a single override isolates — the cache, the settings file and the credentials file. Credentials are a separate file from config so that `config list` never leaks a token; the file is `chmod 0o600` on Unix, and environment variables (`NORI_REGISTRAR`, `NORI_TOKEN`) override the stored values so CI pipelines can authenticate without touching the filesystem. Everything nori owns _in a project_ is inside that project, because spec §3.4 requires it to survive `cp -r`, a new worktree, and a moved checkout — a global path table keyed on an absolute path answers for the wrong directory the moment any of those happen.
 
 ```
   $NORI_HOME (default ~/.nori)          <project>/
-  ├── config.json    machine-wide       ├── .nori/
-  │                  settings           │   ├── manifest.json  what nori compiled here
-  └── skillsets/<name>/  one unit,      │   └── .gitignore     "*", so the state ignores itself
-      nori.json + instruction file      ├── CLAUDE.md, .claude/skills/**
-                                        │     the compiled output the manifest accounts for
-                                        └── .gitignore   the user's own, committed, carrying
-                                              one nori block listing what nori owns outright
+  ├── config.json       machine-wide   ├── .nori/
+  │                     settings       │   ├── manifest.json  what nori compiled here
+  ├── credentials.json  registrar      │   └── .gitignore     "*", so the state ignores itself
+  │                     URL + token    ├── CLAUDE.md, .claude/skills/**
+  └── skillsets/<name>/  one unit,     │     the compiled output the manifest accounts for
+      nori.json + instruction file     └── .gitignore   the user's own, committed, carrying
+                                             one nori block listing what nori owns outright
 ```
 
 - `~/.nori/skillsets/<name>/` holds the _published_ form of a unit in the agent-neutral intermediate representation — template markers unresolved, which is what lets one cached copy compile for every target. It is not a git checkout and not a working tree; editing happens in a normal clone elsewhere.
