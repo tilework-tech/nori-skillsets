@@ -35,8 +35,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { applyStack, resolveAgents, type StackFailure, type StackSuccess } from "./stack.js";
-import { readProjectConfig, type ProjectConfig } from "../core/adopt.js";
+import { readProjectConfig, type AdoptedCollision, type ProjectConfig } from "../core/adopt.js";
 import { findAgent, type AgentName, type AgentTarget } from "../core/agents.js";
+import {
+  collisionKey,
+  MAX_EXCERPT,
+  requestAssistance,
+  type AssistEngine,
+  type AssistOutcome,
+  type AssistQuestion,
+} from "../core/assist.js";
 import { loadCompiledManifest, type CompiledManifestFailureCode } from "../core/compiled.js";
 import { writeJsonAtomic, writeTextAtomic } from "../core/fsutil.js";
 import { ownedFromGitignore } from "../core/gitignore.js";
@@ -67,14 +75,16 @@ export type InitSuccess = StackSuccess & {
   name: string;
   dir: string;
   adopted: AdoptionReport;
+  assist?: AssistOutcome;
 };
 
 export type InitResult = InitSuccess | InitFailure;
 
 export type InitOptions = {
   root: string;
-  name: string;
+  name?: string;
   agents?: ReadonlyArray<AgentName>;
+  assist?: AssistEngine;
 };
 
 const failure = (
@@ -113,11 +123,16 @@ const writeCacheEntry = async (
   dir: string,
   name: string,
   config: ProjectConfig,
+  description: string | undefined,
 ): Promise<InitFailure | undefined> => {
-  // The name was validated before anything was read and the version is a constant, so this cannot
-  // fail; parsing it anyway is what stops a future field being written in a shape the reader
-  // refuses, which is how increment 4 wedged a folder.
-  const manifest = { name, version: DEFAULT_VERSION, type: "skillset" as const };
+  const manifest: Record<string, unknown> = {
+    name,
+    version: DEFAULT_VERSION,
+    type: "skillset" as const,
+  };
+  if (description !== undefined) {
+    manifest.description = description;
+  }
   const parsed = parseManifest(manifest);
   if (!parsed.ok) {
     throw new Error(`nori built a manifest it cannot read back: ${parsed.message}`);
@@ -199,20 +214,75 @@ const moveInstructionsOut = async (
   return moved;
 };
 
+/**
+ * Builds an excerpt of a collision contender's files for the agent prompt.
+ */
+const contenderExcerpt = (contender: AdoptedCollision["contenders"][number]): string =>
+  contender.unit.files.map((file) => file.contents.slice(0, MAX_EXCERPT)).join("\n");
+
+/**
+ * Applies the agent's collision choices to the project config, replacing the first-seen copy with
+ * the chosen contender's unit.
+ */
+const applyCollisionChoices = (
+  config: ProjectConfig,
+  keep: Record<string, number>,
+): ProjectConfig => {
+  if (Object.keys(keep).length === 0) {
+    return config;
+  }
+
+  const replace = (
+    kind: AdoptedCollision["kind"],
+    units: ProjectConfig["skills"],
+  ): ProjectConfig["skills"] =>
+    units.map((unit) => {
+      const key = collisionKey(kind, unit.name);
+      const index = keep[key];
+      if (index === undefined) {
+        return unit;
+      }
+      const collision = config.collisions.find((c) => collisionKey(c.kind, c.name) === key);
+      return collision?.contenders[index]?.unit ?? unit;
+    });
+
+  return {
+    ...config,
+    skills: replace("skill", config.skills),
+    subagents: replace("subagent", config.subagents),
+    commands: config.commands.map((file) => {
+      const key = collisionKey("command", file.relative);
+      const index = keep[key];
+      if (index === undefined) {
+        return file;
+      }
+      const collision = config.collisions.find((c) => collisionKey(c.kind, c.name) === key);
+      const chosen = collision?.contenders[index]?.unit;
+      return chosen?.files[0] ?? file;
+    }),
+  };
+};
+
 export const initProject = async (
   options: InitOptions,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<InitResult> => {
-  const nameProblems = validateUnitName(options.name);
-  if (nameProblems.length > 0) {
-    return failure("INVALID_NAME", nameProblems.join("\n"), [], true);
+  if (options.name !== undefined) {
+    const nameProblems = validateUnitName(options.name);
+    if (nameProblems.length > 0) {
+      return failure("INVALID_NAME", nameProblems.join("\n"), [], true);
+    }
+  } else if (options.assist === undefined) {
+    return failure(
+      "INVALID_NAME",
+      "a name is required when --assist is not given, because there is nothing to infer one from",
+      [],
+      true,
+    );
   }
 
   const load = await loadCompiledManifest(options.root);
   if (load.status === "failed") {
-    // The manifest is the record of what nori owns here, and adopting without it would take nori's
-    // own output back into a new skillset. Every other verb refuses one it cannot read; so does
-    // this, and for a stronger reason.
     return failure(load.code, load.message);
   }
   const previous = load.status === "ok" ? load.manifest : undefined;
@@ -230,19 +300,61 @@ export const initProject = async (
     owned: await ownedPaths(options.root, previous?.files ?? []),
   });
 
-  // Nori's own meta-skill is never the user's configuration, whatever the ownership records say.
-  // Both of those records can be gone at once — `clear --purge` on a damaged manifest deletes the
-  // state directory and leaves the files, and outside a git work tree there is no ignore block
-  // either — and adopting it then freezes a copy of this CLI's documentation inside a skillset the
-  // user is going to share, which afterwards outranks the real one on every upgrade.
   const takenFromNori = read.skills.some((unit) => unit.name === META_SKILL_NAME);
-  const config: ProjectConfig = takenFromNori
+  let config: ProjectConfig = takenFromNori
     ? { ...read, skills: read.skills.filter((unit) => unit.name !== META_SKILL_NAME) }
     : read;
   if (takenFromNori) {
     config.problems.push(
       `${META_SKILL_NAME} is nori's own skill rather than configuration you wrote, so it was ` +
         "not adopted",
+    );
+  }
+
+  let assistOutcome: AssistOutcome | undefined;
+  let name = options.name;
+  let description: string | undefined;
+
+  if (options.assist !== undefined) {
+    const question: AssistQuestion = {
+      wantsName: name === undefined,
+      wantsDescription: true,
+      units: [
+        ...config.skills.map((unit) => `skill ${unit.name}`),
+        ...config.subagents.map((unit) => `subagent ${unit.name}`),
+        ...config.commands.map((file) => `command ${file.relative}`),
+      ],
+      instructions: config.instructions,
+      collisions: config.collisions.map((c) => ({
+        kind: c.kind,
+        name: c.name,
+        contenders: c.contenders.map((one) => ({
+          from: one.from,
+          excerpt: contenderExcerpt(one),
+        })),
+      })),
+    };
+
+    assistOutcome = await requestAssistance(question, {
+      engine: options.assist,
+      cwd: options.root,
+      env,
+    });
+
+    if (name === undefined) {
+      name = assistOutcome.answer.name;
+    }
+    description = assistOutcome.answer.description;
+    config = applyCollisionChoices(config, assistOutcome.answer.keep);
+    notes.push(...assistOutcome.notes);
+  }
+
+  if (name === undefined) {
+    return failure(
+      "INVALID_NAME",
+      "no name was given and the agent could not supply one; pass a name on the command line",
+      [],
+      true,
     );
   }
 
@@ -257,8 +369,6 @@ export const initProject = async (
     adopted.instructions ||
     adopted.skills.length + adopted.subagents.length + adopted.commands.length > 0;
   if (!took) {
-    // A folder can look empty because everything in it was refused, so the problems go in the
-    // message. Reporting only "nothing here" drops the one diagnosis the reader could act on.
     return failure(
       "NOTHING_TO_ADOPT",
       `nothing in ${options.root} is configuration nori can adopt. It looked in ` +
@@ -267,8 +377,8 @@ export const initProject = async (
     );
   }
 
-  const dir = skillsetDir(options.name, env);
-  const refused = await writeCacheEntry(dir, options.name, config);
+  const dir = skillsetDir(name, env);
+  const refused = await writeCacheEntry(dir, name, config, description);
   if (refused !== undefined) {
     return refused;
   }
@@ -278,14 +388,11 @@ export const initProject = async (
   const stack = (previous?.layers ?? []).map((layer) => layer.name);
   const result = await applyStack(
     { root: options.root, agents: agents.agents, adopt: true },
-    stack.includes(options.name) ? stack : [...stack, options.name],
+    stack.includes(name) ? stack : [...stack, name],
     previous,
     env,
   );
 
-  // The move is only safe if the compile puts the prose back, and it may not: a body the block
-  // engine refuses, or a file it cannot write, leaves the user's rules nowhere but a cache
-  // directory they were never told about. Anything the compile did not take goes back as it was.
   const applied = result.ok ? new Set([...result.written, ...result.unchanged]) : new Set<string>();
   for (const one of moved) {
     if (!applied.has(one.file)) {
@@ -294,17 +401,16 @@ export const initProject = async (
   }
 
   if (!result.ok) {
-    // The name is the concurrency guard, so an entry left by a run that did not finish makes the
-    // obvious retry fail with ALREADY_EXISTS on a directory the user never chose to create.
     await fs.rm(dir, { recursive: true, force: true });
     return result;
   }
 
   return {
     ...result,
-    name: options.name,
+    name,
     dir,
     adopted,
+    assist: assistOutcome,
     notes: [...notes, ...config.problems, ...result.notes],
   };
 };

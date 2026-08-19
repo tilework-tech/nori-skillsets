@@ -999,10 +999,7 @@ describe("init", () => {
         NORI_ASSIST_TIMEOUT_MS: "5000",
       };
 
-      const chosen = await runCli(
-        ["init", "--project", project.root, "--assist", "--json"],
-        env,
-      );
+      const chosen = await runCli(["init", "--project", project.root, "--assist", "--json"], env);
 
       const data = soleJsonDocument(chosen).data as Record<string, unknown>;
       expect(data).toMatchObject({ name: "from-agent" });
@@ -1048,7 +1045,7 @@ describe("init", () => {
 
     expect(result.exitCode).toBe(2);
   });
-});});
+});
 
 describe("explain", () => {
   let project: TmpProject;

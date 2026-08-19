@@ -14,7 +14,7 @@ architecture lives in the `docs.md` noridocs.
 | `list`                                                      | done                            |
 | `dir`                                                       | done                            |
 | `config`                                                    | done (one key: `agents`)        |
-| `init`                                                      | done (no `--assist`)            |
+| `init`                                                      | done (with `--assist`)          |
 | `fork`                                                      | done                            |
 | `status`, `explain <path>`                                  | done                            |
 | `switch`, `layer`, `unlayer`, `clear`                       | done                            |
@@ -1342,6 +1342,46 @@ now pass locally, both shells included. CI installs zsh properly and was never a
 - A completion script generated before this upgrade will not offer `export` until it is regenerated,
   which is the snapshot behaviour increment 9 already documented.
 
+## Increment 11 — 2026-08-19 — `init --assist`, wiring the agent subprocess
+
+The WIP commit (905062f) introduced `src/core/assist.ts` — the module that spawns a coding agent
+to answer the fuzzy questions adoption cannot settle mechanically (naming, description, collision
+resolution) — and its full test suite. It also added failing tests in `init.test.ts` and
+`run.test.ts` for the feature, but never wired the module into `initProject` or the CLI layer.
+This increment completes that wiring.
+
+### Delivered
+
+- **`src/commands/init.ts`** — `name` is now optional in `InitOptions`; when absent, `--assist`
+  must be given. After `readProjectConfig()`, when `assist` is set, an `AssistQuestion` is built
+  from the adopted material and passed to `requestAssistance()`. The agent's answer provides
+  name (if not typed), description, and collision choices. `applyCollisionChoices()` replaces the
+  first-seen default with the agent's pick before writing the cache entry. `writeCacheEntry()`
+  now accepts an optional `description` and includes it in `nori.json` (following `new.ts`'s
+  pattern of omitting undefined optional fields). `InitSuccess` carries `assist?: AssistOutcome`.
+- **`src/cli/run.ts`** — `init`'s argument is `[name]` (optional) instead of `<name>` (required).
+  `--assist [engine]` is registered via commander's `Option` class with `.preset("claude")`, so
+  bare `--assist` means Claude and `--assist codex` means Codex. Engine validation with
+  `nearestMatches` runs in the action handler before `initProject`. The JSON outcome includes an
+  `assist` key when the flag was used, carrying engine, name, description, and notes.
+- **`src/commands/completion.ts`** — `--assist` added to `OPTION_VALUES` (as `"none"`) so the
+  completion test's drift-detection check stays green.
+- **`src/cli/run.test.ts`** — Fixed parse error at line 1051 (extra `});` closing bracket that
+  prevented the entire file from parsing).
+- **`src/commands/init.test.ts`** — Fixed the degradation comparison test to use the same
+  skillset name in both runs (with separate `TmpHome` instances) so project snapshots match.
+- **986 tests pass, 31 test files, 0 failures.** All existing tests remain green; the 8 new
+  `--assist` tests (5 in `init.test.ts`, 3 in `run.test.ts`) that were previously failing now
+  pass.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets init` now accepts `--assist [engine]` to delegate naming, description, and
+  collision resolution to a coding agent (claude or codex).
+- The `name` argument is optional when `--assist` is given; the agent supplies one.
+- `--json` output includes an `assist` key when the flag was used.
+- A completion script generated before this upgrade will not offer `--assist` until regenerated.
+
 ## Open questions carried forward
 
 These were flagged in the increment-1 plan and are unresolved. The first three get expensive to
@@ -1487,10 +1527,10 @@ origins cannot both be layered. §14 sanctions building it "against the old regi
 meantime, which is the cheapest way to exercise the client half before the v2 registrar's contract
 is settled.
 
-The two things worth doing first if a registrar-free increment is wanted instead are both small and
-both recorded below: changing `new`'s exit code to 2 (open question 25), which is a user-visible
-contract change deserving its own commit, and `init --assist` (question 20), whose mechanical half
-is built and which would be the first subprocess this CLI runs.
+The one thing worth doing first if a registrar-free increment is wanted instead is small and
+recorded below: changing `new`'s exit code to 2 (open question 25), which is a user-visible
+contract change deserving its own commit. `init --assist` (question 20) was completed in
+increment 11.
 
 ### Superseded
 

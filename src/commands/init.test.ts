@@ -413,11 +413,7 @@ describe("init --assist", () => {
 
   /** An agent that answers with exactly `answer`, reachable only through the env. */
   const agentSaying = async (answer: string): Promise<NodeJS.ProcessEnv> => {
-    const command = await writeStubAgent(
-      agentDir,
-      "agent",
-      printingStub(claudeEnvelope(answer)),
-    );
+    const command = await writeStubAgent(agentDir, "agent", printingStub(claudeEnvelope(answer)));
     return {
       ...tmp.env,
       PATH: process.env.PATH,
@@ -520,18 +516,19 @@ describe("init --assist", () => {
     // Principle 7: a missing capability logs and continues. The comparison is against a real
     // mechanical run in its own untouched folder, so the two cannot drift apart on paper.
     const twin = await makeTmpProject();
+    const twinHome = await makeTmpHome();
     try {
       const files = {
         "CLAUDE.md": "Always run the tests.\n",
         ".claude/skills/alpha/SKILL.md": "# alpha\n",
       };
       await writeProjectFiles(twin.root, files);
-      const mechanical = await initProject({ root: twin.root, name: "mechanical" }, tmp.env);
+      const mechanical = await initProject({ root: twin.root, name: "adopted" }, twinHome.env);
       if (!mechanical.ok) {
         throw new Error(`expected an adoption, got ${mechanical.code}`);
       }
 
-      const result = await assisted(noAgent(), { name: "degraded" });
+      const result = await assisted(noAgent(), { name: "adopted" });
 
       if (!result.ok) {
         throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
@@ -540,6 +537,7 @@ describe("init --assist", () => {
       expect(await projectSnapshot(project.root)).toEqual(await projectSnapshot(twin.root));
       expect(result.notes.join("\n")).toMatch(/could not (be )?run|not run|absent/i);
     } finally {
+      await twinHome.cleanup();
       await twin.cleanup();
     }
   });
@@ -574,7 +572,12 @@ describe("init without --assist", () => {
         { ...tmp.env, PATH: process.env.PATH, NORI_ASSIST_COMMAND: `'${command}'` },
       );
 
-      expect(await fs.access(sentinel).then(() => true).catch(() => false)).toBe(false);
+      expect(
+        await fs
+          .access(sentinel)
+          .then(() => true)
+          .catch(() => false),
+      ).toBe(false);
     } finally {
       await fs.rm(agentDir, { recursive: true, force: true });
     }

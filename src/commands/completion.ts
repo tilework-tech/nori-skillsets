@@ -130,6 +130,7 @@ const ARGUMENT_VALUES: Record<string, ReadonlyArray<ValueSource>> = {
 const OPTION_VALUES: Record<string, ValueSource> = {
   "--project": "directories",
   "--agent": "agents",
+  "--assist": "none",
   // `config set agents --value <x>` could offer that key's allowed values, but the key is an
   // argument rather than part of the flag, so the flag alone cannot know which key it belongs to.
   "--value": "none",

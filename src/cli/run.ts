@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { Command, CommanderError, Help } from "commander";
+import { Command, CommanderError, Help, Option } from "commander";
 
 import { describeProgram } from "./commandTree.js";
 import { LEARN_MORE, rootHelp } from "./help.js";
@@ -29,6 +29,7 @@ import {
   type StatusResult,
 } from "../commands/inspect.js";
 import { initProject, type InitResult } from "../commands/init.js";
+import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
 import {
@@ -40,6 +41,7 @@ import {
 } from "../commands/stack.js";
 import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { CONFIG_KEYS } from "../core/config.js";
+import { nearestMatches } from "../core/suggest.js";
 
 export type Io = {
   out: (text: string) => void;
@@ -613,7 +615,7 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
   program
     .command("init")
     .description("Adopt the agent configuration this folder already has as a new skillset")
-    .argument("<name>", "name for the skillset the folder's configuration becomes")
+    .argument("[name]", "name for the skillset the folder's configuration becomes")
     .option("--project <dir>", "project to adopt from; defaults to the working directory")
     .option(
       "--agent <name>",
@@ -621,9 +623,30 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
       (value: string, seen: Array<string>) => [...seen, value],
       [] as Array<string>,
     )
+    .addOption(
+      new Option(
+        "--assist [engine]",
+        "ask a coding agent for name, description, and collision choices",
+      ).preset("claude"),
+    )
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", `\nSource: ${sourceFile("commands/init")}`)
-    .action(async (name: string, options: StackFlags) => {
+    .action(async (name: string | undefined, options: StackFlags & { assist?: string }) => {
+      if (options.assist !== undefined) {
+        const engine = options.assist;
+        if (!(ASSIST_ENGINES as ReadonlyArray<string>).includes(engine)) {
+          collect({
+            ok: false,
+            code: "INVALID_ENGINE",
+            message:
+              `${JSON.stringify(engine)} is not an engine this version can ask. ` +
+              `Choose from ${ASSIST_ENGINES.join(", ")}`,
+            suggestions: nearestMatches(engine, ASSIST_ENGINES),
+            exit: EXIT_USAGE,
+          });
+          return;
+        }
+      }
       collect(
         initOutcome(
           await initProject(
@@ -631,6 +654,7 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
               root: options.project ?? io.cwd,
               name,
               agents: requestedAgents(options),
+              assist: options.assist as AssistEngine | undefined,
             },
             io.env,
           ),
@@ -674,10 +698,24 @@ const initOutcome = (result: InitResult): Outcome => {
     ...result.adopted.subagents.map((name) => `subagent ${name}`),
     ...result.adopted.commands.map((name) => `command ${name}`),
   ];
+  const data: Record<string, unknown> = {
+    ...compiled.data,
+    name: result.name,
+    dir: result.dir,
+    adopted: result.adopted,
+  };
+  if (result.assist !== undefined) {
+    data.assist = {
+      engine: result.assist.engine,
+      name: result.assist.answer.name,
+      description: result.assist.answer.description,
+      notes: result.assist.notes,
+    };
+  }
   return {
     ...compiled,
     lines: [result.dir],
-    data: { ...compiled.data, name: result.name, dir: result.dir, adopted: result.adopted },
+    data,
     notes: [`adopted into ${result.name}: ${took.join(", ")}`, ...(compiled.notes ?? [])],
   };
 };
