@@ -3572,3 +3572,134 @@ with a filter" framing.
   Not needed.
 - **Caching search results.** Search is a live query. Caching introduces staleness, and the
   results are text lines costing nothing to re-fetch.
+
+---
+
+## 2026-08-20 — Increment 15: `clone`, dep-aware sparse checkout
+
+Spec §5.4 in full — "`nori clone <unit>` does a blobless sparse checkout of the org repo scoped to
+the unit and its transitive deps." The transcript's Q38 confirms option (b): sparse checkout resolved
+over the dependency graph. The user's answer (line 1567): "I think it can still be literally git, but
+i dont mind b as well. I think that either the nori skillsets cli can do b, or the registrar ui can
+have a simple command to indicate how to get that particular skill/set cloned (or both)."
+
+This is the first verb in v2 that spawns a subprocess.
+
+### The org repo URL: where it comes from
+
+`clone` needs the repo URL. The spec says the registrar indexes "one git repo per deployment" (§2.2)
+and auth is "a fine-grained PAT, scoped to the single repo" (§7). The registrar, the token, and the
+repo are all about the same deployment. Storing the repo alongside the other two in `credentials.json`
+is the natural fit.
+
+`login` gains `--repo <url>` (optional). `NORI_REPO` env var overrides the stored value.
+`resolveCredentials` returns it. The repo URL is not a secret but it is deployment-specific, and
+`credentials.json` is already `0o600`.
+
+### Git sparse checkout: the exact command sequence
+
+```bash
+git clone --filter=blob:none --sparse --no-tags <repo> <dir>
+git -C <dir> sparse-checkout set <path1> <path2> ...
+```
+
+**Cone mode** (the default since Git 2.37) is the right choice. Our paths are directories
+(`skillsets/foo`, `skills/bar`), which is exactly what cone mode expects. No-cone mode is explicitly
+deprecated and has quadratic performance problems. `sparse-checkout add` appends paths without
+removing existing ones.
+
+**Non-existent paths**: `sparse-checkout set` with a path that does not exist in the repo silently
+succeeds — the pattern matches zero files. The implementation must validate that the expected
+directory appeared after checkout.
+
+### Git auth: the `-c http.extraHeader` approach
+
+Three options, ranked by security:
+
+1. **`GIT_ASKPASS`** — most secure: the token never appears in argv, only in an env var the askpass
+   script reads. Requires creating and cleaning up a temp script file. Token is in
+   `/proc/pid/environ`, which is owner-readable only.
+2. **`-c http.extraHeader="Authorization: Bearer <token>"`** — adequate: does NOT persist in
+   `.git/config` (the `-c` flag is runtime-only). But the token appears in `/proc/pid/cmdline`,
+   which is world-readable on Linux. gh CLI and Terraform both take this route.
+3. **Embed in URL** (`https://token@github.com/...`) — worst: persists in `.git/config` as the
+   remote origin URL, visible in `ps aux`.
+
+Decision: **`GIT_ASKPASS`** with a temp script. The token is the repo's PAT, and exposing it via
+`/proc/pid/cmdline` — even briefly — is unnecessary when GIT_ASKPASS is available. The temp script
+writes `#!/bin/sh\necho "$NORI_GIT_TOKEN"`, is made executable, and is cleaned up in a `finally`
+block. The token travels via an env var (`NORI_GIT_TOKEN`) that the askpass script reads.
+
+The clone also sets `GIT_TERMINAL_PROMPT=0` to prevent git from prompting interactively (it would
+hang the CLI).
+
+### Node.js subprocess: `execFile` not `exec`
+
+`child_process.execFile` spawns the command directly without a shell, avoiding shell injection
+entirely. Since git is a known binary, there is no need for shell interpretation. Use
+`util.promisify(execFile)` for promise-based usage.
+
+For the dependency injection seam: a `GitRunner` type
+`(args: string[], opts: ExecOptions) => Promise<{stdout, stderr}>` replaces the subprocess call in
+tests, same pattern as `Fetcher` for HTTP.
+
+### Unit type: try all three path prefixes
+
+The registrar could tell us the type, but the simpler path is trying `skillsets/<name>`,
+`skills/<name>`, `subagents/<name>` in order. With a blobless clone, the tree objects are already
+present; only blobs are fetched on demand. So checking whether a directory exists in the checkout
+is a local operation.
+
+### Transitive dependency resolution
+
+After the initial sparse checkout, read the unit's `nori.json` to find dependencies:
+```jsonc
+{
+  "dependencies": {
+    "skills": { "foo-skill": "1.0.0" },
+    "subagents": { "bar-subagent": "0.3.0" }
+  }
+}
+```
+
+For each dependency:
+1. Determine its path: `skills/<name>` or `subagents/<name>`
+2. Run `git sparse-checkout add <path>`
+3. Read its `nori.json` for further deps
+4. Repeat until no new deps are found
+
+Cycle detection: track visited paths to prevent infinite loops from circular deps.
+
+### Destination: a working directory, not the cache
+
+`download` goes to `~/.nori/skillsets/<name>/` (the cache). `clone` creates an editable git checkout
+in the current directory. These are different operations per spec §5.3 vs §5.4: download is "→ cache
+only, no compile"; clone is an "editable checkout" for development. The transcript (line 1139) is
+explicit: "~/.nori/skillsets/<name> should be the published version. If you want the editable version,
+you git clone."
+
+So `clone` destinations default to `./<unit-name>` in the working directory, like `git clone`. An
+optional `[directory]` argument overrides it.
+
+### What prior art says about wrapping git clone
+
+- **degit/giget**: Download tarballs via HTTP, no `.git` in output. Different use case (templates).
+- **Terraform**: Uses `git clone` via subprocess with `GIT_ASKPASS` for auth.
+- **gh CLI**: Registers as a git credential helper. The most sophisticated approach but requires
+  persistent setup.
+- **GitHub Desktop**: Spawns git via `child_process` rather than using native bindings.
+
+All serious tools that need a live git checkout spawn git directly.
+
+### Decisions taken for increment 15
+
+- **`repo` stored in credentials alongside `registrar` and `token`.** The three are about the same
+  deployment. `NORI_REPO` env var overrides. `login --repo <url>` sets it.
+- **Auth via `GIT_ASKPASS` temp script.** Token never in argv.
+- **Cone-mode sparse checkout.** Paths are directories, cone mode is the default and the performant
+  choice.
+- **Unit type by probing, not by asking the registrar.** Try skillsets → skills → subagents.
+- **Transitive deps by reading `nori.json` from the checkout**, not by querying the registrar.
+- **Destination is `cwd/<name>` by default**, like `git clone`, not the cache.
+- **`GitRunner` injectable for testing.** Same DI pattern as `Fetcher`.
+- **First subprocess in this CLI.** `src/core/git.ts` holds the subprocess wrapper.

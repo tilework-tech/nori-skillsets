@@ -18,6 +18,7 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
+import { cloneUnit, type CloneResult } from "../commands/clone.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
 import { editSkillset } from "../commands/edit.js";
@@ -234,10 +235,14 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .description("Store registrar credentials for remote operations")
     .requiredOption("--registrar <url>", "registrar URL to authenticate against")
     .requiredOption("--token <token>", "personal access token")
+    .option("--repo <url>", "git repository URL for clone operations")
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", `\nSource: ${sourceFile("commands/login")}`)
-    .action(async (options: { registrar: string; token: string }) => {
-      const result = await login({ registrar: options.registrar, token: options.token }, io.env);
+    .action(async (options: { registrar: string; token: string; repo?: string }) => {
+      const result = await login(
+        { registrar: options.registrar, token: options.token, repo: options.repo },
+        io.env,
+      );
       collect(loginOutcome(result));
     });
 
@@ -263,6 +268,16 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .addHelpText("after", `\nSource: ${sourceFile("commands/download")}`)
     .action(async (unit: string) => {
       collect(downloadOutcome(await downloadUnit({ spec: unit }, io.env)));
+    });
+
+  program
+    .command("clone")
+    .description("Clone a unit from the org repo via dep-aware sparse checkout")
+    .argument("<name>", "unit to clone")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/clone")}`)
+    .action(async (name: string) => {
+      collect(cloneOutcome(await cloneUnit({ name }, io.env)));
     });
 
   program
@@ -296,6 +311,33 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+const cloneOutcome = (result: CloneResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/clone"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.dest],
+    data: {
+      name: result.name,
+      type: result.type,
+      dest: result.dest,
+      deps: result.deps,
+    },
+    notes:
+      result.deps.length > 0
+        ? [`cloned ${result.name} with ${result.deps.length} dep(s): ${result.deps.join(", ")}`]
+        : [`cloned ${result.name}`],
+  };
 };
 
 const downloadOutcome = (result: DownloadResult): Outcome => {

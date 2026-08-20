@@ -4,6 +4,7 @@ import { credentialsPath } from "../core/paths.js";
 export type LoginOptions = {
   registrar: string;
   token: string;
+  repo?: string;
 };
 
 export type LoginResult =
@@ -20,10 +21,11 @@ export const login = async (
     return { ok: false, code: existing.code, message: existing.message };
   }
 
-  await saveCredentials(
-    { ...existing.credentials, registrar: options.registrar, token: options.token },
-    env,
-  );
+  const merged = { ...existing.credentials, registrar: options.registrar, token: options.token };
+  if (options.repo !== undefined) {
+    merged.repo = options.repo;
+  }
+  await saveCredentials(merged, env);
 
   return { ok: true, registrar: options.registrar, path: file };
 };

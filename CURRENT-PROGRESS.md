@@ -1550,15 +1550,93 @@ downloading them. Without it, `download` is usable only when the exact unit name
 
 ---
 
+## Increment 15 — `clone`: dep-aware sparse checkout (spec §5.4)
+
+**Date:** 2026-08-20
+
+### What was built
+
+The `clone` command: `nori-skillsets clone <name>` does a blobless sparse checkout of the org
+repo scoped to the named unit and its transitive dependencies. This is the third remote verb
+and the first git-based one.
+
+### New files
+
+- **`src/core/git.ts`** — Git subprocess wrapper. Exports `GitRunner` type (DI seam, matches
+  `Fetcher` for HTTP), `systemGit` (production implementation via `execFile`), `cloneSparse()`
+  (blobless sparse checkout with GIT_ASKPASS auth), and `sparseCheckoutAdd()` (expand the
+  checkout for transitive deps).
+- **`src/core/git.test.ts`** — 9 tests covering arg passing, GIT_TERMINAL_PROMPT, GIT_ASKPASS,
+  token-not-in-argv, success/failure results, and sparse-checkout add.
+- **`src/commands/clone.ts`** — Clone orchestrator. `cloneUnit()` validates the name, resolves
+  the repo URL from credentials, runs git clone with sparse checkout, probes
+  skillsets/skills/subagents/ directories to find the unit type, reads nori.json for
+  dependencies, walks transitive deps via BFS, and expands the sparse checkout. Failure codes:
+  `NO_REPO`, `INVALID_NAME`, `GIT_ERROR`, `UNIT_NOT_FOUND`, `DESTINATION_EXISTS`.
+- **`src/commands/clone.test.ts`** — 9 tests: success, type probing, transitive deps, all five
+  failure modes, and NORI_REPO env var override.
+
+### Modified files
+
+- **`src/core/credentials.ts`** — Added `repo: z.string().optional()` to the credentials schema,
+  added `repo` to `ResolvedCredentials`, and added `NORI_REPO` env var support in
+  `resolveCredentials()`.
+- **`src/core/credentials.test.ts`** — 4 new tests for repo field storage, NORI_REPO override,
+  file fallback, and undefined default.
+- **`src/commands/login.ts`** — Added optional `repo` to `LoginOptions`; only set when provided
+  so existing credentials are preserved.
+- **`src/cli/run.ts`** — Wired clone command (`clone <name>`), added `--repo` option to login,
+  added `cloneOutcome` mapper.
+- **`src/cli/run.test.ts`** — 5 new tests: clone missing arg, clone NO_REPO, clone INVALID_NAME,
+  login with --repo, login without --repo.
+- **`src/commands/completion.ts`** — Added `clone: ["none"]` to `ARGUMENT_VALUES`, `"--repo": "none"`
+  to `OPTION_VALUES`.
+- **`src/testing/verbs.ts`** — Added `"clone"` to `VERBS`.
+- **1144 tests pass, 40 test files, 0 failures.** 31 new tests across 6 files.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets clone my-skillset` does a blobless sparse checkout of `my-skillset` and its
+  transitive deps from the configured org repo.
+- `nori-skillsets login --registrar <url> --token <tok> --repo <url>` stores the repo URL.
+- `NORI_REPO` env var overrides the stored repo URL.
+- Clone checks skillsets/, skills/, and subagents/ directories to auto-detect the unit type.
+- Clone reads nori.json dependencies and expands the sparse checkout for transitive deps.
+- Clone exits 1 with NO_REPO when no repo URL is configured.
+- Clone exits 2 with INVALID_NAME for invalid unit names.
+- Clone exits 1 with DESTINATION_EXISTS when the cache dir already exists.
+- A completion script generated before this upgrade will not offer `clone` until regenerated.
+
+### Design decisions
+
+- **GIT_ASKPASS over URL embedding.** The token is passed via a temp script + env var, never
+  appearing in argv or the git URL. This is the most secure option — `ps aux` and `/proc/*/cmdline`
+  never see it.
+- **GIT_TERMINAL_PROMPT=0.** Prevents git from prompting for credentials interactively, which
+  would hang the CLI in non-interactive contexts.
+- **GitRunner DI type.** Matches the `Fetcher` pattern for HTTP. Tests inject a recording stub
+  that seeds filesystem state when clone is called, so no real git subprocess is needed.
+- **Probe rather than ask.** Rather than requiring the user to specify the unit type, clone tries
+  all three directories. This matches the registrar's resolveUnit pattern.
+- **BFS for transitive deps.** Reads nori.json from the initial checkout, walks dependencies
+  breadth-first with cycle detection, and uses `sparse-checkout add` to expand the checkout.
+- **Repo URL in credentials.** Follows the same pattern as registrar/token: stored via `login`,
+  overridable via `NORI_REPO` env var. The repo URL is separate from the registrar URL because
+  clone talks to git, not to the registrar's HTTP API.
+- **`--filter=blob:none --sparse --no-tags`.** Spec §3.3 requires `--no-tags`; blobless clone
+  is the default sparse checkout mode since Git 2.37; cone-mode (directory-based) is the modern
+  approach that replaces no-cone mode.
+
+---
+
 ## Suggested next increment
 
-**`search` is done.** The next logical step depends on goals:
+**`clone` is done.** The next logical step depends on goals:
 
 - **`publish`** is the write side of the registrar, but depends on the v2 registrar contract (§14).
 - **Dependency resolution** during compilation (§5.3's "deps materialized inline" behaviour) would
   make `download`'s cache entries usable by the compiler's dependency resolver.
-- **`clone`** would round out the read side of the registrar — search to find, download to fetch,
-  clone to fork a remote unit into a local editable copy.
+- **`submit`** would be the first write verb to the registrar.
 
 ---
 

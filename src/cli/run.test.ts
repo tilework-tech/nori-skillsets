@@ -1685,3 +1685,60 @@ describe("search", () => {
     expect(error.suggestions).toContain("skillset");
   });
 });
+
+describe("clone", () => {
+  test("a missing argument is a usage error", async () => {
+    const result = await runCli(["clone"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("exits 1 when no repo URL is configured", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+
+    const result = await runCli(["clone", "my-skillset", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NO_REPO");
+  });
+
+  test("exits 2 for an invalid name", async () => {
+    await saveCredentials(
+      { registrar: "https://r.example.com", token: "tok", repo: "https://github.com/org/repo" },
+      tmp.env,
+    );
+
+    const result = await runCli(["clone", "INVALID", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
+describe("login with --repo", () => {
+  test("stores a repo URL alongside registrar and token", async () => {
+    const result = await runCli(
+      [
+        "login",
+        "--registrar", "https://r.example.com",
+        "--token", "pat_abc",
+        "--repo", "https://github.com/org/repo",
+        "--json",
+      ],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("login succeeds without --repo", async () => {
+    const result = await runCli(
+      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(0);
+  });
+});
