@@ -4,6 +4,7 @@ import {
   parseDownloadSpec,
   resolveUnit,
   fetchTarball,
+  searchUnits,
   type Fetcher,
   type Packument,
 } from "./registrar.js";
@@ -417,5 +418,266 @@ describe("fetchTarball", () => {
 
     await fetchTarball("https://noriskillsets.dev/tarball/my-skillset/1.0.0", undefined, fetcher);
     expect(capturedHeaders?.has("authorization")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// searchUnits
+// ---------------------------------------------------------------------------
+
+describe("searchUnits", () => {
+  let tmp: TmpHome;
+
+  beforeEach(async () => {
+    tmp = await makeTmpHome();
+  });
+
+  afterEach(async () => {
+    await tmp.cleanup();
+  });
+
+  const stubSearchFetcher = (
+    responses: Record<string, Array<{ name: string; description: string }> | number>,
+  ): Fetcher => {
+    return async (url: string) => {
+      const match = Object.entries(responses).find(([pattern]) => url.includes(pattern));
+      if (!match) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      const [, value] = match;
+      if (typeof value === "number") {
+        return new Response(JSON.stringify({ error: "error" }), { status: value });
+      }
+      return new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+  };
+
+  test("fails with NOT_LOGGED_IN when no credentials are stored", async () => {
+    const result = await searchUnits({ query: "test" }, tmp.env);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NOT_LOGGED_IN");
+    }
+  });
+
+  test("searches all three endpoints and merges results", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubSearchFetcher({
+      "/api/skillsets/search": [{ name: "alpha", description: "a skillset" }],
+      "/api/skills/search": [{ name: "beta", description: "a skill" }],
+      "/api/subagents/search": [{ name: "gamma", description: "a subagent" }],
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toHaveLength(3);
+      expect(result.hits).toContainEqual({
+        name: "alpha",
+        type: "skillset",
+        description: "a skillset",
+      });
+      expect(result.hits).toContainEqual({ name: "beta", type: "skill", description: "a skill" });
+      expect(result.hits).toContainEqual({
+        name: "gamma",
+        type: "subagent",
+        description: "a subagent",
+      });
+    }
+  });
+
+  test("assigns the correct type based on which endpoint returned the hit", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubSearchFetcher({
+      "/api/skillsets/search": [{ name: "only-skillset", description: "from skillsets endpoint" }],
+      "/api/skills/search": [],
+      "/api/subagents/search": [],
+    });
+
+    const result = await searchUnits({ query: "only" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0]).toMatchObject({ name: "only-skillset", type: "skillset" });
+    }
+  });
+
+  test("filters to only the requested type when type is specified", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    let calledUrls: string[] = [];
+    const fetcher: Fetcher = async (url) => {
+      calledUrls.push(url);
+      if (url.includes("/api/skills/search")) {
+        return new Response(JSON.stringify([{ name: "beta", description: "a skill" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    const result = await searchUnits({ query: "test", type: "skill" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0]?.type).toBe("skill");
+    }
+    expect(calledUrls.some((u) => u.includes("/api/skillsets/search"))).toBe(false);
+    expect(calledUrls.some((u) => u.includes("/api/subagents/search"))).toBe(false);
+    expect(calledUrls.some((u) => u.includes("/api/skills/search"))).toBe(true);
+  });
+
+  test("includes query parameter in every URL", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const capturedUrls: string[] = [];
+    const fetcher: Fetcher = async (url) => {
+      capturedUrls.push(url);
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    await searchUnits({ query: "my-query" }, tmp.env, fetcher);
+    expect(capturedUrls.length).toBeGreaterThan(0);
+    for (const url of capturedUrls) {
+      expect(url).toContain("q=my-query");
+    }
+  });
+
+  test("includes limit parameter when specified", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const capturedUrls: string[] = [];
+    const fetcher: Fetcher = async (url) => {
+      capturedUrls.push(url);
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    await searchUnits({ query: "test", limit: 5 }, tmp.env, fetcher);
+    expect(capturedUrls.length).toBeGreaterThan(0);
+    for (const url of capturedUrls) {
+      expect(url).toContain("limit=5");
+    }
+  });
+
+  test("sends Authorization header with the token", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "my-secret" }, tmp.env);
+    let capturedHeaders: Headers | undefined;
+    const fetcher: Fetcher = async (_url, init) => {
+      capturedHeaders = new Headers(init?.headers);
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(capturedHeaders?.get("authorization")).toBe("Bearer my-secret");
+  });
+
+  test("returns empty hits when no results match", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubSearchFetcher({
+      "/api/skillsets/search": [],
+      "/api/skills/search": [],
+      "/api/subagents/search": [],
+    });
+
+    const result = await searchUnits({ query: "nonexistent" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toEqual([]);
+      expect(result.query).toBe("nonexistent");
+    }
+  });
+
+  test("returns NETWORK_ERROR when fetch throws", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () => {
+      throw new Error("network failure");
+    };
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns NETWORK_ERROR when all endpoints return errors", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubSearchFetcher({
+      "/api/skillsets/search": 500,
+      "/api/skills/search": 500,
+      "/api/subagents/search": 500,
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns partial results when some endpoints fail but others succeed", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubSearchFetcher({
+      "/api/skillsets/search": [{ name: "alpha", description: "works" }],
+      "/api/skills/search": 500,
+      "/api/subagents/search": [],
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0]).toMatchObject({ name: "alpha", type: "skillset" });
+    }
+  });
+
+  test("uses registrar URL from credentials", async () => {
+    await saveCredentials({ registrar: "https://custom.registry.dev", token: "tok" }, tmp.env);
+    let capturedUrl = "";
+    const fetcher: Fetcher = async (url) => {
+      capturedUrl = url;
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(capturedUrl).toMatch(/^https:\/\/custom\.registry\.dev/);
+  });
+
+  test("treats invalid JSON from a search endpoint as a rejection", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () =>
+      new Response("not json", { status: 200, headers: { "content-type": "application/json" } });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns partial results when one endpoint throws but another succeeds", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    let callCount = 0;
+    const fetcher: Fetcher = async (url) => {
+      callCount++;
+      if (url.includes("/api/skillsets/search")) {
+        return new Response(JSON.stringify([{ name: "alpha", description: "works" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/api/skills/search")) {
+        throw new Error("network failure");
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0]).toMatchObject({ name: "alpha", type: "skillset" });
+    }
   });
 });

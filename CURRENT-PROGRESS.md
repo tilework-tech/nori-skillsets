@@ -8,22 +8,23 @@ architecture lives in the `docs.md` noridocs.
 
 ## Verb surface (spec §9)
 
-| verb                                                        | status                          |
-| ----------------------------------------------------------- | ------------------------------- |
-| `new`                                                       | done                            |
-| `list`                                                      | done                            |
-| `dir`                                                       | done                            |
-| `config`                                                    | done (one key: `agents`)        |
-| `init`                                                      | done (with `--assist`)          |
-| `fork`                                                      | done                            |
-| `status`, `explain <path>`                                  | done                            |
-| `switch`, `layer`, `unlayer`, `clear`                       | done                            |
-| `edit`                                                      | done (prints a path, no editor) |
-| `login`, `logout`                                           | done                            |
-| `search`                                                    | not started (needs registrar)   |
-| `download`, `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
-| `completion`                                                | done (bash and zsh)             |
-| `export`                                                    | done (§6.8, Claude plugin)      |
+| verb                                            | status                          |
+| ----------------------------------------------- | ------------------------------- |
+| `new`                                           | done                            |
+| `list`                                          | done                            |
+| `dir`                                           | done                            |
+| `config`                                        | done (one key: `agents`)        |
+| `init`                                          | done (with `--assist`)          |
+| `fork`                                          | done                            |
+| `status`, `explain <path>`                      | done                            |
+| `switch`, `layer`, `unlayer`, `clear`           | done                            |
+| `edit`                                          | done (prints a path, no editor) |
+| `login`, `logout`                               | done                            |
+| `search`                                        | done                            |
+| `download`                                      | done                            |
+| `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
+| `completion`                                    | done (bash and zsh)             |
+| `export`                                        | done (§6.8, Claude plugin)      |
 
 ---
 
@@ -1494,13 +1495,70 @@ exists, every `skills/` and `subagents/` path the compiler reads is only reachab
 
 ---
 
+## Increment 14 — 2026-08-20 — `search`, the registrar query verb
+
+The second remote verb. Queries the v1 registrar's search endpoints so users can find units before
+downloading them. Without it, `download` is usable only when the exact unit name is already known.
+
+### Delivered
+
+- **`src/core/registrar.ts`** — Added `searchUnits(options, env, fetcher?)`. Queries all three
+  registrar endpoints (`/api/skillsets/search`, `/api/skills/search`, `/api/subagents/search`) in
+  parallel using `Promise.allSettled`. Returns merged results as `SearchHit[]`, each carrying the
+  type from which endpoint returned it. Optional `type` filter restricts to a single endpoint.
+  Optional `limit` is forwarded as a query parameter. Partial results are returned when some
+  endpoints fail but others succeed. New exported types: `SearchHit`, `SearchResult`,
+  `SearchOptions`, `SearchFailureCode`.
+- **`src/commands/search.ts`** — New file. `searchRegistrar({ query, type?, limit? }, env, fetcher?)`
+  validates the query (EMPTY_QUERY for blank input, usage error) and the type filter (INVALID_TYPE
+  with did-you-mean suggestions, usage error), then delegates to `searchUnits`. Returns the same
+  discriminated union pattern as `download.ts`.
+- **`src/cli/run.ts`** — `search` registered with `<query>` argument, `--type <type>`,
+  `--limit <n>`, and `--json` flags. `searchOutcome` maps the result to the standard `Outcome`
+  type. stdout format is `name\tdescription` (tab-separated, one per hit). Empty results are
+  exit 0 with a note.
+- **`src/commands/completion.ts`** — `search: ["none"]` in `ARGUMENT_VALUES`, `"--type": "none"`
+  and `"--limit": "none"` in `OPTION_VALUES`.
+- **`src/testing/verbs.ts`** — `"search"` added to `VERBS`.
+- **1108 tests pass, 38 test files, 0 failures.** 35 new tests: `registrar.test.ts` (12),
+  `search.test.ts` (11), `run.test.ts` (4 + 8 existing VERBS-based tests now exercise `search`).
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets search <query>` searches all unit types and prints `name\tdescription` lines.
+- `nori-skillsets search <query> --type skill` restricts results to one type.
+- `nori-skillsets search <query> --limit 5` caps results per type.
+- `nori-skillsets search <query> --json` returns `{ ok, data: { query, hits } }`.
+- Empty results are a success (exit 0), not a failure.
+- Requires `login` first; exits 1 with NOT_LOGGED_IN otherwise.
+- A completion script generated before this upgrade will not offer `search` until regenerated.
+
+### Design decisions
+
+- **Parallel queries, not sequential.** Unlike `resolveUnit` (which tries endpoints in order until
+  one hits), search queries all three type endpoints in parallel — the user wants everything that
+  matches, not the first match. `Promise.allSettled` ensures one failing endpoint does not lose
+  the results from the others.
+- **Partial results over total failure.** If the skillsets endpoint returns 500 but skills and
+  subagents succeed, the user gets the results that worked. Total failure (all endpoints fail)
+  returns NETWORK_ERROR.
+- **Exit 0 for empty results.** An empty result set is a valid answer to a query, not an error.
+  This follows `list`'s precedent (exit 0 when nothing is installed) and grep's `-q` convention.
+- **One verb with `--type`, not three verbs.** Spec §9 lists one `search` verb, and the type
+  filter is an optional refinement, not a primary action. The v1 client searched all three types
+  by default too.
+
+---
+
 ## Suggested next increment
 
-**`download` is done.** The next logical step is `publish`, which is the write side of the
-registrar interaction. However, `publish` depends on the v2 registrar contract, which is not yet
-settled (§14). If a registrar-free increment is preferred, dependency resolution during compilation
-(§5.3's "deps materialized inline" behaviour) is the natural follow-up — it would make `download`'s
-cache entries usable by the compiler's dependency resolver.
+**`search` is done.** The next logical step depends on goals:
+
+- **`publish`** is the write side of the registrar, but depends on the v2 registrar contract (§14).
+- **Dependency resolution** during compilation (§5.3's "deps materialized inline" behaviour) would
+  make `download`'s cache entries usable by the compiler's dependency resolver.
+- **`clone`** would round out the read side of the registrar — search to find, download to fetch,
+  clone to fork a remote unit into a local editable copy.
 
 ---
 

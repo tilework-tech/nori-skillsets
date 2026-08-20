@@ -1649,3 +1649,39 @@ describe("download", () => {
     expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
   });
 });
+
+describe("search", () => {
+  test("a missing query argument is a usage error", async () => {
+    const result = await runCli(["search"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("exits 1 when not logged in", async () => {
+    const result = await runCli(["search", "my-query", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NOT_LOGGED_IN");
+  });
+
+  test("exits 2 for an invalid --type", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+
+    const result = await runCli(["search", "my-query", "--type", "widget", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_TYPE");
+  });
+
+  test("reports suggestions for a near-miss --type under --json", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+
+    const result = await runCli(["search", "my-query", "--type", "skilset", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const error = soleJsonDocument(result).error as Record<string, unknown>;
+    expect(error.suggestions).toContain("skillset");
+  });
+});

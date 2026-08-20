@@ -19,6 +19,7 @@ import {
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
+import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
 import { editSkillset } from "../commands/edit.js";
 import { exportSkillset, type ExportResult } from "../commands/export.js";
 import { forkSkillset, type ForkResult } from "../commands/fork.js";
@@ -265,6 +266,22 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("search")
+    .description("Search the registrar for units matching a query")
+    .argument("<query>", "text to search for")
+    .option("--type <type>", "restrict to one unit type: skillset, skill or subagent")
+    .option("--limit <n>", "maximum number of results per type", parseInt)
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/search")}`)
+    .action(async (query: string, options: { type?: string; limit?: number }) => {
+      collect(
+        searchOutcome(
+          await searchRegistrar({ query, type: options.type, limit: options.limit }, io.env),
+        ),
+      );
+    });
+
+  program
     .command("completion")
     .description("Print a shell completion script for this CLI")
     .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
@@ -305,6 +322,30 @@ const downloadOutcome = (result: DownloadResult): Outcome => {
     notes: result.skipped
       ? [`${result.name}@${result.version} is already in the cache`]
       : [`downloaded ${result.name}@${result.version}`],
+  };
+};
+
+const searchOutcome = (result: SearchCommandResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/search"),
+    };
+  }
+  return {
+    ok: true,
+    lines: result.hits.map((hit) =>
+      hit.description ? `${hit.name}\t${hit.description}` : hit.name,
+    ),
+    data: { query: result.query, hits: result.hits },
+    notes:
+      result.hits.length === 0
+        ? [`no results for ${JSON.stringify(result.query)}`]
+        : [`${result.hits.length} result(s)`],
   };
 };
 

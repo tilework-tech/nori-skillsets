@@ -195,6 +195,103 @@ export const resolveUnit = async (
   };
 };
 
+// ---------------------------------------------------------------------------
+// searchUnits
+// ---------------------------------------------------------------------------
+
+export type SearchHit = {
+  name: string;
+  type: UnitType;
+  description: string;
+};
+
+export type SearchFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR";
+
+export type SearchResult =
+  | { ok: true; hits: SearchHit[]; query: string }
+  | { ok: false; code: SearchFailureCode; message: string };
+
+export type SearchOptions = {
+  query: string;
+  type?: UnitType;
+  limit?: number;
+};
+
+export const searchUnits = async (
+  options: SearchOptions,
+  env: NodeJS.ProcessEnv = process.env,
+  fetcher: Fetcher = fetch,
+): Promise<SearchResult> => {
+  const credentials = await resolveCredentials(env);
+  if (!credentials.registrar || !credentials.token) {
+    return {
+      ok: false,
+      code: "NOT_LOGGED_IN",
+      message: "not logged in — run `nori-skillsets login` first",
+    };
+  }
+
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${credentials.token}`,
+  };
+
+  const endpoints = options.type
+    ? UNIT_TYPE_ENDPOINTS.filter((e) => e.type === options.type)
+    : UNIT_TYPE_ENDPOINTS;
+
+  const params = new URLSearchParams({ q: options.query });
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+
+  const hits: SearchHit[] = [];
+  let lastError: { status: number; url: string } | undefined;
+  let hadSuccess = false;
+
+  const results = await Promise.allSettled(
+    endpoints.map(async (endpoint) => {
+      const url = `${credentials.registrar}/api/${endpoint.path}/search?${params}`;
+      const response = await fetcher(url, { headers });
+      if (!response.ok) {
+        lastError = { status: response.status, url };
+        return;
+      }
+      const body = (await response.json()) as Array<{ name: string; description: string }>;
+      hadSuccess = true;
+      for (const item of body) {
+        hits.push({
+          name: item.name,
+          type: endpoint.type as UnitType,
+          description: item.description,
+        });
+      }
+    }),
+  );
+
+  const networkError = results.find((r) => r.status === "rejected");
+  if (networkError && !hadSuccess) {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `network error: ${(networkError as PromiseRejectedResult).reason?.message ?? "unknown"}`,
+    };
+  }
+
+  if (!hadSuccess && lastError) {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `${lastError.url} responded with HTTP ${lastError.status}`,
+    };
+  }
+
+  return { ok: true, hits, query: options.query };
+};
+
+// ---------------------------------------------------------------------------
+// fetchTarball
+// ---------------------------------------------------------------------------
+
 export type FetchTarballResult =
   | { ok: true; buffer: Buffer }
   | { ok: false; code: "NETWORK_ERROR" | "HTTP_ERROR"; message: string };

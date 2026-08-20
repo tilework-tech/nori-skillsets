@@ -3444,3 +3444,131 @@ command will record them — but that is a v2-registrar concern, not a v1-compat
   consumer exists for it yet. Adding an unread file to every download teaches contributors that
   the pattern is "write a file for potential future use", which is precisely what increment 1
   argued against.
+
+---
+
+## 2026-08-20 — Increment 14: `search`, the registrar query verb
+
+### What the spec and transcript settle
+
+- Spec §9 lists `search` as a remote verb alongside `login` and `logout`.
+- Spec §2.2: "The one thing that needs a local index is full-text search, since you can't FTS
+  through a forge API… SQLite FTS5 over skill bodies is the whole implementation." The index
+  lives in the registrar; the client calls the registrar's endpoint.
+- Spec §4 (line 189): "Search defaults to published, with a filter to include unpublished."
+- Transcript Q44 (line 1602): single-tenant search is different from npm/HF discovery — content
+  search requires the registrar to index skill _bodies_, not just manifests. The agreed answer:
+  FTS5, nothing more until someone complains.
+- Transcript Q42 (line 1594): "browsing your own org's ~50 skillsets is not a Hugging Face
+  problem, it's a list." The CLI search is a convenience wrapper around the registrar's API.
+
+### The v1 registrar search API, verified against v1 source
+
+Three endpoints, one per unit type, all returning `Array<Package>`:
+
+```
+GET {registrar}/api/skillsets/search?q={query}[&limit={n}][&offset={n}]
+GET {registrar}/api/skills/search?q={query}[&limit={n}][&offset={n}]
+GET {registrar}/api/subagents/search?q={query}[&limit={n}][&offset={n}]
+```
+
+The `Package` response type:
+
+```typescript
+{
+  id: string;
+  name: string;
+  description: string;
+  authorEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+Auth is optional for search in v1 (sent only if present). No pagination envelope — bare arrays
+with no `total` count or `hasMore` field.
+
+v1's CLI (`registry-search`) searched org and public registries in parallel, three endpoint calls
+per registry, for a total of up to six concurrent fetches. v2 has one registrar (single-tenant),
+so three calls suffice.
+
+### How popular CLIs handle search output
+
+Surveyed npm, cargo, gh, docker, dotnet, helm. Findings:
+
+**Exit codes:** unanimously exit 0 for empty results — search succeeded, just no matches. helm is
+the only outlier with an opt-in `--fail-on-no-result`. This matches v2's existing rule: "no
+results" is not an error.
+
+**Stdout format:**
+
+- npm: `NAME | DESCRIPTION | AUTHOR | DATE | VERSION` columns
+- cargo: TOML-like `name = "version"  # description`
+- gh: columnar table, configurable columns
+- docker: `NAME | DESCRIPTION | STARS | OFFICIAL`
+- All produce one item per line, which is what this CLI's stdout convention already requires.
+
+**`--json`:** npm, gh, docker, dotnet, helm all support it. npm and gh produce arrays of objects.
+
+**Pagination:** `--limit` is near-universal (cargo 10, npm 20, gh 30). `--offset` is rare —
+only dotnet exposes it. No CLI surveyed paginates interactively.
+
+**Type filtering:** no major CLI uses `--type <type>` on a unified search. gh uses separate verbs
+(`gh search repos`, `gh search issues`). However, spec §9 lists one `search` verb, not three,
+and the v1 CLI also has one verb that fans out to all three endpoints. A `--type` filter is the
+way to narrow without adding three verbs, and it matches the spec's "defaults to published,
+with a filter" framing.
+
+### Design decisions for increment 14
+
+- **One verb, three parallel endpoint calls.** `search <query>` fans out to all three type
+  endpoints and merges results. This matches v1 and spec §9, which lists one `search` verb.
+- **Optional `--type <type>` filter.** Accepts `skillset`, `skill`, or `subagent` and calls
+  only that endpoint. Default is all three. This follows the spec's "with a filter" language.
+- **Auth required.** The v2 client is single-tenant; every registrar interaction needs
+  credentials. v1's public-registry-without-auth path does not apply. Consistent with
+  `download`.
+- **Exit 0 for empty results.** Matches every surveyed CLI and the v2 convention that "no
+  results" is not an error.
+- **Stdout: one name per line**, matching `list`. For human context, a description follows
+  after `—` on the same line if present. `--json` returns structured results with name, type,
+  and description.
+- **`--limit <n>` exposed, `--offset` not.** `--limit` is near-universal and useful. `--offset`
+  is rare and invites stateful pagination that this CLI will not build. The default limit is
+  omitted (let the server decide), matching cargo's approach.
+- **Results grouped by type on stderr.** Stdout is bare `name` lines for piping; the type
+  grouping ("Skillsets:", "Skills:", "Subagents:") goes to stderr as notes, following the
+  existing convention that contextual information is on stderr.
+
+  Wait — reconsidered. The convention for this CLI is that stdout carries the _lines_ the user
+  or agent reads, and `--json` carries structured data. `list` prints names on stdout; `search`
+  should print names _with_ their type prefix, since the type is needed to form a `download`
+  command. Decided: stdout lines are `<type>/<name>` followed by `  <description>` when present.
+  This is greppable, parseable, and carries just enough to act on.
+
+  Reconsidered again. `download` already resolves the type by try-in-order, so the type is not
+  needed to form the command. The description is genuinely useful for an agent evaluating whether
+  to download. Decided: stdout lines are `<name>  <description>` (two spaces as separator, the
+  npm convention), with a type header line on stderr per group. This keeps stdout grep-friendly
+  and gives the agent the information it needs (name and description).
+
+  Final decision: **stdout is `<name>\t<description>`** (tab-separated, one per line). Type
+  grouping and counts go to stderr as notes. Tab is the standard TSV separator, the agent can
+  split on it, and it handles descriptions containing multiple spaces. When there is no
+  description, the line is just the name (no trailing tab).
+
+- **No `--long`, `--format`, or `--parseable`.** YAGNI. `--json` is the machine path.
+- **Injectable `Fetcher`, same pattern as `download`.** Tests pass a stub function.
+
+### Deliberately not adopted
+
+- **Separate verbs per type** (`search-skillsets`, `search-skills`). gh does this, but the
+  spec says one verb, and the v1 CLI uses one verb. The verb surface is already at ~19 against
+  a spec target of ~18.
+- **Concurrent search of multiple registries.** v1 does this (org + public). v2 is
+  single-tenant; there is one registrar. If a public registry is added later, the fan-out is
+  one level of `Promise.all`.
+- **Result deduplication.** With one registrar, results cannot be duplicated across registries.
+  Not needed.
+- **Caching search results.** Search is a live query. Caching introduces staleness, and the
+  results are text lines costing nothing to re-fetch.
