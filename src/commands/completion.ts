@@ -106,6 +106,7 @@ const ARGUMENT_VALUES: Record<string, ReadonlyArray<ValueSource>> = {
   export: ["skillsets", "directories"],
   download: ["none"],
   clone: ["none"],
+  submit: ["skillsets"],
   search: ["none"],
   login: [],
   logout: [],

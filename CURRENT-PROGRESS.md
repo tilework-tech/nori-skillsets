@@ -8,23 +8,25 @@ architecture lives in the `docs.md` noridocs.
 
 ## Verb surface (spec §9)
 
-| verb                                            | status                          |
-| ----------------------------------------------- | ------------------------------- |
-| `new`                                           | done                            |
-| `list`                                          | done                            |
-| `dir`                                           | done                            |
-| `config`                                        | done (one key: `agents`)        |
-| `init`                                          | done (with `--assist`)          |
-| `fork`                                          | done                            |
-| `status`, `explain <path>`                      | done                            |
-| `switch`, `layer`, `unlayer`, `clear`           | done                            |
-| `edit`                                          | done (prints a path, no editor) |
-| `login`, `logout`                               | done                            |
-| `search`                                        | done                            |
-| `download`                                      | done                            |
-| `clone`, `submit`, `publish`, `promote`, `sync` | not started (needs registrar)   |
-| `completion`                                    | done (bash and zsh)             |
-| `export`                                        | done (§6.8, Claude plugin)      |
+| verb                                  | status                          |
+| ------------------------------------- | ------------------------------- |
+| `new`                                 | done                            |
+| `list`                                | done                            |
+| `dir`                                 | done                            |
+| `config`                              | done (one key: `agents`)        |
+| `init`                                | done (with `--assist`)          |
+| `fork`                                | done                            |
+| `status`, `explain <path>`            | done                            |
+| `switch`, `layer`, `unlayer`, `clear` | done                            |
+| `edit`                                | done (prints a path, no editor) |
+| `login`, `logout`                     | done                            |
+| `search`                              | done                            |
+| `download`                            | done                            |
+| `clone`                               | done                            |
+| `submit`                              | done                            |
+| `publish`, `promote`, `sync`          | not started (needs registrar)   |
+| `completion`                          | done (bash and zsh)             |
+| `export`                              | done (§6.8, Claude plugin)      |
 
 ---
 
@@ -1629,14 +1631,91 @@ and the first git-based one.
 
 ---
 
+## Increment 16 — `submit`: push a skillset to the org repo for review (spec §5.1, §4)
+
+**Date:** 2026-08-20
+
+### What was built
+
+The `submit` command: `nori-skillsets submit <name>` reads a skillset from the local cache,
+applies the IR → repo layout transform (drops materialized `skills/` and `subagents/`
+directories), sparse-clones the org repo, places files at `skillsets/<name>/`, creates a
+`nori/<name>` branch, commits, and pushes. Per spec §4, a `nori/*` branch signals "in review".
+
+### New files
+
+- **`src/commands/submit.ts`** — Submit orchestrator. `submitUnit()` validates the name, reads
+  the skillset from cache via `readSkillset`, resolves credentials for the repo URL, sparse-clones
+  the org repo, copies files (filtering out `skills/` and `subagents/`), creates a
+  `nori/<name>` branch, commits, and pushes. Failure codes: `INVALID_NAME`,
+  `SKILLSET_NOT_FOUND`, `SKILLSET_INVALID`, `NO_REPO`, `GIT_ERROR`.
+- **`src/commands/submit.test.ts`** — 17 tests covering: success (branch name, file copy for
+  nori.json/AGENTS.md/inlined-skills/commands), IR→repo transform (materialized skills/ and
+  subagents/ dropped), correct git sequence, branch naming, temp cleanup, and all failure modes
+  (INVALID_NAME, SKILLSET_NOT_FOUND, SKILLSET_INVALID, NO_REPO, GIT_ERROR on clone, GIT_ERROR
+  on push, cleanup on failure).
+
+### Modified files
+
+- **`src/core/git.ts`** — Added three new functions: `commitAll()` (git add -A + git commit),
+  `checkoutBranch()` (git checkout -b), `pushBranch()` (git push -u origin with GIT_ASKPASS
+  auth). All follow the `{ ok: true } | { ok: false; code: "GIT_ERROR"; message }` pattern.
+  `pushBranch` reuses the private `buildAuthEnv` for token-safe auth.
+- **`src/core/git.test.ts`** — 9 new tests for the three new git functions covering arg passing,
+  GIT_ASKPASS/NORI_GIT_TOKEN when token provided, GIT_TERMINAL_PROMPT=0, token-not-in-argv,
+  and GIT_ERROR on failure.
+- **`src/cli/run.ts`** — Wired submit command (`submit <name>`), added `submitOutcome` mapper
+  and import of `submitUnit`/`SubmitResult`.
+- **`src/cli/run.test.ts`** — 3 new tests: submit missing arg, submit NO_REPO, submit
+  INVALID_NAME.
+- **`src/commands/completion.ts`** — Added `submit: ["skillsets"]` to `ARGUMENT_VALUES` (completes
+  to local cache entries, since submit operates on cached skillsets).
+- **`src/testing/verbs.ts`** — Added `"submit"` to `VERBS`.
+- **1181 tests pass, 41 test files, 0 failures.** 29 new tests across 4 files.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets submit my-skillset` pushes the cached skillset to the org repo on branch
+  `nori/my-skillset`.
+- Submit validates the skillset in cache before attempting any git operations, so manifest
+  problems are caught early.
+- Materialized dependencies (`skills/` and `subagents/` directories) are stripped from the
+  repo copy — only authored content goes to the org repo.
+- Submit exits 2 with INVALID_NAME for invalid unit names.
+- Submit exits 1 with SKILLSET_NOT_FOUND when the skillset is not in the cache.
+- Submit exits 1 with SKILLSET_INVALID when the manifest is broken.
+- Submit exits 1 with NO_REPO when no repo URL is configured.
+- Submit exits 1 with GIT_ERROR when clone or push fails.
+- The temp checkout directory is always cleaned up, even on failure.
+- A completion script generated before this upgrade will not offer `submit` until regenerated.
+
+### Design decisions
+
+- **IR → repo transform = "drop `skills/` and `subagents/`".** The cache's `skills/` and
+  `subagents/` directories hold materialized dependencies; everything else (nori.json,
+  AGENTS.md, inlined-skills/, inlined-subagents/, commands/, extra files) is identical between
+  cache and repo. This is the rule described in the `skillset.ts` module doc comment.
+- **Branch `nori/<name>` per spec §4.** This signals "in review" status. The submit verb
+  does not create a PR — it pushes the branch and returns the branch name. PR creation is
+  deferred because the CLI doesn't know the forge type (GitHub, GitLab, etc.).
+- **Reuses `readSkillset` for validation.** Rather than re-reading the manifest directly,
+  submit delegates to `readSkillset` which validates name, manifest, and structure. This
+  means submit inherits `ReadSkillsetFailureCode` for its failure types.
+- **No Nori-Author trailer.** Per spec, the `Nori-Author:` trailer is for UI-originated
+  commits. CLI submit uses the user's own git identity, so no trailer is needed.
+- **`pushBranch` shares `buildAuthEnv`.** The same GIT_ASKPASS pattern used by `cloneSparse`
+  ensures the token never appears in argv.
+
+---
+
 ## Suggested next increment
 
-**`clone` is done.** The next logical step depends on goals:
+**`submit` is done.** The next logical step depends on goals:
 
 - **`publish`** is the write side of the registrar, but depends on the v2 registrar contract (§14).
 - **Dependency resolution** during compilation (§5.3's "deps materialized inline" behaviour) would
   make `download`'s cache entries usable by the compiler's dependency resolver.
-- **`submit`** would be the first write verb to the registrar.
+- **`sync`** would pull updates from the org repo into the local cache.
 
 ---
 

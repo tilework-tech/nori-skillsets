@@ -19,6 +19,7 @@ import {
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
 import { cloneUnit, type CloneResult } from "../commands/clone.js";
+import { submitUnit, type SubmitResult } from "../commands/submit.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
 import { editSkillset } from "../commands/edit.js";
@@ -281,6 +282,16 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("submit")
+    .description("Submit a skillset from the local cache to the org repo for review")
+    .argument("<name>", "skillset to submit")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/submit")}`)
+    .action(async (name: string) => {
+      collect(submitOutcome(await submitUnit({ name }, io.env)));
+    });
+
+  program
     .command("search")
     .description("Search the registrar for units matching a query")
     .argument("<query>", "text to search for")
@@ -337,6 +348,28 @@ const cloneOutcome = (result: CloneResult): Outcome => {
       result.deps.length > 0
         ? [`cloned ${result.name} with ${result.deps.length} dep(s): ${result.deps.join(", ")}`]
         : [`cloned ${result.name}`],
+  };
+};
+
+const submitOutcome = (result: SubmitResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/submit"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.branch],
+    data: {
+      name: result.name,
+      branch: result.branch,
+    },
+    notes: [`submitted ${result.name} on branch ${result.branch}`],
   };
 };
 

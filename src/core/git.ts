@@ -124,3 +124,83 @@ export const sparseCheckoutAdd = async (
     };
   }
 };
+
+export type CommitAllResult = { ok: true } | { ok: false; code: "GIT_ERROR"; message: string };
+
+export type CommitAllOptions = {
+  cwd: string;
+  message: string;
+  runner?: GitRunner;
+};
+
+export const commitAll = async (options: CommitAllOptions): Promise<CommitAllResult> => {
+  const runner = options.runner ?? systemGit;
+
+  try {
+    await runner(["add", "-A"], { cwd: options.cwd });
+    await runner(["commit", "-m", options.message], { cwd: options.cwd });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "GIT_ERROR",
+      message: (err as Error).message,
+    };
+  }
+};
+
+export type CheckoutBranchResult = { ok: true } | { ok: false; code: "GIT_ERROR"; message: string };
+
+export type CheckoutBranchOptions = {
+  cwd: string;
+  branch: string;
+  runner?: GitRunner;
+};
+
+export const checkoutBranch = async (
+  options: CheckoutBranchOptions,
+): Promise<CheckoutBranchResult> => {
+  const runner = options.runner ?? systemGit;
+
+  try {
+    await runner(["checkout", "-B", options.branch], { cwd: options.cwd });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "GIT_ERROR",
+      message: (err as Error).message,
+    };
+  }
+};
+
+export type PushBranchResult = { ok: true } | { ok: false; code: "GIT_ERROR"; message: string };
+
+export type PushBranchOptions = {
+  cwd: string;
+  branch: string;
+  token?: string;
+  env?: NodeJS.ProcessEnv;
+  runner?: GitRunner;
+};
+
+export const pushBranch = async (options: PushBranchOptions): Promise<PushBranchResult> => {
+  const runner = options.runner ?? systemGit;
+  const auth = await buildAuthEnv(options.token, options.env ?? process.env);
+
+  try {
+    await runner(["push", "-u", "origin", options.branch], {
+      cwd: options.cwd,
+      env: auth.env,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "GIT_ERROR",
+      message: (err as Error).message,
+    };
+  } finally {
+    await auth.cleanup();
+  }
+};

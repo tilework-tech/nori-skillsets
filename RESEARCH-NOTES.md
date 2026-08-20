@@ -3705,3 +3705,157 @@ All serious tools that need a live git checkout spawn git directly.
 - **Destination is `cwd/<name>` by default**, like `git clone`, not the cache.
 - **`GitRunner` injectable for testing.** Same DI pattern as `Fetcher`.
 - **First subprocess in this CLI.** `src/core/git.ts` holds the subprocess wrapper.
+
+---
+
+## 2026-08-20 — Increment 16: `submit`, local skillset → PR branch against the org repo
+
+### What the spec and transcript say
+
+**Spec §5.1:**
+
+> `nori submit`. Takes a skillset from `~/.nori/skillsets/`, transforms IR → repo layout, places it
+> at the validated path, commits, pushes a branch, opens a PR. Named `submit` rather than `push`
+> because the result is a PR, not a merge, and because it shouldn't pretend to be git.
+
+**Spec §5.1 on forked downloads:**
+
+> For a forked download, submit copies the source and the dep refs but not the materialized dep files.
+> The cache entry keeps `nori.json`'s dependency records alongside the inlined files, so nothing ever
+> needs "unbundling" — the record was never lost.
+
+**Spec §4 (unit states):** An open PR on a `nori/*` branch means the unit is "in review".
+
+**Transcript line 1772:** "From a local skillset. User made one with `nori new` / `init` / `fork`,
+it lives in `~/.nori/skillsets/<name>`, and they want it in the org repo. This needs a verb I never
+named — it does IR -> repo-layout, places it at the validated path, commits, pushes a branch,
+opens a PR."
+
+**Transcript line 1788:** "the materialized dep files are ignored on push, the refs are preserved,
+and nothing needs to be 'unbundled' — because the record was never thrown away."
+
+**Transcript line 1947:** "Derive the in-review list from a branch prefix rather than storing PR
+numbers. If the builder always opens PRs from `nori/<unit>/...`, listing open PRs matching that
+prefix is one API call."
+
+### The IR-to-repo-layout transform
+
+From `src/core/skillset.ts`'s doc comment, settled in increment 4:
+
+Cache layout at `~/.nori/skillsets/<name>/`:
+
+```
+nori.json                           → repo: <type_dir>/<name>/nori.json
+AGENTS.md                           → repo: <type_dir>/<name>/AGENTS.md
+inlined-skills/<skill>/SKILL.md     → repo: <type_dir>/<name>/inlined-skills/<skill>/SKILL.md
+inlined-subagents/<sub>/SUBAGENT.md → repo: <type_dir>/<name>/inlined-subagents/<sub>/SUBAGENT.md
+commands/<cmd>.md                   → repo: <type_dir>/<name>/commands/<cmd>.md
+skills/                             → DROPPED (materialized deps)
+subagents/                          → DROPPED (materialized deps)
+```
+
+Where `<type_dir>` is derived from `nori.json.type`: `skillset` → `skillsets/`, `skill` →
+`skills/`, `subagent` → `subagents/`. The `UNIT_TYPE_DIRS` mapping already exists in `clone.ts`.
+
+The transform is "copy everything except `skills/` and `subagents/`".
+
+### Branch naming
+
+Spec §4 says `nori/*` branches indicate "in review". Transcript line 1947 says `nori/<unit>/...`.
+The branch name should be `nori/<name>` for the simple case. When a branch of that name already
+exists on the remote, disambiguation is needed — a short timestamp suffix like
+`nori/<name>-<timestamp>` is the simplest approach. This follows the pattern of GitHub's
+auto-generated branch names for web UI PRs.
+
+### Commit attribution
+
+For CLI submit, spec §5.1 is explicit: "The CLI commits with the user's own git credentials (real
+attribution)." The `Nori-Author:` trailer is for UI-originated commits where the PAT is the
+committer and the trailer carries the human's identity. For the CLI path, the git author is the
+real user, so no trailer is needed.
+
+The committer identity comes from the user's git config. The token is used only for push
+authentication via `GIT_ASKPASS`, not for commit identity.
+
+### Git operations needed
+
+`src/core/git.ts` currently has `cloneSparse` and `sparseCheckoutAdd`. For `submit`, three new
+operations are needed:
+
+1. **`gitCommitAll`** — `git add -A` followed by `git commit -m <message>`, run inside a checkout.
+2. **`gitCheckoutNewBranch`** — `git checkout -b <branch>`, creating a new branch from the current
+   HEAD.
+3. **`gitPush`** — `git push -u origin <branch>`, authenticated via `GIT_ASKPASS`. This needs the
+   same `buildAuthEnv` pattern `cloneSparse` uses.
+
+These should follow the same pattern: take `runner?: GitRunner`, return discriminated union results
+(`{ ok: true } | { ok: false; code: "GIT_ERROR"; message: string }`), catch errors and return them.
+
+`buildAuthEnv` is currently private. Two approaches:
+
+- Export it (cleanest, since `submit` needs authenticated push)
+- Add a `pushBranch` function to `git.ts` that handles auth internally, matching `cloneSparse`'s
+  pattern
+
+The second approach is more consistent — each high-level git operation handles its own auth
+lifecycle, so the temp askpass script is never leaked.
+
+### PR creation
+
+The spec says submit "opens a PR". Two approaches:
+
+1. **Via the forge API** — requires knowing whether the remote is GitHub or GitLab, and having a
+   token with PR-creation scope.
+2. **Print a URL** — construct a "create PR" URL that the user can open. GitHub format:
+   `https://github.com/{owner}/{repo}/compare/main...{branch}?quick_pull=1`
+
+Since we have only the git repo URL and a PAT, and do not know the forge type or have PR-creation
+API access, the simplest approach is to push the branch and report it. The URL is a nice-to-have
+that can be derived from the repo URL when it looks like a GitHub URL.
+
+**Decision: push the branch and report the branch name.** Do not attempt to open a PR via an API.
+The user is told the branch name and can create the PR themselves. If the repo URL looks like a
+GitHub URL, also print a "create PR" URL. This matches `git push` output, which prints the
+GitHub PR creation URL.
+
+### What not to do
+
+- **No `nori.lock` in the PR.** Spec §5.2: "The lock is deliberately not in the builder's content
+  PR. Putting it there would mean the tag has to happen at merge time."
+- **No validation against the registrar.** Submit works against the git repo directly. The
+  registrar is not involved.
+- **No interactive prompts.** The CLI contract forbids them.
+- **No automatic conflict resolution.** If the path already exists in the repo, submit should
+  overwrite it — this is an update to the existing unit.
+
+### Sparse checkout for submit
+
+Sparse checkout controls which existing tracked files appear locally. For submit:
+
+1. Clone with `--filter=blob:none --sparse --no-tags` (existing `cloneSparse`)
+2. `sparse-checkout set <type_dir>/<name>` so only the target path materializes
+3. Copy files into the checkout (new files are added normally with `git add`)
+4. Commit and push
+
+New files created outside the sparse cone are staged normally by `git add`. The sparse checkout
+does not prevent adding new files.
+
+### Decisions taken for increment 16
+
+- **Submit does not need the registrar.** It works against the git repo directly. The "needs
+  registrar" note in CURRENT-PROGRESS was about needing a repo URL, which `clone` already solved
+  via `credentials.repo` / `NORI_REPO`.
+- **Branch prefix is `nori/`.** Branch name is `nori/<name>`. If that branch already exists on the
+  remote, the push will fail and the error is reported.
+- **No trailer for CLI submit.** The user's git identity is the author.
+- **`buildAuthEnv` stays private.** A new `pushBranch` function in `git.ts` handles auth
+  internally, same as `cloneSparse`.
+- **Report the branch name, do not open a PR via API.** Print a GitHub "create PR" URL when the
+  repo URL is a GitHub URL.
+- **Overwrite existing unit content.** `git add -A` inside the unit's directory replaces whatever
+  was there before.
+- **Clean sparse checkout between clone and copy.** After cloning, if the unit directory exists
+  in the repo, its old contents are present. The copy replaces them. Files in the old version but
+  not in the new are removed by `git add -A` (which stages deletions).
+- **`readSkillset` validates the cache entry before anything git-related happens.** If the
+  manifest is invalid, the user gets an error before any network call.
