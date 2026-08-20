@@ -1722,9 +1722,12 @@ describe("login with --repo", () => {
     const result = await runCli(
       [
         "login",
-        "--registrar", "https://r.example.com",
-        "--token", "pat_abc",
-        "--repo", "https://github.com/org/repo",
+        "--registrar",
+        "https://r.example.com",
+        "--token",
+        "pat_abc",
+        "--repo",
+        "https://github.com/org/repo",
         "--json",
       ],
       tmp.env,

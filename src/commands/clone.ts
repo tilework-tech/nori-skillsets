@@ -10,11 +10,7 @@ import { validateUnitName } from "../core/names.js";
 import { skillsetDir, skillsetsDir } from "../core/paths.js";
 
 export type CloneFailureCode =
-  | "NO_REPO"
-  | "INVALID_NAME"
-  | "GIT_ERROR"
-  | "UNIT_NOT_FOUND"
-  | "DESTINATION_EXISTS";
+  "NO_REPO" | "INVALID_NAME" | "GIT_ERROR" | "UNIT_NOT_FOUND" | "DESTINATION_EXISTS";
 
 export type CloneSuccess = {
   ok: true;
@@ -81,9 +77,7 @@ const readDepsFromManifest = async (
   if (read.status !== "ok") return [];
 
   const manifest = read.value as Record<string, unknown>;
-  const dependencies = manifest.dependencies as
-    | Record<string, Record<string, string>>
-    | undefined;
+  const dependencies = manifest.dependencies as Record<string, Record<string, string>> | undefined;
 
   if (!dependencies) return [];
 
@@ -137,7 +131,11 @@ export const cloneUnit = async (
 
   try {
     await fs.access(dest);
-    return fail("DESTINATION_EXISTS", `${dest} already exists — remove it first or use download instead`, false);
+    return fail(
+      "DESTINATION_EXISTS",
+      `${dest} already exists — remove it first or use download instead`,
+      false,
+    );
   } catch {
     // expected: dest should not exist
   }
@@ -198,7 +196,11 @@ export const cloneUnit = async (
         });
 
         if (!addResult.ok) {
-          return fail("GIT_ERROR", `failed to expand checkout for deps: ${addResult.message}`, false);
+          return fail(
+            "GIT_ERROR",
+            `failed to expand checkout for deps: ${addResult.message}`,
+            false,
+          );
         }
 
         for (const dep of frontier) {

@@ -93,9 +93,7 @@ describe("clone success", () => {
       "skillsets/my-skillset/nori.json": noriJson("my-skillset", "skillset"),
     });
 
-    const result = succeeded(
-      await cloneUnit({ name: "my-skillset" }, tmp.env, runner),
-    );
+    const result = succeeded(await cloneUnit({ name: "my-skillset" }, tmp.env, runner));
 
     expect(result.name).toBe("my-skillset");
     expect(result.dest).toBe(skillsetDir("my-skillset", tmp.env));
@@ -110,9 +108,7 @@ describe("clone success", () => {
       "skills/my-skill/nori.json": noriJson("my-skill", "skill"),
     });
 
-    const result = succeeded(
-      await cloneUnit({ name: "my-skill" }, tmp.env, runner),
-    );
+    const result = succeeded(await cloneUnit({ name: "my-skill" }, tmp.env, runner));
 
     expect(result.type).toBe("skill");
   });
@@ -144,9 +140,7 @@ describe("clone success", () => {
       return { stdout: "", stderr: "" };
     };
 
-    const result = succeeded(
-      await cloneUnit({ name: "my-skillset" }, tmp.env, runner),
-    );
+    const result = succeeded(await cloneUnit({ name: "my-skillset" }, tmp.env, runner));
 
     const sparseAddCall = calls.find(
       (c) => c.args.includes("sparse-checkout") && c.args.includes("add"),
@@ -168,10 +162,7 @@ describe("clone success", () => {
         await fs.mkdir(checkoutDir, { recursive: true });
         const manifest = path.join(checkoutDir, "skillsets", "root", "nori.json");
         await fs.mkdir(path.dirname(manifest), { recursive: true });
-        await fs.writeFile(
-          manifest,
-          noriJson("root", "skillset", { skills: { "mid": "1.0.0" } }),
-        );
+        await fs.writeFile(manifest, noriJson("root", "skillset", { skills: { mid: "1.0.0" } }));
       }
       if (args[0] === "sparse-checkout" && args[1] === "add" && checkoutDir) {
         for (const depPath of args.slice(3)) {
@@ -181,7 +172,7 @@ describe("clone success", () => {
           if (depName === "mid") {
             await fs.writeFile(
               depManifest,
-              noriJson("mid", "skill", { subagents: { "leaf": "1.0.0" } }),
+              noriJson("mid", "skill", { subagents: { leaf: "1.0.0" } }),
             );
           } else {
             await fs.writeFile(depManifest, noriJson(depName, "subagent"), "utf8");
@@ -215,7 +206,10 @@ describe("clone success", () => {
     await cloneUnit({ name: "my-skillset" }, tmp.env, runner);
 
     expect(cloneDirs).toHaveLength(1);
-    const exists = await fs.access(cloneDirs[0]!).then(() => true).catch(() => false);
+    const exists = await fs
+      .access(cloneDirs[0]!)
+      .then(() => true)
+      .catch(() => false);
     expect(exists).toBe(false);
   });
 });
@@ -250,9 +244,7 @@ describe("clone failures", () => {
     await seedCredentials("https://github.com/org/repo.git");
     const runner = failing("fatal: repository not found");
 
-    const result = refused(
-      await cloneUnit({ name: "my-skillset" }, tmp.env, runner),
-    );
+    const result = refused(await cloneUnit({ name: "my-skillset" }, tmp.env, runner));
 
     expect(result.code).toBe("GIT_ERROR");
   });
@@ -267,9 +259,7 @@ describe("clone failures", () => {
       return { stdout: "", stderr: "" };
     };
 
-    const result = refused(
-      await cloneUnit({ name: "no-such-unit" }, tmp.env, runner),
-    );
+    const result = refused(await cloneUnit({ name: "no-such-unit" }, tmp.env, runner));
 
     expect(result.code).toBe("UNIT_NOT_FOUND");
   });
@@ -289,7 +279,10 @@ describe("clone failures", () => {
     await cloneUnit({ name: "no-such-unit" }, tmp.env, runner);
 
     expect(cloneDirs).toHaveLength(1);
-    const exists = await fs.access(cloneDirs[0]!).then(() => true).catch(() => false);
+    const exists = await fs
+      .access(cloneDirs[0]!)
+      .then(() => true)
+      .catch(() => false);
     expect(exists).toBe(false);
   });
 

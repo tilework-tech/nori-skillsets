@@ -16,10 +16,7 @@ export type GitRunnerResult = {
   stderr: string;
 };
 
-export type GitRunner = (
-  args: string[],
-  options?: GitRunnerOptions,
-) => Promise<GitRunnerResult>;
+export type GitRunner = (args: string[], options?: GitRunnerOptions) => Promise<GitRunnerResult>;
 
 export const systemGit: GitRunner = async (args, options) => {
   const { stdout, stderr } = await execFile("git", args, {
@@ -31,8 +28,7 @@ export const systemGit: GitRunner = async (args, options) => {
 };
 
 export type CloneSparseResult =
-  | { ok: true; dest: string }
-  | { ok: false; code: "GIT_ERROR"; message: string };
+  { ok: true; dest: string } | { ok: false; code: "GIT_ERROR"; message: string };
 
 export type CloneSparseOptions = {
   repoUrl: string;
@@ -102,8 +98,7 @@ export const cloneSparse = async (options: CloneSparseOptions): Promise<CloneSpa
 };
 
 export type SparseCheckoutAddResult =
-  | { ok: true }
-  | { ok: false; code: "GIT_ERROR"; message: string };
+  { ok: true } | { ok: false; code: "GIT_ERROR"; message: string };
 
 export type SparseCheckoutAddOptions = {
   repoDir: string;

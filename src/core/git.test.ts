@@ -4,11 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import {
-  cloneSparse,
-  sparseCheckoutAdd,
-  type GitRunner,
-} from "./git.js";
+import { cloneSparse, sparseCheckoutAdd, type GitRunner } from "./git.js";
 
 let tmpDir: string;
 
@@ -20,7 +16,10 @@ afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
-const recording = (): { calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }>; runner: GitRunner } => {
+const recording = (): {
+  calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }>;
+  runner: GitRunner;
+} => {
   const calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }> = [];
   const runner: GitRunner = async (args, options) => {
     calls.push({ args, cwd: options?.cwd, env: options?.env });

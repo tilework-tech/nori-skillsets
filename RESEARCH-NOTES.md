@@ -3653,16 +3653,18 @@ is a local operation.
 ### Transitive dependency resolution
 
 After the initial sparse checkout, read the unit's `nori.json` to find dependencies:
+
 ```jsonc
 {
   "dependencies": {
     "skills": { "foo-skill": "1.0.0" },
-    "subagents": { "bar-subagent": "0.3.0" }
-  }
+    "subagents": { "bar-subagent": "0.3.0" },
+  },
 }
 ```
 
 For each dependency:
+
 1. Determine its path: `skills/<name>` or `subagents/<name>`
 2. Run `git sparse-checkout add <path>`
 3. Read its `nori.json` for further deps
