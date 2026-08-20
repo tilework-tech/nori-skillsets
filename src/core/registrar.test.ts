@@ -507,7 +507,7 @@ describe("searchUnits", () => {
 
   test("filters to only the requested type when type is specified", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    let calledUrls: string[] = [];
+    const calledUrls: string[] = [];
     const fetcher: Fetcher = async (url) => {
       calledUrls.push(url);
       if (url.includes("/api/skills/search")) {
@@ -658,9 +658,7 @@ describe("searchUnits", () => {
 
   test("returns partial results when one endpoint throws but another succeeds", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    let callCount = 0;
     const fetcher: Fetcher = async (url) => {
-      callCount++;
       if (url.includes("/api/skillsets/search")) {
         return new Response(JSON.stringify([{ name: "alpha", description: "works" }]), {
           status: 200,

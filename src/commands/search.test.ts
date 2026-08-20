@@ -85,7 +85,7 @@ describe("search success", () => {
 
   test("passes type filter through to the search", async () => {
     await seedCredentials();
-    let calledUrls: string[] = [];
+    const calledUrls: string[] = [];
     const fetcher: Fetcher = async (url) => {
       calledUrls.push(url);
       return new Response(JSON.stringify([]), { status: 200 });
