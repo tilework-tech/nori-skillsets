@@ -1803,6 +1803,26 @@ describe("promote", () => {
   });
 });
 
+describe("sync", () => {
+  test("exits 1 when not logged in", async () => {
+    const result = await runCli(["sync", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NOT_LOGGED_IN");
+  });
+
+  test("succeeds with empty cache", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+
+    const result = await runCli(["sync", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(true);
+  });
+});
+
 describe("login with --repo", () => {
   test("stores a repo URL alongside registrar and token", async () => {
     const result = await runCli(

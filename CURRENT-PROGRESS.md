@@ -25,7 +25,8 @@ architecture lives in the `docs.md` noridocs.
 | `clone`                               | done                            |
 | `submit`                              | done                            |
 | `promote`                             | done                            |
-| `publish`, `sync`                     | not started (needs registrar)   |
+| `sync`                                | done                            |
+| `publish`                             | not started (needs registrar)   |
 | `completion`                          | done (bash and zsh)             |
 | `export`                              | done (§6.8, Claude plugin)      |
 
@@ -1792,13 +1793,67 @@ externalizing a skill "the moment a second wants it" (§9 inlining section).
 
 ---
 
+## Increment 18 — `sync`: refresh all cached units from the registrar (spec §9)
+
+**Date:** 2026-08-20
+
+### What was built
+
+The `sync` command: `nori-skillsets sync` iterates every cached unit, downloads the latest version
+from the registrar for each, and reports which were updated, which are already current, and which
+failed. This is spec §9's "force a track refresh now" verb.
+
+### New files
+
+- **`src/commands/sync.ts`** — `syncCache(env, fetcher?)` composes `listUnits()` + `downloadUnit()`
+  per item. Returns `SyncSuccess | SyncFailure` discriminated union. SyncSuccess carries three
+  arrays: `updated[]` (name, from, to, dir), `current[]` (name, version), `failed[]` (name, code,
+  message), plus `problems[]` from listUnits for broken manifests. The only SyncFailure code is
+  `NOT_LOGGED_IN`.
+- **`src/commands/sync.test.ts`** — 8 tests: credentials check, update with disk verification,
+  current version skip, mixed updates/current, empty cache, NOT_FOUND failures, network errors
+  continuing to next unit, and broken manifest pass-through.
+
+### Modified files
+
+- **`src/cli/run.ts`** — Wired `sync` with `--json` and source-file pointer. `syncOutcome` maps the
+  result to `Outcome`; stdout is tab-separated lines (`name\tfrom -> to`, `name\tversion (current)`,
+  `name\tcode`), stderr is a summary note (`3 updated, 1 already current, 1 failed`).
+- **`src/cli/run.test.ts`** — 2 CLI tests: exits 1 when not logged in, succeeds with empty cache.
+- **`src/commands/completion.ts`** — `sync: []` in `ARGUMENT_VALUES`.
+- **`src/testing/verbs.ts`** — `"sync"` added to `VERBS`.
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets sync` refreshes all cached units from the registrar in one command.
+- Units already at the latest version are reported as "current" and skipped.
+- Units the registrar cannot find are reported as "failed" without stopping other units.
+- Network errors on one unit do not prevent others from syncing.
+- Broken manifests (unparseable nori.json) are carried as problems, not crashes.
+- Requires login first; exits 1 with NOT_LOGGED_IN otherwise.
+
+### Design decisions
+
+- **Composition over reimplementation.** `syncCache` calls `listUnits` + `downloadUnit` rather than
+  duplicating resolution or tarball logic. This means sync inherits every improvement to download.
+- **Sequential iteration, not parallel.** Deterministic output order, simpler error handling, no
+  concurrent write risk. The registrar is the bottleneck regardless.
+- **Exit 0 for empty cache.** An empty cache synced successfully — there is nothing to report as
+  failed. Matches `cargo install --list` returning 0 when empty.
+- **SyncSuccess even when some downloads fail.** The command always returns `ok: true` if credentials
+  are valid. Per-unit failures go in the `failed` array, not in `ok: false`. This lets the caller
+  distinguish "couldn't authenticate" from "3 out of 5 units updated, 2 failed".
+- **No `--force` flag.** `downloadUnit` already compares versions and skips when current. A force
+  flag would need downloadUnit changes and is not in the spec.
+
+---
+
 ## Suggested next increment
 
-**`promote` is done.** The remaining verbs depend on the registrar:
+**`sync` is done.** The remaining verbs depend on the registrar:
 
 - **`publish`** is the write side of the registrar, needing `POST /resolve` for dependency
   resolution (§5.2, §14).
-- **`sync`** would force a track refresh, pulling updates from the registrar into the local cache.
 - **Dependency resolution** during compilation (§5.3's "deps materialized inline" behaviour) would
   make `download`'s cache entries usable by the compiler's dependency resolver.
 

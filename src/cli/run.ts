@@ -23,6 +23,7 @@ import { promoteUnit, type PromoteResult } from "../commands/promote.js";
 import { submitUnit, type SubmitResult } from "../commands/submit.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
+import { syncCache, type SyncResult } from "../commands/sync.js";
 import { editSkillset } from "../commands/edit.js";
 import { exportSkillset, type ExportResult } from "../commands/export.js";
 import { forkSkillset, type ForkResult } from "../commands/fork.js";
@@ -320,6 +321,15 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("sync")
+    .description("Refresh all cached units from the registrar")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/sync")}`)
+    .action(async () => {
+      collect(syncOutcome(await syncCache(io.env)));
+    });
+
+  program
     .command("completion")
     .description("Print a shell completion script for this CLI")
     .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
@@ -459,6 +469,48 @@ const searchOutcome = (result: SearchCommandResult): Outcome => {
       result.hits.length === 0
         ? [`no results for ${JSON.stringify(result.query)}`]
         : [`${result.hits.length} result(s)`],
+  };
+};
+
+const syncOutcome = (result: SyncResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: EXIT_FAILED,
+      source: sourceFile("commands/sync"),
+    };
+  }
+  const lines: Array<string> = [];
+  for (const item of result.updated) {
+    lines.push(`${item.name}\t${item.from} -> ${item.to}`);
+  }
+  for (const item of result.current) {
+    lines.push(`${item.name}\t${item.version} (current)`);
+  }
+  for (const item of result.failed) {
+    lines.push(`${item.name}\t${item.code}`);
+  }
+  const notes: Array<string> = [];
+  const parts: Array<string> = [];
+  if (result.updated.length > 0) parts.push(`${result.updated.length} updated`);
+  if (result.current.length > 0) parts.push(`${result.current.length} already current`);
+  if (result.failed.length > 0) parts.push(`${result.failed.length} failed`);
+  notes.push(parts.length > 0 ? parts.join(", ") : "nothing to sync");
+  for (const problem of result.problems) {
+    notes.push(`skipped ${problem.name}: ${problem.message}`);
+  }
+  return {
+    ok: true,
+    lines,
+    data: {
+      updated: result.updated,
+      current: result.current,
+      failed: result.failed,
+      problems: result.problems,
+    },
+    notes,
   };
 };
 

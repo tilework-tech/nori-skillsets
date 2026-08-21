@@ -3971,3 +3971,89 @@ Following the same discriminated-union pattern as `submit`:
 No established tool does exactly this. The closest analogue is Lerna's manual process of extracting
 a package from a monorepo: copy the code, create its `package.json`, update the original to
 reference it as a dependency. `promote` automates exactly that workflow for nori units.
+
+---
+
+## 2026-08-20 — Increment 18: `sync`, force a cache refresh
+
+### What the spec and transcript say
+
+Spec §9 lists `sync` as a remote verb: "force a track refresh now." Spec §5.3 defines the context:
+"`track` keeps the cache fresh in the background. It does **not** touch project folders — those keep
+whatever they were compiled with until the next explicit `switch`."
+
+The transcript clarifies `track` semantics extensively:
+
+- **Line 990:** "Track here refers to what happens on the local machine. [...] They automatically
+  get future updates without having to manually pull the latest."
+- **Line 1354-1356:** "The whole point of the 'track' concept is that the skillsets in the
+  ~/.nori/skillsets folder are updated automatically / kept in sync with remote without the user
+  having to do anything more."
+- **Line 1440:** "track's value is that the cache is warm, current, and offline-capable, so the
+  next 'switch' [...] is instant and fresh. Auto-propagating into project folders was never what
+  'track' was for."
+- **Line 1524:** verb table lists `sync` as "force a track refresh now."
+
+The key constraint from these quotes: sync updates the **cache** (`~/.nori/skillsets/`), never
+touches **compiled output** in project folders. That is `switch`'s job.
+
+### What already exists
+
+`downloadUnit({ spec: name })` already does exactly what sync needs per item:
+
+1. Resolves `name` to latest version via `resolveUnit`
+2. Checks if the cached version matches → returns `{ ok: true, skipped: true }`
+3. If different, fetches, verifies, extracts → returns `{ ok: true, skipped: false }`
+
+`listUnits(env)` enumerates the cache, returning `{ units, problems }` where each unit has `name`,
+`version`, `type`.
+
+So `sync` is: `listUnits()` → for each unit, `downloadUnit({ spec: unit.name })` → aggregate
+results.
+
+### UX patterns from the ecosystem
+
+Surveyed npm, cargo, brew, pip, rustup, apt for "update all" behaviour:
+
+- **Exit codes:** unanimous that exit 0 = success (including "nothing to update"), exit 1 = any
+  failure. Partial success (some items updated, some failed) should be exit 1, following cargo's
+  explicit fix for partial-failure-returning-0 (rust-lang/cargo#9180).
+- **Output format:** two dominant patterns. Per-item status lines (rustup: `stable unchanged`,
+  `nightly updated`) and summary lines (npm: `3 updated, 7 already current`). Both are useful; the
+  combined pattern is best for a small number of items.
+- **"Nothing to update"**: exit 0 everywhere. rustup tried exit 1 for "already current" and
+  reverted after user complaints (rust-lang/rustup#4681). The command succeeded — it confirmed
+  everything is current.
+- **Sequential is fine for small sets.** Parallel fetching adds complexity and output ordering
+  problems. The skillset cache is small (dozens, not hundreds). Sequential with per-item status
+  lines is the right shape.
+
+### Design decisions for this increment
+
+- **Sequential, not parallel.** The cache is small. Sequential gives deterministic output ordering,
+  simpler error handling, and avoids hitting the registrar with burst traffic.
+- **Exit 0 when nothing needs updating.** Following the unanimous ecosystem convention.
+- **Exit 1 if any item fails.** Following cargo's corrected behaviour. The count of failures is in
+  the summary and the individual errors are in the per-item results.
+- **No arguments.** `sync` refreshes everything in the cache. A per-unit refresh is `download`.
+- **Stdout is per-item status lines**, one per unit, in the format `name\tversion\tstatus`. Status
+  is `updated` (with `old → new`), `current`, or `failed`.
+- **`--json` output** carries `{ updated: [...], current: [...], failed: [...], problems: [...] }`.
+- **Problems from `listUnits` are carried through** and reported. A cache entry with a broken
+  manifest is reported but does not block the rest.
+- **Requires login credentials.** Like all remote verbs.
+- **Locally-created units (via `new`, `init`, `fork`) are skipped.** They have never been
+  downloaded, so there is no remote to check against. The registrar will 404 on them. This is
+  handled by `downloadUnit` returning `NOT_FOUND`, which sync reports as a note rather than a
+  failure — "not found on the registrar" for a unit the user authored is not an error.
+
+### Deliberately not doing
+
+- **Parallel resolution then download.** The cache is small and items are independent.
+  Sequential compose with existing `downloadUnit` and gives clean output ordering.
+- **A `--dry-run` flag.** `download` has no dry-run, and the check that sync does (resolve latest
+  version, compare with cached) is almost the full cost of the operation — the version comparison
+  is a network call either way.
+- **Updating compiled output in project folders.** The spec is explicit that sync never touches
+  projects. Run `switch` after sync.
+- **A daemon or background track mode.** `sync` is the manual imperative. The daemon is deferred.

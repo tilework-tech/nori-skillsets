@@ -28,6 +28,7 @@ export const VERBS = [
   "submit",
   "promote",
   "export",
+  "sync",
   "completion",
 ];
 
