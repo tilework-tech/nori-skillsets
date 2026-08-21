@@ -466,6 +466,22 @@ const downloadOutcome = (result: DownloadResult): Outcome => {
       source: sourceFile("commands/download"),
     };
   }
+  const notes: string[] = [];
+  if (result.skipped) {
+    notes.push(`${result.name}@${result.version} is already in the cache`);
+  } else {
+    notes.push(`downloaded ${result.name}@${result.version}`);
+  }
+  if (result.deps && result.deps.length > 0) {
+    notes.push(
+      `materialized ${result.deps.length} dep(s): ${result.deps.map((d) => d.name).join(", ")}`,
+    );
+  }
+  if (result.depProblems && result.depProblems.length > 0) {
+    for (const p of result.depProblems) {
+      notes.push(`warning: dependency ${p.name} failed: ${p.message}`);
+    }
+  }
   return {
     ok: true,
     lines: [result.dir],
@@ -475,10 +491,10 @@ const downloadOutcome = (result: DownloadResult): Outcome => {
       version: result.version,
       type: result.type,
       skipped: result.skipped,
+      deps: result.deps,
+      depProblems: result.depProblems,
     },
-    notes: result.skipped
-      ? [`${result.name}@${result.version} is already in the cache`]
-      : [`downloaded ${result.name}@${result.version}`],
+    notes,
   };
 };
 

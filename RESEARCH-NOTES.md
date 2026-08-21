@@ -4141,3 +4141,64 @@ and `POST /publish/tag` responses. Tests verify:
   handles this via `POST /publish/tag` — if the tag already exists, the registrar refuses.
 - **Branch protection bypass config.** The spec says to document the PAT bypass requirement for
   `**/nori.lock` in on-prem setup docs, not build it into the CLI.
+
+---
+
+## 2026-08-21 — Increment 20: dependency materialization during download
+
+### The gap
+
+`download` extracts a tarball and returns. No dependency handling at all. `readSkillset` already
+expects materialized deps at `skills/<name>/` and `subagents/<name>/` within a cache entry, and the
+compile pipeline reads them — but nothing puts them there after a download. The spec (§5.3) says the
+cache entry should be "repo source + deps materialized inline."
+
+### Lockfile status
+
+`nori.lock` is written only in `publish.ts` (into the org repo via git), never read anywhere. A
+published unit's tarball from the registrar should include `nori.lock` since publish commits it to
+`main`. An unpublished unit (local `new` or `init`) has no lock.
+
+For materialization: if `nori.lock` exists post-extraction, use its exact versions. Otherwise, resolve
+from the registrar using the latest version (the spec's "highest published version at this moment").
+
+The lockfile key format is `"skills/<name>"` or `"subagents/<name>"`, which decomposes to dep type
+and name.
+
+### Resolution strategy
+
+Go's MVS is the closest prior art: version floors, no side-by-side, deterministic. At download time
+the registrar's `resolveUnit` with no version returns the latest, which is always >= any floor. The
+floor check is a safety net: discard a lock entry whose version is below the declared floor.
+
+### Materialization approach
+
+1. Download each dep as its own top-level cache entry via the existing `downloadUnit` (reuse)
+2. Copy from the cache entry into the parent's `skills/<name>/` or `subagents/<name>` via `fs.cp`
+3. BFS for transitives — read each dep's `nori.json` to discover its own deps, enqueue
+4. Visited set by name prevents cycles and duplicate downloads
+
+Two skillsets sharing a dep both get their own materialized copy. The compiler reads from whichever
+cache entry wins selection; the materialization is per-entry.
+
+### Best-effort handling (Principle 7)
+
+Dep failures are reported as `depProblems` on the result, not thrown. A dep that fails to download
+or has a malformed manifest prevents only its transitive walk, not the rest.
+
+### Backward compatibility
+
+`DownloadSuccess.deps` and `DownloadSuccess.depProblems` are new optional fields, undefined when no
+deps exist. All existing callers see no change. `sync` calls `downloadUnit` unchanged — deps are
+materialized transparently.
+
+### Not doing
+
+- **Type-specific endpoints.** `resolveUnit` tries all three endpoints in order. We could skip to
+  the known type, but the code path is already correct and the optimisation saves one 404.
+- **Parallel dep downloads.** Sequential is simpler, deterministic, and the registrar is the
+  bottleneck. Principle 7 means failures are soft, so ordering doesn't affect correctness.
+- **Re-materialization on `sync` when only a dep changed.** If `sync` updates dep B but parent A
+  is unchanged (same version → skip), A's materialized copy of B stays stale. This is correct per
+  the spec: materialized copies are fixed at download time. A `sync` that updates A will re-download
+  and re-materialize.

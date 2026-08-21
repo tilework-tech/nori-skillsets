@@ -2174,3 +2174,51 @@ resolve dependencies, write `nori.lock`, commit + push, then request tag creatio
 42. **Should publish validate that the manifest version hasn't already been tagged?** Currently
     deferred to the registrar — `requestTag` returns TAG_FAILED if the registrar refuses. The CLI
     could pre-check by listing existing tags, but that duplicates logic the registrar already owns.
+
+---
+
+## Increment 20 — 2026-08-21 — Dependency materialization during download (spec §5.3)
+
+After downloading a unit from the registrar, the CLI now automatically resolves and materializes
+its transitive dependency tree. Dependencies declared in `nori.json` under `dependencies.skills`
+and `dependencies.subagents` are downloaded to the cache as top-level entries AND copied into the
+parent unit's `skills/` and `subagents/` directories.
+
+### Delivered
+
+- **`src/commands/download.ts` — internal refactor + new logic:**
+  - Extracted `downloadToCache()` — the pure download-resolve-extract path without dep handling.
+  - `downloadUnit()` now calls `downloadToCache` then `materializeDeps` for the root unit.
+  - `materializeDeps()` — BFS traversal of the dependency tree using a single flat queue.
+    Each dep is downloaded via `downloadToCache` (not `downloadUnit`, avoiding recursive
+    materialization chains) and then `fs.cp`'d into the root's `skills/<name>/` or
+    `subagents/<name>/` directory.
+  - `readLockfile()` — reads `nori.lock` from the extracted cache entry. If present, locked
+    versions override declared floors. This closes the publish→download lockfile loop: `publish`
+    writes `nori.lock`, `download` reads it back.
+  - `readDependencies()` — reads the `dependencies` field from a cache entry's `nori.json`.
+  - Cycle detection via visited `Set<string>` keyed on `kind/name@version`.
+  - Best-effort per Principle 7: failed deps are reported in `depProblems`, not thrown.
+- **New types:**
+  - `DepRecord = { name, version, type }` — a successfully materialized dependency.
+  - `DepProblem = { name, message }` — a dependency that failed to resolve/download.
+  - `DownloadSuccess` gains optional `deps?: DepRecord[]` and `depProblems?: DepProblem[]`.
+- **9 new tests** in `download.test.ts` covering:
+  - Direct skill dependency materialization
+  - Direct subagent dependency materialization
+  - Transitive dependencies (A→B→C)
+  - `nori.lock` version pinning (locked version used over floor)
+  - Best effort (one dep fails, others succeed)
+  - Cycle handling (A→B→A terminates correctly)
+  - No-dependencies edge case
+  - Skipped download skips dep materialization
+  - Cache-hit dep copied without re-download
+
+### Deliberately not doing
+
+- **Parallel dep downloads.** Sequential BFS is simpler and sufficient; deps are typically few.
+- **Separate lockfile module.** Read is a single `readJsonFile` call; YAGNI.
+- **Version resolution against packument.** Locked or floor version used directly as the spec;
+  MVS-style highest-compatible resolution deferred to registrar-side.
+- **Dep materialization on `sync`.** `sync` calls `downloadUnit` per unit, so deps are
+  materialized transparently without any changes to `sync.ts`.
