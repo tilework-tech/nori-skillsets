@@ -1788,6 +1788,19 @@ describe("promote", () => {
     const payload = soleJsonDocument(result);
     expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
   });
+
+  test("exits 2 for an invalid unit name", async () => {
+    await saveCredentials(
+      { registrar: "https://r.example.com", token: "tok", repo: "https://github.com/org/repo" },
+      tmp.env,
+    );
+
+    const result = await runCli(["promote", "my-skillset", "INVALID", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
 });
 
 describe("login with --repo", () => {

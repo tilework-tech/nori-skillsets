@@ -54,7 +54,9 @@ const snapshotTree = async (dir: string): Promise<Record<string, string>> => {
   return result;
 };
 
-const makeSeedingRunner = (): {
+const makeSeedingRunner = (
+  seed?: Record<string, string>,
+): {
   runner: GitRunner;
   calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }>;
   snapshot: () => Record<string, string>;
@@ -66,6 +68,13 @@ const makeSeedingRunner = (): {
     if (args[0] === "clone") {
       const dest = args[args.length - 1]!;
       await fs.mkdir(dest, { recursive: true });
+      if (seed) {
+        for (const [rel, content] of Object.entries(seed)) {
+          const file = path.join(dest, rel);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, content, "utf8");
+        }
+      }
     }
     if (args[0] === "add" && options?.cwd) {
       captured = await snapshotTree(options.cwd);
@@ -120,7 +129,7 @@ describe("promote inlined skill", () => {
     expect(result.name).toBe("my-skill");
     expect(result.skillset).toBe("my-skillset");
     expect(result.type).toBe("skill");
-    expect(result.branch).toBe("nori/promote-my-skill");
+    expect(result.branch).toBe("nori/promote-my-skillset-my-skill");
   });
 
   test("copies the skill files to skills/<unit>/ at the repo root", async () => {
@@ -191,7 +200,9 @@ describe("promote inlined skill", () => {
       instructions: "hello\n",
       inlinedSkills: { "my-skill": { "SKILL.md": "skill body\n" } },
     });
-    const { runner, snapshot } = makeSeedingRunner();
+    const { runner, snapshot } = makeSeedingRunner({
+      "skillsets/my-skillset/inlined-skills/my-skill/SKILL.md": "old body\n",
+    });
 
     succeeded(await promoteUnit({ skillset: "my-skillset", unit: "my-skill" }, tmp.env, runner));
 
@@ -212,6 +223,38 @@ describe("promote inlined skill", () => {
 
     const subcommands = calls.map((c) => c.args[0]);
     expect(subcommands).toEqual(["clone", "sparse-checkout", "checkout", "add", "commit", "push"]);
+  });
+
+  test("sparse-checkout includes both the skillset and the target directory", async () => {
+    await seedCredentials("https://github.com/org/repo.git");
+    await writeSkillset(tmp, "my-skillset", {
+      instructions: "hello\n",
+      inlinedSkills: { "my-skill": { "SKILL.md": "skill body\n" } },
+    });
+    const { runner, calls } = makeSeedingRunner();
+
+    succeeded(await promoteUnit({ skillset: "my-skillset", unit: "my-skill" }, tmp.env, runner));
+
+    const sparseCall = calls.find((c) => c.args[0] === "sparse-checkout");
+    expect(sparseCall!.args).toContain("skillsets/my-skillset");
+    expect(sparseCall!.args).toContain("skills/my-skill");
+  });
+
+  test("branch name includes the skillset to avoid collisions", async () => {
+    await seedCredentials("https://github.com/org/repo.git");
+    await writeSkillset(tmp, "my-skillset", {
+      instructions: "hello\n",
+      inlinedSkills: { "my-skill": { "SKILL.md": "skill body\n" } },
+    });
+    const { runner, calls } = makeSeedingRunner();
+
+    const result = succeeded(
+      await promoteUnit({ skillset: "my-skillset", unit: "my-skill" }, tmp.env, runner),
+    );
+
+    expect(result.branch).toBe("nori/promote-my-skillset-my-skill");
+    const pushCall = calls.find((c) => c.args[0] === "push");
+    expect(pushCall!.args).toContain("nori/promote-my-skillset-my-skill");
   });
 
   test("uses the correct commit message", async () => {
@@ -456,6 +499,38 @@ describe("promote failures", () => {
 
     expect(result.code).toBe("GIT_ERROR");
     expect(result.message).toContain("repository not found");
+  });
+
+  test("returns GIT_ERROR when git checkout fails", async () => {
+    await seedCredentials("https://github.com/org/repo.git");
+    await writeSkillset(tmp, "my-skillset", {
+      instructions: "hello\n",
+      inlinedSkills: { "my-skill": { "SKILL.md": "skill body\n" } },
+    });
+    const { runner } = failingOn("checkout", "could not create branch");
+
+    const result = refused(
+      await promoteUnit({ skillset: "my-skillset", unit: "my-skill" }, tmp.env, runner),
+    );
+
+    expect(result.code).toBe("GIT_ERROR");
+    expect(result.message).toContain("could not create branch");
+  });
+
+  test("returns GIT_ERROR when git commit fails", async () => {
+    await seedCredentials("https://github.com/org/repo.git");
+    await writeSkillset(tmp, "my-skillset", {
+      instructions: "hello\n",
+      inlinedSkills: { "my-skill": { "SKILL.md": "skill body\n" } },
+    });
+    const { runner } = failingOn("commit", "nothing to commit");
+
+    const result = refused(
+      await promoteUnit({ skillset: "my-skillset", unit: "my-skill" }, tmp.env, runner),
+    );
+
+    expect(result.code).toBe("GIT_ERROR");
+    expect(result.message).toContain("nothing to commit");
   });
 
   test("returns GIT_ERROR when git push fails", async () => {

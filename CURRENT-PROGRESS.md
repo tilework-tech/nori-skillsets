@@ -24,7 +24,8 @@ architecture lives in the `docs.md` noridocs.
 | `download`                            | done                            |
 | `clone`                               | done                            |
 | `submit`                              | done                            |
-| `publish`, `promote`, `sync`          | not started (needs registrar)   |
+| `promote`                             | done                            |
+| `publish`, `sync`                     | not started (needs registrar)   |
 | `completion`                          | done (bash and zsh)             |
 | `export`                              | done (§6.8, Claude plugin)      |
 
@@ -1708,14 +1709,98 @@ directories), sparse-clones the org repo, places files at `skillsets/<name>/`, c
 
 ---
 
+## Increment 17 — `promote`: inlined unit to top-level (spec §9, §9 inlining)
+
+**Date:** 2026-08-20
+
+### What was built
+
+The `promote` command: `nori-skillsets promote <skillset> <unit>` takes an inlined skill or subagent
+from a cached skillset and promotes it to a top-level unit in the org repo. This is the explicit
+alternative to automatic unbundling (which is on the cut list in §10), and the mechanism for
+externalizing a skill "the moment a second wants it" (§9 inlining section).
+
+### New files
+
+- **`src/commands/promote.ts`** — Promote orchestrator. `promoteUnit()` validates both names,
+  reads the skillset from cache via `readSkillset`, finds the inlined unit in `inlined-skills/` or
+  `inlined-subagents/`, resolves credentials for the repo URL, sparse-clones the org repo (checking
+  out both the skillset directory and the target top-level directory), copies the unit files, creates
+  a `nori.json` for the new unit, updates the skillset's `nori.json` to add the unit as a
+  dependency, removes the inlined directory from the repo copy, creates a branch, commits, and
+  pushes. Failure codes: `INVALID_NAME`, `SKILLSET_NOT_FOUND`, `SKILLSET_INVALID`, `UNIT_NOT_FOUND`,
+  `NO_REPO`, `GIT_ERROR`.
+- **`src/commands/promote.test.ts`** — 22 tests covering: success for skills and subagents, file
+  copy, nori.json creation, manifest update with preserved existing deps, inlined directory removal,
+  correct git sequence, sparse-checkout cone inclusion, branch naming, commit message, temp cleanup,
+  subagent detection when both types exist, and all failure modes.
+
+### Modified files
+
+- **`src/cli/run.ts`** — Wired `promote <skillset> <unit>` with `--json` and source-file pointer.
+  `promoteOutcome` maps the result to the standard `Outcome` type. stdout is the branch name.
+- **`src/cli/run.test.ts`** — 5 CLI tests: missing first arg, missing second arg, no repo, invalid
+  skillset name, invalid unit name.
+- **`src/commands/completion.ts`** — `promote: ["skillsets", "none"]` in `ARGUMENT_VALUES`.
+- **`src/testing/verbs.ts`** — `"promote"` added to `VERBS`.
+- **1217 tests pass, 42 test files, 0 failures.**
+
+### Behaviour changes a user will notice
+
+- `nori-skillsets promote my-skillset my-skill` promotes an inlined skill to `skills/my-skill/` in
+  the org repo on branch `nori/promote-my-skillset-my-skill`.
+- Promotes subagents the same way: `promote my-skillset my-sub` → `subagents/my-sub/`.
+- The new top-level unit gets `nori.json` with `version: "1.0.0"` and the correct type.
+- The skillset's `nori.json` gains the unit as a dependency with floor `1.0.0`.
+- The inlined directory is removed from the repo copy.
+- Requires `login --repo` first; exits 1 with NO_REPO otherwise.
+- Exits 2 with INVALID_NAME for invalid names.
+
+### Design decisions
+
+- **Two positional arguments, not one.** The spec says `promote <inlined-skill>`, but the skill
+  name alone is ambiguous — two skillsets could carry the same inlined skill name. The skillset
+  argument disambiguates.
+- **Detects skill vs subagent automatically.** Looks in both `inlined-skills/` and
+  `inlined-subagents/`, so the user does not need to specify the type.
+- **Branch includes the skillset name** (`nori/promote-<skillset>-<unit>`) to avoid collisions
+  when two skillsets have same-named inlined units.
+- **Sparse checkout includes the target directory.** Both the skillset path and the target top-level
+  directory (e.g. `skills/my-skill`) are in the sparse-checkout cone, so `git add -A` stages the
+  promoted files correctly.
+- **Does not modify the local cache.** Like `submit`, this operates on the org repo. The local
+  cache still has the old layout until the next `download` or `clone`.
+- **No PR creation.** Like `submit`, pushes a branch and reports it. The PR is at the forge.
+- **Git copy, not git mv.** Git reconstructs renames from content similarity. Plain filesystem
+  operations are simpler and equally effective for `git log --follow`.
+- **Reuses all existing git infrastructure.** `cloneSparse`, `checkoutBranch`, `commitAll`,
+  `pushBranch` — no new git primitives needed.
+
+### Caught in review, after the tests were green
+
+- **Promoted unit files were written outside the sparse-checkout cone.** The sparse clone checked
+  out only `skillsets/<name>`, but the promoted files go to `skills/<unit>/` or
+  `subagents/<unit>/`. Git 2.37+ respects the cone in `git add -A`, so these files would silently
+  fail to be staged, producing a commit that updates the manifest but loses the unit's actual files.
+  Fixed by including the target directory in the sparse-checkout paths. The test suite could not
+  catch this because the git runner is fully mocked.
+- **Branch name collided across skillsets.** `nori/promote-<unit>` did not include the skillset
+  name, so promoting `my-helper` from two different skillsets would clobber the same branch. Fixed
+  to `nori/promote-<skillset>-<unit>`.
+- **No CLI-level test for an invalid unit name.** Every other name-validating verb had both arguments
+  tested at the CLI level; promote only tested the skillset name. Added.
+
+---
+
 ## Suggested next increment
 
-**`submit` is done.** The next logical step depends on goals:
+**`promote` is done.** The remaining verbs depend on the registrar:
 
-- **`publish`** is the write side of the registrar, but depends on the v2 registrar contract (§14).
+- **`publish`** is the write side of the registrar, needing `POST /resolve` for dependency
+  resolution (§5.2, §14).
+- **`sync`** would force a track refresh, pulling updates from the registrar into the local cache.
 - **Dependency resolution** during compilation (§5.3's "deps materialized inline" behaviour) would
   make `download`'s cache entries usable by the compiler's dependency resolver.
-- **`sync`** would pull updates from the org repo into the local cache.
 
 ---
 

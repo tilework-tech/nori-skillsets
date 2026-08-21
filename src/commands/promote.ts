@@ -128,14 +128,14 @@ export const promoteUnit = async (
     );
   }
 
-  const branch = `nori/promote-${options.unit}`;
+  const branch = `nori/promote-${options.skillset}-${options.unit}`;
   const tmpCheckout = await fs.mkdtemp(path.join(os.tmpdir(), "nori-promote-"));
 
   try {
     const cloneResult = await cloneSparse({
       repoUrl: credentials.repo,
       dest: tmpCheckout,
-      paths: [`skillsets/${options.skillset}`],
+      paths: [`skillsets/${options.skillset}`, `${found.targetDir}/${options.unit}`],
       token: credentials.token,
       env,
       runner,
