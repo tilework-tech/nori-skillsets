@@ -19,6 +19,7 @@ import {
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
 import { cloneUnit, type CloneResult } from "../commands/clone.js";
+import { promoteUnit, type PromoteResult } from "../commands/promote.js";
 import { submitUnit, type SubmitResult } from "../commands/submit.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
@@ -292,6 +293,17 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("promote")
+    .description("Promote an inlined skill or subagent to a top-level unit in the org repo")
+    .argument("<skillset>", "skillset containing the inlined unit")
+    .argument("<unit>", "inlined skill or subagent to promote")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/promote")}`)
+    .action(async (skillset: string, unit: string) => {
+      collect(promoteOutcome(await promoteUnit({ skillset, unit }, io.env)));
+    });
+
+  program
     .command("search")
     .description("Search the registrar for units matching a query")
     .argument("<query>", "text to search for")
@@ -370,6 +382,32 @@ const submitOutcome = (result: SubmitResult): Outcome => {
       branch: result.branch,
     },
     notes: [`submitted ${result.name} on branch ${result.branch}`],
+  };
+};
+
+const promoteOutcome = (result: PromoteResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/promote"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.branch],
+    data: {
+      name: result.name,
+      skillset: result.skillset,
+      type: result.type,
+      branch: result.branch,
+    },
+    notes: [
+      `promoted ${result.name} (${result.type}) from ${result.skillset} on branch ${result.branch}`,
+    ],
   };
 };
 

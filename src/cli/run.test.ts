@@ -1749,6 +1749,47 @@ describe("submit", () => {
   });
 });
 
+describe("promote", () => {
+  test("a missing first argument is a usage error", async () => {
+    const result = await runCli(["promote"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("a missing second argument is a usage error", async () => {
+    const result = await runCli(["promote", "my-skillset"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("exits 1 when no repo URL is configured", async () => {
+    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+    await writeSkillset(tmp, "my-skillset", {
+      instructions: "hello\n",
+      inlinedSkills: { "my-skill": { "SKILL.md": "body\n" } },
+    });
+
+    const result = await runCli(["promote", "my-skillset", "my-skill", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NO_REPO");
+  });
+
+  test("exits 2 for an invalid skillset name", async () => {
+    await saveCredentials(
+      { registrar: "https://r.example.com", token: "tok", repo: "https://github.com/org/repo" },
+      tmp.env,
+    );
+
+    const result = await runCli(["promote", "INVALID", "my-skill", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_NAME");
+  });
+});
+
 describe("login with --repo", () => {
   test("stores a repo URL alongside registrar and token", async () => {
     const result = await runCli(

@@ -26,6 +26,7 @@ export const VERBS = [
   "search",
   "clone",
   "submit",
+  "promote",
   "export",
   "completion",
 ];

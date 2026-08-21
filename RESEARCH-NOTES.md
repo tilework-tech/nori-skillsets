@@ -3859,3 +3859,115 @@ does not prevent adding new files.
   not in the new are removed by `git add -A` (which stages deletions).
 - **`readSkillset` validates the cache entry before anything git-related happens.** If the
   manifest is invalid, the user gets an error before any network call.
+
+## 2026-08-20 — Increment 17: `promote <inlined-skill>`, promoting an inlined unit to top-level
+
+### What the spec says
+
+Three spec references:
+
+1. §9 verb table: `promote <inlined-skill>` — "inlined → top-level, rewrite manifests, open PR"
+2. §9 inlining section: "Inline a skill if exactly one skillset uses it; externalize the moment a
+   second wants it. `nori promote` does the move. **No automatic unbundling** — promotion is an
+   explicit human act, never something the publish pipeline does behind your back."
+3. §10 cut list: "Automatic recursive unbundling on upload" is cut, with `nori promote` as the
+   explicit alternative.
+
+The transcript (Q45) provides the detail: "Ship `nori promote <inlined-skill>` to do the move,
+rewrite the manifests, and open the PR — because the alternative is people copy-pasting inlined
+skills between skillsets, which is the drift problem you started this conversation trying to kill."
+
+### The operation
+
+`promote` takes an inlined skill from a cached skillset and promotes it to a top-level unit in the
+org repo. Concretely:
+
+1. Read the skillset from `~/.nori/skillsets/<skillset>/`.
+2. Find the inlined skill at `inlined-skills/<skill>/` (or inlined subagent at
+   `inlined-subagents/<subagent>/`).
+3. Sparse-clone the org repo.
+4. Copy the unit from `skillsets/<skillset>/inlined-skills/<skill>/` to `skills/<skill>/` at the
+   repo root (or `subagents/<subagent>/`).
+5. Create a `nori.json` for the new top-level unit (type `skill`/`subagent`, version `1.0.0`).
+6. Update the skillset's `nori.json` to add the skill as a dependency and remove the inlined copy.
+7. Remove the inlined directory from the skillset.
+8. Create branch `nori/promote-<skill>`, commit, push.
+
+### Key design decisions to make
+
+1. **Arguments**: `promote <skillset> <unit>` — two positional arguments. The skillset is the
+   container, the unit is the thing being promoted. The spec says `promote <inlined-skill>`, but
+   the skill name alone is ambiguous: two skillsets could carry the same inlined skill name. The
+   skillset argument disambiguates.
+
+2. **Detecting skill vs subagent**: The command looks in both `inlined-skills/` and
+   `inlined-subagents/`. If found in `inlined-skills/`, it creates `skills/<name>/`; if in
+   `inlined-subagents/`, it creates `subagents/<name>/`. Error if found in neither.
+
+3. **The new nori.json**: Type is `skill` or `subagent` depending on where it was found. Version
+   starts at `1.0.0` (matching `new`'s default). Name is the unit directory name.
+
+4. **Updating the skillset manifest**: Add the unit as a dependency with version floor `1.0.0`
+   (matching the new unit's version). Remove the inlined directory from the repo copy.
+
+5. **No registrar needed**: Like `submit`, this operates against the git repo directly. It needs
+   `credentials.repo`, not the registrar's HTTP API.
+
+6. **Branch name**: `nori/promote-<unit>` to distinguish from submit branches.
+
+7. **Commit message**: `Promote <unit> from <skillset>`.
+
+### Git operations: copy, not git mv
+
+Git does not store renames; it reconstructs them at display time via content similarity. `git mv`
+is sugar for delete + add. Since `promote` also creates a new `nori.json` and modifies the
+skillset's `nori.json` in the same commit, plain filesystem operations are simpler and equally
+effective. `git log --follow` will trace the history across the move regardless.
+
+New files outside the sparse cone can be staged normally by `git add`. The sparse checkout only
+applies to already-tracked files, so creating `skills/<name>/` does not require expanding the
+checkout cone.
+
+### The existing infrastructure that promote reuses
+
+- `readSkillset()` — reads and validates the cache entry, returns inlined skills with origin
+  `"inlined"` separately from materialized dependencies.
+- `cloneSparse()` — blobless sparse checkout of the org repo.
+- `checkoutBranch()` — creates the branch.
+- `commitAll()` — stages all changes and commits.
+- `pushBranch()` — pushes with token auth.
+- `resolveCredentials()` — gets the repo URL.
+- `validateUnitName()` — validates both the skillset and unit names.
+- `writeJsonAtomic()` — atomic manifest write (though in a temp checkout, plain `writeFile` is
+  sufficient since the whole directory is ephemeral).
+
+### Failure codes
+
+Following the same discriminated-union pattern as `submit`:
+
+- `INVALID_NAME` — invalid skillset or unit name (usage error, exit 2)
+- `SKILLSET_NOT_FOUND` — skillset not in cache
+- `SKILLSET_INVALID` — manifest broken
+- `UNIT_NOT_FOUND` — named unit is not an inlined skill or subagent in the skillset
+- `NO_REPO` — no repo URL configured
+- `GIT_ERROR` — any git operation failed
+
+### Deliberately not doing
+
+- **Updating the local cache entry.** The promote operation modifies the org repo. The local cache
+  still has the old layout. A subsequent `download` or `clone` would get the updated state. This
+  matches `submit`'s pattern — submit does not modify the local cache either.
+- **Opening a PR via API.** Like `submit`, we push a branch and report it. The PR is at the forge.
+- **Checking if the top-level unit already exists.** The commit just adds the files; if there's a
+  conflict, the reviewer sees it in the PR. The git push will succeed either way (it's a new
+  branch).
+- **Handling the case where the skillset has other skillsets depending on its inlined skill.** This
+  is the "externalize the moment a second wants it" scenario. Promote creates the top-level unit;
+  other skillsets need to be updated manually to reference it as a dependency. That is a separate
+  operation.
+
+### Prior art
+
+No established tool does exactly this. The closest analogue is Lerna's manual process of extracting
+a package from a monorepo: copy the code, create its `package.json`, update the original to
+reference it as a dependency. `promote` automates exactly that workflow for nori units.
