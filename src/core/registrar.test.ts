@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   parseDownloadSpec,
   resolveUnit,
+  resolveForPublish,
+  requestTag,
   fetchTarball,
   searchUnits,
   type Fetcher,
@@ -676,6 +678,143 @@ describe("searchUnits", () => {
     if (result.ok) {
       expect(result.hits).toHaveLength(1);
       expect(result.hits[0]).toMatchObject({ name: "alpha", type: "skillset" });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolveForPublish
+// ---------------------------------------------------------------------------
+
+describe("resolveForPublish", () => {
+  let tmp: TmpHome;
+
+  beforeEach(async () => {
+    tmp = await makeTmpHome();
+  });
+
+  afterEach(async () => {
+    await tmp.cleanup();
+  });
+
+  test("fails with NOT_LOGGED_IN when no credentials are stored", async () => {
+    const result = await resolveForPublish(
+      { unit: "skillsets/my-skillset", version: "1.0.0" },
+      tmp.env,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NOT_LOGGED_IN");
+    }
+  });
+
+  test("sends POST to /api/resolve and returns resolved deps", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const resolved = { "skills/bar": { version: "1.0.0", sha: "abc" } };
+    const fetcher: Fetcher = async () =>
+      new Response(JSON.stringify({ resolved }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    const result = await resolveForPublish(
+      { unit: "skillsets/foo", version: "1.2.0", dependencies: { skills: { bar: "1.0.0" } } },
+      tmp.env,
+      fetcher,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.resolved).toEqual(resolved);
+    }
+  });
+
+  test("returns NETWORK_ERROR when fetch throws", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () => {
+      throw new Error("dns failed");
+    };
+
+    const result = await resolveForPublish(
+      { unit: "skillsets/foo", version: "1.0.0" },
+      tmp.env,
+      fetcher,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns RESOLVE_ERROR on non-200 response", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () => new Response("error", { status: 422 });
+
+    const result = await resolveForPublish(
+      { unit: "skillsets/foo", version: "1.0.0" },
+      tmp.env,
+      fetcher,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("RESOLVE_ERROR");
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// requestTag
+// ---------------------------------------------------------------------------
+
+describe("requestTag", () => {
+  let tmp: TmpHome;
+
+  beforeEach(async () => {
+    tmp = await makeTmpHome();
+  });
+
+  afterEach(async () => {
+    await tmp.cleanup();
+  });
+
+  test("fails with NOT_LOGGED_IN when no credentials are stored", async () => {
+    const result = await requestTag({ unit: "skillsets/my-skillset", version: "1.0.0" }, tmp.env);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NOT_LOGGED_IN");
+    }
+  });
+
+  test("sends POST to /api/publish/tag and returns success", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+    const result = await requestTag({ unit: "skillsets/foo", version: "1.2.0" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+  });
+
+  test("returns NETWORK_ERROR when fetch throws", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () => {
+      throw new Error("connection refused");
+    };
+
+    const result = await requestTag({ unit: "skillsets/foo", version: "1.0.0" }, tmp.env, fetcher);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns TAG_ERROR on non-200 response", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher: Fetcher = async () =>
+      new Response(JSON.stringify({ error: "tag exists" }), { status: 409 });
+
+    const result = await requestTag({ unit: "skillsets/foo", version: "1.0.0" }, tmp.env, fetcher);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("TAG_ERROR");
     }
   });
 });

@@ -20,6 +20,7 @@ import {
 import { cacheDir } from "../commands/dir.js";
 import { cloneUnit, type CloneResult } from "../commands/clone.js";
 import { promoteUnit, type PromoteResult } from "../commands/promote.js";
+import { publishUnit, type PublishResult } from "../commands/publish.js";
 import { submitUnit, type SubmitResult } from "../commands/submit.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
 import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
@@ -294,6 +295,16 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
+    .command("publish")
+    .description("Resolve dependencies, lock, and tag a unit on main")
+    .argument("<name>", "unit to publish")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/publish")}`)
+    .action(async (name: string) => {
+      collect(publishOutcome(await publishUnit({ name }, io.env)));
+    });
+
+  program
     .command("promote")
     .description("Promote an inlined skill or subagent to a top-level unit in the org repo")
     .argument("<skillset>", "skillset containing the inlined unit")
@@ -392,6 +403,29 @@ const submitOutcome = (result: SubmitResult): Outcome => {
       branch: result.branch,
     },
     notes: [`submitted ${result.name} on branch ${result.branch}`],
+  };
+};
+
+const publishOutcome = (result: PublishResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      suggestions: result.suggestions,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/publish"),
+    };
+  }
+  return {
+    ok: true,
+    lines: [result.tag],
+    data: {
+      name: result.name,
+      version: result.version,
+      tag: result.tag,
+    },
+    notes: [`published ${result.name}@${result.version} as ${result.tag}`],
   };
 };
 

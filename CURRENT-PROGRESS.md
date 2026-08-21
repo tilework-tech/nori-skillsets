@@ -26,7 +26,7 @@ architecture lives in the `docs.md` noridocs.
 | `submit`                              | done                            |
 | `promote`                             | done                            |
 | `sync`                                | done                            |
-| `publish`                             | not started (needs registrar)   |
+| `publish`                             | done                            |
 | `completion`                          | done (bash and zsh)             |
 | `export`                              | done (§6.8, Claude plugin)      |
 
@@ -2123,3 +2123,54 @@ Added by increment 10:
     verb per target. Not built, because §6.8 names exactly one format. The rule worth keeping if it is
     ever added is `docker save`/`export`'s: same semantics and a different encoding is a flag, and
     different semantics is a different verb.
+
+---
+
+## Increment 19 — 2026-08-21 — `publish`: resolve, lock, tag (spec §5.2, §9)
+
+The last remaining verb in the spec's verb surface. `publish <unit>` is the synchronous publish
+flow: sparse-clone the org repo at `main`, read the unit's `nori.json`, call the registrar to
+resolve dependencies, write `nori.lock`, commit + push, then request tag creation.
+
+### Delivered
+
+- **`src/commands/publish.ts`** — `publishUnit({ name }, env?, runner?, fetcher?)` returning
+  `PublishResult` (discriminated union). Flow: validate name → resolve credentials (needs repo)
+  → mkdtemp → cloneSparse at main → read nori.json from clone → call `resolveForPublish` →
+  write `nori.lock` → commitAll → pushBranch("main") → requestTag → cleanup in finally.
+  Unlike `submit`, no branch checkout — commits directly on main.
+- **`src/core/registrar.ts` additions** — Two new exported functions:
+  - `resolveForPublish({ unit, version, dependencies }, env?, fetcher?)` → `POST /api/resolve`
+    with the manifest's dependency block; returns `{ resolved: Record<string, { version, sha }> }`.
+  - `requestTag({ unit, version }, env?, fetcher?)` → `POST /api/publish/tag`; returns `{ ok }`.
+    Both follow the existing Fetcher DI pattern with discriminated union results.
+- **Lockfile format (spec §3.2).** `nori.lock` is written as
+  `{ lockfileVersion: 1, unit: "skillsets/<name>", version, resolved }` — flattened transitive
+  closure from the registrar. Serialized inline in publish.ts; no separate lockfile module needed.
+- **Tag format (spec §3.3).** `skillsets/<name>@<version>` — annotated, not lightweight. The CLI
+  does not create tags directly; the registrar owns tag creation via its PAT.
+- **CLI wiring.** `publish` registered in `run.ts` with `publishOutcome` mapper. stdout is the
+  tag string (e.g. `skillsets/my-skillset@1.2.0`), stderr gets `published <name>@<version> as <tag>`.
+- **Verb surface.** `"publish"` added to VERBS list in `src/testing/verbs.ts`.
+  `publish: ["skillsets"]` added to ARGUMENT_VALUES in `src/commands/completion.ts`.
+- **16 tests** covering: success path (return shape, lockfile content, HTTP requests, git sequence,
+  commit message, cleanup), no-deps lockfile, and failure modes (INVALID_NAME, NO_REPO, GIT_ERROR
+  on clone and push, MANIFEST_NOT_FOUND, RESOLVE_FAILED, TAG_FAILED, cleanup on failure).
+
+### Deliberately not doing
+
+- **Unpublished deps cascade.** Spec §5.2 mentions offering to publish deps that have never
+  been published. This is complex UX (prompting, ordering) and deferred.
+- **Version bump detection.** The registrar handles tag-exists checks.
+- **Separate lockfile module.** The serialization is trivial (one `JSON.stringify` call); a
+  separate module would be YAGNI.
+- **Branch protection bypass config.** Documented in setup docs, not built into the CLI.
+
+### Open questions
+
+41. **What happens when the v2 registrar's `POST /resolve` endpoint goes live?** The CLI sends the
+    right request shape per spec §5.2 (unit path, version, dependencies from manifest). If the
+    registrar changes the expected shape, only `resolveForPublish` in `registrar.ts` needs updating.
+42. **Should publish validate that the manifest version hasn't already been tagged?** Currently
+    deferred to the registrar — `requestTag` returns TAG_FAILED if the registrar refuses. The CLI
+    could pre-check by listing existing tags, but that duplicates logic the registrar already owns.

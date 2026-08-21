@@ -4057,3 +4057,87 @@ Surveyed npm, cargo, brew, pip, rustup, apt for "update all" behaviour:
 - **Updating compiled output in project folders.** The spec is explicit that sync never touches
   projects. Run `switch` after sync.
 - **A daemon or background track mode.** `sync` is the manual imperative. The daemon is deferred.
+
+---
+
+## 2026-08-20 — Increment 19: `publish` — resolve, lock, tag (spec §5.2, §9)
+
+### What `publish` does
+
+Per spec §5.2, publish is synchronous against `main` and separate from the content PR. Flow:
+
+1. Sparse-clone the org repo at `main`.
+2. Read the unit's `nori.json` from the clone.
+3. Call the registrar's `POST /resolve` for the flattened transitive dep closure.
+4. Write `nori.lock` alongside the unit's `nori.json`.
+5. Commit `nori.lock` with the user's git identity.
+6. Push the commit to `main`.
+7. Call the registrar to request tag creation (the registrar creates the annotated tag via its PAT).
+
+### Key spec decisions
+
+**Tag format (§3.3).** `skillsets/foo-skillset@2.0.1`, `skills/bar-skill@1.0.0`. Annotated, not
+lightweight. `/` and `@` are valid git tag characters. Tooling resolves via `refs/tags/<name>`.
+
+**nori.lock format (§3.2).** `{ lockfileVersion: 1, unit: "skillsets/foo", version: "1.2.0",
+resolved: { "skills/bar": { version: "1.4.0", sha: "abc123" } } }`. Flattened transitive closure.
+`nori.json` and `nori.lock` are allowed to disagree — the lock is last-published resolution.
+
+**Two registrar calls.** The registrar owns `POST /resolve` (resolution logic lives there). The
+registrar also owns tag creation — protected tags allow only the registrar's PAT to create them.
+The spec does NOT define a `POST /tag` HTTP endpoint; tagging is described as a registrar-internal
+operation. For the CLI, we call the registrar and the registrar handles tag creation.
+
+**Permission model.** The CLI pushes the `nori.lock` commit with the user's own credentials (real
+attribution). The registrar checks the user's write permission on the repo via the forge API
+before tagging.
+
+**v2 registrar endpoints don't exist yet.** The CLI will call expected endpoints (`POST /resolve`,
+`POST /publish/tag`) and get clear errors against the v1 registrar. This is the expected behavior
+for this increment.
+
+### Implementation patterns (from codebase)
+
+**Closest template: `submit.ts`.** Same sparse-clone → modify → commit → push pattern. Publish
+differs in: (1) no branch checkout — commits directly on `main`, (2) adds two registrar HTTP
+calls, (3) writes `nori.lock` instead of copying unit files.
+
+**Git pushing to `main`.** Current `pushBranch` does `git push -u origin <branch>`. For publish,
+we need to push whatever HEAD is (which is `main` after clone). We can add a `pushHead` function
+to `git.ts` that does `git push origin HEAD` without `-u`, or reuse `pushBranch` with
+`branch: "HEAD"`. The latter is simpler — `git push -u origin HEAD` should work on a detached HEAD
+or `main`. Actually, after sparse clone with no checkout, we're on `main` by default. So
+`pushBranch({ branch: "main" })` works.
+
+**Registrar DI.** All registrar functions take `(env?, fetcher?)` — the Fetcher DI pattern. New
+registrar functions `resolveForPublish` and `requestTag` follow the same pattern.
+
+**Lockfile module.** New `src/core/lockfile.ts` with zod schema for validation and a `writeLock`
+function. Kept separate from manifest.ts because the lockfile is a distinct concept.
+
+**Discriminated union results.** Every function returns `{ ok: true; ... } | { ok: false; code; message }`.
+
+### Testing approach
+
+**Test helpers reused from submit.test.ts.** `makeSeedingRunner`, `failing`, `failingOn`,
+`seedCredentials`, `succeeded`, `refused` — all applicable. Publish tests need additional
+seeding: a mock fetcher for the registrar calls.
+
+**Mock fetcher for registrar.** Tests inject a `Fetcher` that returns canned `POST /resolve`
+and `POST /publish/tag` responses. Tests verify:
+
+- Correct HTTP calls made (method, URL, body, auth header).
+- `nori.lock` written with correct content in the snapshot.
+- Correct git sequence: clone → (no branch checkout) → add+commit → push.
+- Tag request sent after push.
+- Error propagation from each failure point.
+
+### Deliberately not doing
+
+- **Unpublished deps cascade.** Spec §5.2 mentions offering to publish deps that have never been
+  published. This is complex UX (prompting, ordering) and deferred — the CLI will fail with a
+  clear error if `POST /resolve` returns an unresolved dep.
+- **Version bump detection.** Spec says "publish rejects if the tag exists." The registrar
+  handles this via `POST /publish/tag` — if the tag already exists, the registrar refuses.
+- **Branch protection bypass config.** The spec says to document the PAT bypass requirement for
+  `**/nori.lock` in on-prem setup docs, not build it into the CLI.
