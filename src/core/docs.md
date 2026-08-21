@@ -149,13 +149,13 @@ Path: @/src/core
 - **`ownedFromGitignore` is the inverse of the entry encoder, and the two must agree exactly.** It is the only record of what nori owned that survives a fresh clone of a repository whose compiled output was force-added, because the compiled manifest lives under an uncommitted `.nori/`. `init` reads it so a second adoption in such a folder cannot copy nori's own output into a new skillset. Every failure is silence rather than an error — a hand edit that breaks the sentinels must not stop a command that never needed the answer to be complete.
 - **`inspectCompiled` re-checks claims and classifies each into one mutually exclusive state.** Words rather than a positional column string like rpm's `S.5....T.`, because those nine checks are independent and can fail together while these cannot. Each name is the observation of the state that would produce the matching refusal:
 
-  | state        | a claimed file               | a claimed block                     | a claimed merge key                    |
-  | ------------ | ---------------------------- | ----------------------------------- | -------------------------------------- |
-  | `unchanged`  | bytes hash to the record     | canonical body hashes to the record | `hashKeyValue` matches the record      |
-  | `edited`     | would refuse `PATH_MODIFIED` | would refuse `BLOCK_MODIFIED`       | would refuse `MERGEKEY_MODIFIED`       |
-  | `missing`    | nothing at the path          | file is there, that block is not    | file is there, that key is not         |
-  | `unmanaged`  | n/a                          | a block on disk nobody claims       | n/a                                    |
-  | `unreadable` | a directory at the path      | sentinels no longer parse           | file is not valid JSON                 |
+  | state        | a claimed file               | a claimed block                     | a claimed merge key               |
+  | ------------ | ---------------------------- | ----------------------------------- | --------------------------------- |
+  | `unchanged`  | bytes hash to the record     | canonical body hashes to the record | `hashKeyValue` matches the record |
+  | `edited`     | would refuse `PATH_MODIFIED` | would refuse `BLOCK_MODIFIED`       | would refuse `MERGEKEY_MODIFIED`  |
+  | `missing`    | nothing at the path          | file is there, that block is not    | file is there, that key is not    |
+  | `unmanaged`  | n/a                          | a block on disk nobody claims       | n/a                               |
+  | `unreadable` | a directory at the path      | sentinels no longer parse           | file is not valid JSON            |
 
   A block nobody claims is reported rather than passed over, for the same reason the writer refuses one: the manifest is gitignored and the instruction file is not, so a colleague's fresh clone has every block present and no claim for any of them, and that is exactly the state that must never read clean.
 

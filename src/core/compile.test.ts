@@ -669,7 +669,9 @@ describe("hooks compilation", () => {
 
   test("last layer wins when two layers carry hooks", async () => {
     const first = await layer("org", {
-      hooks: { PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: "echo old" }] }] },
+      hooks: {
+        PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: "echo old" }] }],
+      },
     });
     const second = await layer("mine", { hooks: sampleHooks });
 

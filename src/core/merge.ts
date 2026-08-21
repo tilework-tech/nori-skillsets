@@ -18,9 +18,11 @@ export const mergeKeys = (
  * guarantee — does not cause false drift.
  */
 export const hashKeyValue = (value: unknown): string =>
-  hashText(JSON.stringify(value, (_key, val) => {
-    if (val !== null && typeof val === "object" && !Array.isArray(val)) {
-      return Object.fromEntries(Object.entries(val).sort(([a], [b]) => a.localeCompare(b)));
-    }
-    return val;
-  }));
+  hashText(
+    JSON.stringify(value, (_key, val) => {
+      if (val !== null && typeof val === "object" && !Array.isArray(val)) {
+        return Object.fromEntries(Object.entries(val).sort(([a], [b]) => a.localeCompare(b)));
+      }
+      return val;
+    }),
+  );

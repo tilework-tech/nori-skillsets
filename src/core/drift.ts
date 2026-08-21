@@ -160,13 +160,21 @@ const mergeKeyStates = async (
   return claims.map((claim) => {
     const value = existing[claim.key];
     if (value === undefined) {
-      return { path: file, layer: claim.record.layer, block: claim.key, state: "missing" as DriftState };
+      return {
+        path: file,
+        layer: claim.record.layer,
+        block: claim.key,
+        state: "missing" as DriftState,
+      };
     }
     return {
       path: file,
       layer: claim.record.layer,
       block: claim.key,
-      state: hashKeyValue(value) === claim.record.sha256 ? ("unchanged" as DriftState) : ("edited" as DriftState),
+      state:
+        hashKeyValue(value) === claim.record.sha256
+          ? ("unchanged" as DriftState)
+          : ("edited" as DriftState),
     };
   });
 };

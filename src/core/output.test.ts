@@ -1031,7 +1031,9 @@ describe("writing managed keys into a shared JSON file", () => {
   });
 
   test("creates the file with the managed key when it does not exist", async () => {
-    const hooks = { PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo" }] }] };
+    const hooks = {
+      PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo" }] }],
+    };
 
     const result = await apply(project.root, {
       mergeKeys: [{ path: SETTINGS, key: "hooks", value: hooks, layer: "alpha" }],

@@ -605,7 +605,8 @@ const applyMergeKeys = async (
   };
 
   const mergedText = `${JSON.stringify(merged, null, 2)}\n`;
-  const existingText = read.status === "absent" ? undefined : `${JSON.stringify(existing, null, 2)}\n`;
+  const existingText =
+    read.status === "absent" ? undefined : `${JSON.stringify(existing, null, 2)}\n`;
 
   if (mergedText === existingText) {
     (desired.length > 0 ? run.unchanged : run.removed).push(relative);
