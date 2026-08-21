@@ -637,3 +637,74 @@ describe("the built-in layer the CLI contributes", () => {
     expect(request.layers.map((one) => one.name)).toEqual(["base"]);
   });
 });
+
+describe("hooks compilation", () => {
+  const sampleHooks = {
+    PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo check" }] }],
+  };
+
+  test("a layer with hooks produces a merge key for claude's settings.json", async () => {
+    const only = await layer("base", { hooks: sampleHooks });
+
+    const { request } = compiled([only], ["claude"]);
+
+    const mergeKey = request.mergeKeys?.find(
+      (mk) => mk.path === ".claude/settings.json" && mk.key === "hooks",
+    );
+    expect(mergeKey).toBeDefined();
+    expect(mergeKey?.value).toEqual(sampleHooks);
+    expect(mergeKey?.layer).toBe("base");
+  });
+
+  test("a layer with hooks produces a file for standalone hooks targets", async () => {
+    const only = await layer("base", { hooks: sampleHooks });
+
+    const { request } = compiled([only], ["codex"]);
+
+    const file = request.files.find((f) => f.path === ".codex/hooks.json");
+    expect(file).toBeDefined();
+    expect(JSON.parse(file!.contents)).toEqual(sampleHooks);
+    expect(file?.layer).toBe("base");
+  });
+
+  test("last layer wins when two layers carry hooks", async () => {
+    const first = await layer("org", {
+      hooks: { PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: "echo old" }] }] },
+    });
+    const second = await layer("mine", { hooks: sampleHooks });
+
+    const { request } = compiled([first, second], ["claude"]);
+
+    const mergeKey = request.mergeKeys?.find(
+      (mk) => mk.path === ".claude/settings.json" && mk.key === "hooks",
+    );
+    expect(mergeKey?.value).toEqual(sampleHooks);
+    expect(mergeKey?.layer).toBe("mine");
+  });
+
+  test("a layer with no hooks produces no hooks output", async () => {
+    const only = await layer("base", { instructions: "no hooks here\n" });
+
+    const { request } = compiled([only], ["claude"]);
+
+    const mergeKey = request.mergeKeys?.find((mk) => mk.key === "hooks");
+    expect(mergeKey).toBeUndefined();
+  });
+
+  test("hooks compile for all three agents at once", async () => {
+    const only = await layer("base", { hooks: sampleHooks });
+
+    const { request } = compiled([only], ["claude", "codex", "cursor"]);
+
+    const claudeMerge = request.mergeKeys?.find(
+      (mk) => mk.path === ".claude/settings.json" && mk.key === "hooks",
+    );
+    expect(claudeMerge).toBeDefined();
+
+    const codexFile = request.files.find((f) => f.path === ".codex/hooks.json");
+    expect(codexFile).toBeDefined();
+
+    const cursorFile = request.files.find((f) => f.path === ".cursor/hooks.json");
+    expect(cursorFile).toBeDefined();
+  });
+});

@@ -1017,3 +1017,107 @@ describe("a manifest that cannot be trusted", () => {
     expect(outcome.code).toBe("MANIFEST_TOO_NEW");
   });
 });
+
+describe("writing managed keys into a shared JSON file", () => {
+  const SETTINGS = ".claude/settings.json";
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("creates the file with the managed key when it does not exist", async () => {
+    const hooks = { PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo" }] }] };
+
+    const result = await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: hooks, layer: "alpha" }],
+    });
+
+    const content = JSON.parse(await fs.readFile(path.join(project.root, SETTINGS), "utf8"));
+    expect(content).toEqual({ hooks });
+    expect(result.written).toContain(SETTINGS);
+  });
+
+  test("preserves user-owned keys when writing a managed key", async () => {
+    await fs.mkdir(path.join(project.root, ".claude"), { recursive: true });
+    await fs.writeFile(
+      path.join(project.root, SETTINGS),
+      JSON.stringify({ permissions: { allow: ["Read"] }, model: "opus" }, null, 2),
+      "utf8",
+    );
+
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { PreToolUse: [] }, layer: "alpha" }],
+    });
+
+    const content = JSON.parse(await fs.readFile(path.join(project.root, SETTINGS), "utf8"));
+    expect(content.permissions).toEqual({ allow: ["Read"] });
+    expect(content.model).toBe("opus");
+    expect(content.hooks).toEqual({ PreToolUse: [] });
+  });
+
+  test("refuses a managed key the user has edited since nori wrote it", async () => {
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { old: true }, layer: "alpha" }],
+    });
+    const file = path.join(project.root, SETTINGS);
+    const existing = JSON.parse(await fs.readFile(file, "utf8"));
+    existing.hooks = { edited: true };
+    await fs.writeFile(file, JSON.stringify(existing, null, 2), "utf8");
+
+    const result = await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { new: true }, layer: "alpha" }],
+    });
+
+    const content = JSON.parse(await fs.readFile(file, "utf8"));
+    expect(content.hooks).toEqual({ edited: true });
+    expect(result.refusals.some((r) => r.path === SETTINGS)).toBe(true);
+  });
+
+  test("removes the managed key when no layer wants it any more", async () => {
+    await fs.mkdir(path.join(project.root, ".claude"), { recursive: true });
+    await fs.writeFile(
+      path.join(project.root, SETTINGS),
+      JSON.stringify({ permissions: { allow: ["Read"] } }, null, 2),
+      "utf8",
+    );
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { x: 1 }, layer: "alpha" }],
+    });
+
+    await apply(project.root, { mergeKeys: [] });
+
+    const content = JSON.parse(await fs.readFile(path.join(project.root, SETTINGS), "utf8"));
+    expect(content.hooks).toBeUndefined();
+    expect(content.permissions).toEqual({ allow: ["Read"] });
+  });
+
+  test("records the merge key in the manifest", async () => {
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { x: 1 }, layer: "alpha" }],
+    });
+
+    const manifest = await claims(project.root);
+    const record = manifest.files.find((f) => f.mergeKey === "hooks");
+    expect(record).toBeDefined();
+    expect(record?.path).toBe(SETTINGS);
+    expect(record?.layer).toBe("alpha");
+  });
+
+  test("leaves an unchanged managed key alone across runs", async () => {
+    const hooks = { PreToolUse: [] };
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: hooks, layer: "alpha" }],
+    });
+
+    const result = await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: hooks, layer: "alpha" }],
+    });
+
+    expect(result.unchanged).toContain(SETTINGS);
+  });
+});

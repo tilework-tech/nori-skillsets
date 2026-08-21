@@ -22,6 +22,8 @@ import {
   type CompiledSelection,
 } from "./compiled.js";
 import { hashBytes, hashText, readPath } from "./digest.js";
+import { readJsonFile } from "./fsutil.js";
+import { hashKeyValue } from "./merge.js";
 
 /**
  * What one recorded path or block is doing now.
@@ -131,6 +133,44 @@ const blockStates = async (
   return entries;
 };
 
+/** The state of every managed key claimed in one shared JSON file. */
+const mergeKeyStates = async (
+  root: string,
+  file: string,
+  claims: ReadonlyArray<{ record: CompiledFileRecord; key: string }>,
+): Promise<Array<DriftEntry>> => {
+  const read = await readJsonFile(path.resolve(root, file));
+  if (read.status === "absent") {
+    return claims.map((claim) => ({
+      path: file,
+      layer: claim.record.layer,
+      block: claim.key,
+      state: "missing" as DriftState,
+    }));
+  }
+  if (read.status !== "ok" || typeof read.value !== "object" || read.value === null) {
+    return claims.map((claim) => ({
+      path: file,
+      layer: claim.record.layer,
+      block: claim.key,
+      state: "unreadable" as DriftState,
+    }));
+  }
+  const existing = read.value as Record<string, unknown>;
+  return claims.map((claim) => {
+    const value = existing[claim.key];
+    if (value === undefined) {
+      return { path: file, layer: claim.record.layer, block: claim.key, state: "missing" as DriftState };
+    }
+    return {
+      path: file,
+      layer: claim.record.layer,
+      block: claim.key,
+      state: hashKeyValue(value) === claim.record.sha256 ? ("unchanged" as DriftState) : ("edited" as DriftState),
+    };
+  });
+};
+
 /**
  * Reads the manifest and re-checks everything it claims. Writes nothing.
  *
@@ -144,8 +184,16 @@ export const inspectCompiled = async (root: string): Promise<InspectResult> => {
   }
 
   const byBlockFile = new Map<string, Array<BlockClaim>>();
+  const byMergeKeyFile = new Map<string, Array<{ record: CompiledFileRecord; key: string }>>();
   const entries: Array<DriftEntry> = [];
   for (const record of load.manifest.files) {
+    if (record.mergeKey !== undefined) {
+      byMergeKeyFile.set(record.path, [
+        ...(byMergeKeyFile.get(record.path) ?? []),
+        { record, key: record.mergeKey },
+      ]);
+      continue;
+    }
     if (record.block === undefined) {
       entries.push({
         path: record.path,
@@ -161,6 +209,9 @@ export const inspectCompiled = async (root: string): Promise<InspectResult> => {
   }
   for (const [file, claims] of byBlockFile) {
     entries.push(...(await blockStates(root, file, claims)));
+  }
+  for (const [file, claims] of byMergeKeyFile) {
+    entries.push(...(await mergeKeyStates(root, file, claims)));
   }
 
   return {

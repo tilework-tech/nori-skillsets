@@ -54,6 +54,8 @@ export type Skillset = {
   skills: Array<SkillsetUnit>;
   subagents: Array<SkillsetUnit>;
   commands: Array<SkillsetFile>;
+  /** Hooks as read from `hooks.json` at the cache entry root, or absent when there are none. */
+  hooks: Record<string, unknown> | undefined;
   /** What a layer asserts it needs, as declared, whatever happens to be materialized. */
   floors: { skills: Record<string, string>; subagents: Record<string, string> };
   /** Everything that degraded this entry without making it unusable. */
@@ -314,6 +316,14 @@ export const readSkillset = async (
     problems,
   );
 
+  const hooksRead = await readJsonFile(path.join(dir, "hooks.json"));
+  let hooks: Record<string, unknown> | undefined;
+  if (hooksRead.status === "ok") {
+    hooks = hooksRead.value as Record<string, unknown>;
+  } else if (hooksRead.status !== "absent") {
+    problems.push(`hooks.json could not be read: ${hooksRead.message}`);
+  }
+
   return {
     ok: true,
     skillset: {
@@ -324,6 +334,7 @@ export const readSkillset = async (
       skills,
       subagents,
       commands: await readCommands(dir, problems),
+      hooks,
       floors: {
         skills: parsed.value.dependencies?.skills ?? {},
         subagents: parsed.value.dependencies?.subagents ?? {},

@@ -182,6 +182,38 @@ describe("subagents", () => {
   });
 });
 
+describe("hooks a skillset carries at the cache entry root", () => {
+  test("reads hooks.json and includes it in the skillset", async () => {
+    const hooks = {
+      PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo ok" }] }],
+    };
+    await writeSkillset(tmp, "hooked", { hooks });
+
+    const skillset = await read("hooked");
+
+    expect(skillset.hooks).toEqual(hooks);
+  });
+
+  test("a skillset with no hooks.json has undefined hooks", async () => {
+    await writeSkillset(tmp, "plain", { instructions: "just text\n" });
+
+    const skillset = await read("plain");
+
+    expect(skillset.hooks).toBeUndefined();
+  });
+
+  test("a malformed hooks.json records a problem and leaves hooks undefined", async () => {
+    await writeSkillset(tmp, "bad-hooks", {
+      extraFiles: { "hooks.json": "{ not json" },
+    });
+
+    const skillset = await read("bad-hooks");
+
+    expect(skillset.hooks).toBeUndefined();
+    expect(skillset.problems.join("\n")).toContain("hooks.json");
+  });
+});
+
 describe("content a skillset ships that the compiler cannot carry", () => {
   test("says so for a file that is not valid UTF-8, rather than compiling mojibake", async () => {
     // Compiled output is text end to end — the writer hashes decoded text and cannot round-trip

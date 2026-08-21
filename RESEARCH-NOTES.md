@@ -4202,3 +4202,100 @@ materialized transparently.
   is unchanged (same version → skip), A's materialized copy of B stays stale. This is correct per
   the spec: materialized copies are fixed at download time. A `sync` that updates A will re-download
   and re-materialize.
+
+---
+
+## 2026-08-21 — Increment 21: Hooks compilation with settings.json key-level merge
+
+### The gap
+
+All 18 verbs are done. All of §6 is implemented except one explicitly named feature: §6.3's
+"key-level merge for `settings.json`". The agent capability table already lists `hooks`, `mcp`, and
+`statusline` as capabilities with file paths for all three agents, but the compile pipeline produces
+output only for `skills`, `subagents`, and `commands`. The comment in `agents.ts` line 53 says it
+outright: "Hooks and the statusline are two keys in one file here, which spec §6.3 says must be
+merged key-by-key rather than overwritten. The table cannot express that; the compiler must."
+
+This increment extends the compile pipeline to support hooks, building the JSON key-level merge
+engine that §6.3 calls for. MCP and statusline are deferred — they use the same merge
+infrastructure but have distinct concerns (MCP needs per-agent format translation, including TOML
+for Codex; statusline is Claude-only). Hooks are the most broadly supported of the three (all three
+agents have a hooks file) and the simplest to merge (same-shaped JSON for all targets).
+
+### v1 prior art
+
+v1 does NOT support skillset-authored hooks. Its hooks are entirely built-in to the nori package —
+`context-usage-warning`, `update-check`, `notify`, and `commit-author` — and are installed into
+`~/.claude/settings.json` (user-level) by `hooksLoader`. The loader performs a smart merge:
+identify Nori-managed entries by commands containing the package path, strip them, preserve all user
+entries, append fresh Nori entries. No generic merge engine exists; each loader (hooks, statusline,
+MCP) does its own merge.
+
+v1's MCP support IS per-skillset: a `mcp/` directory with per-server JSON files in a canonical
+format, translated per-agent by emitters. v2's skillset IR already carries commands but not hooks
+or MCP, so hooks are net-new.
+
+### Hooks file format per agent
+
+All three agents use event→handler JSON structures, but with two distinct shapes:
+
+**Claude Code (`.claude/settings.json` → `hooks` key)** and **Codex (`.codex/hooks.json`)**:
+Event name maps to an array of matcher groups, each group containing a `matcher` string and a
+nested `hooks` array of handler objects. Two-level nesting.
+
+**Cursor (`.cursor/hooks.json`)**: Event name maps to a flat array of hook objects, each with
+`matcher` directly on the object. One-level nesting. Also has a root `version` field.
+
+For this increment, the skillset carries hooks in the **Claude/Codex shape** (event→[{matcher,
+hooks}]), which is the superset. Translation to Cursor's flat shape (and reporting of unsupported
+hook types like `mcp_tool`, `http`, `agent` which Cursor doesn't have) is a follow-up.
+
+### Where hooks live in the cache
+
+Decision: **`hooks.json` at the root of the skillset directory**, alongside `nori.json` and
+`AGENTS.md`. This follows the pattern of `commands/` being a flat top-level directory. It is a
+single JSON file rather than a directory because:
+
+1. Hooks are naturally one document — the merge unit is the whole hooks config per layer, not
+   individual event handlers that could be mixed and matched.
+2. The agent formats are all single files (one key in settings.json, one hooks.json).
+3. A directory of per-event files would need a convention the spec never describes.
+
+### settings.json key-level merge design
+
+The merge engine works at one level: specific top-level keys in a JSON file are nori-managed, and
+everything else is user-owned.
+
+**Read**: parse the existing file (or start with `{}`).
+**Merge**: for each managed key, replace its value with nori's computed value. Keys not in nori's
+set are preserved unchanged.
+**Remove**: when nori has nothing to contribute, delete its managed keys. If the remaining object
+is empty, delete the file.
+**Track**: the compiled manifest records the managed keys and their content hashes, using the same
+`CompiledFileRecord` mechanism but with a new discriminant for "managed keys in a shared file"
+(analogous to how `block` discriminates managed-block records from whole-file records).
+
+**Edit detection**: before overwriting a managed key, hash the current on-disk value for that key
+and compare against the recorded hash. If they differ, the user edited nori's output — refuse,
+same as blocks.
+
+**No deep merge library needed.** The merge is shallow at the top level: nori owns specific keys
+outright and replaces them entirely. `Object.assign`/spread with selective key handling suffices.
+
+**No JSONC parser.** `.claude/settings.json` is named `.json`, and the Claude Code docs show plain
+JSON examples. If JSONC support becomes needed, `jsonc-parser` (Microsoft's, used by VSCode) is the
+right pick, but adding it now would be speculative.
+
+### Not doing
+
+- **MCP compilation.** MCP needs per-agent format translation (JSON for Claude/Cursor, TOML for
+  Codex) and a canonical format. That's a separate increment using the same merge infrastructure.
+- **Statusline compilation.** Claude-only. Same merge file but a simpler key. Follow-up.
+- **Hook type translation for Cursor.** Cursor's flat shape differs from Claude/Codex's nested
+  shape, and Cursor supports only `command` and `prompt` types. Translation and type-gap reporting
+  are a follow-up.
+- **Template variables in hooks.** Hooks use `${CLAUDE_PLUGIN_ROOT}` and friends at runtime via
+  the agent's own expansion. Nori's template variables (`{{skills_dir}}`, etc.) are prose-oriented
+  and don't belong in JSON. No expansion.
+- **`nori.json` manifest changes.** Hooks are an authored file (`hooks.json`), not a manifest
+  declaration. Same as `AGENTS.md` — it exists in the directory, the reader picks it up.

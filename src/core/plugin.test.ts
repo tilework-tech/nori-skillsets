@@ -13,6 +13,7 @@ const skillset = (over: Partial<Skillset> = {}): Skillset => ({
   skills: [],
   subagents: [],
   commands: [],
+  hooks: undefined,
   floors: { skills: {}, subagents: {} },
   problems: [],
   ...over,

@@ -105,6 +105,7 @@ export const loadMetaSkill = async (
       skills: [{ name: META_SKILL_NAME, version: undefined, origin: "inlined", files }],
       subagents: [],
       commands: [],
+      hooks: undefined,
       floors: { skills: {}, subagents: {} },
       problems,
     },

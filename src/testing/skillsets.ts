@@ -29,6 +29,8 @@ export type SkillsetSpec = {
   subagents?: Record<string, { version?: string; body: string }>;
   /** Commands, as file name (without `.md`) -> contents. */
   commands?: Record<string, string>;
+  /** Hooks, as a JSON-serializable object written to `hooks.json` at the cache entry root. */
+  hooks?: Record<string, unknown>;
   /**
    * Files written verbatim under the skillset directory, as relative path -> contents.
    *
@@ -107,6 +109,9 @@ export const writeSkillset = async (
   }
   for (const [command, contents] of Object.entries(spec.commands ?? {})) {
     await writeFile(path.join(dir, "commands", `${command}.md`), contents);
+  }
+  if (spec.hooks !== undefined) {
+    await writeFile(path.join(dir, "hooks.json"), `${JSON.stringify(spec.hooks, null, 2)}\n`);
   }
   for (const [relative, contents] of Object.entries(spec.extraFiles ?? {})) {
     await writeFile(path.join(dir, relative), contents);

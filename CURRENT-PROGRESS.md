@@ -2222,3 +2222,66 @@ parent unit's `skills/` and `subagents/` directories.
   MVS-style highest-compatible resolution deferred to registrar-side.
 - **Dep materialization on `sync`.** `sync` calls `downloadUnit` per unit, so deps are
   materialized transparently without any changes to `sync.ts`.
+
+---
+
+## Increment 21 — 2026-08-21 — Hooks compilation with settings.json key-level merge (spec §6.3, §6.6)
+
+The last unbuilt §6 feature. Skillsets can now carry hooks (agent-side automation triggers), and
+the compiler places them into each target agent's configuration. The key innovation is **JSON
+key-level merge** — for Claude's `.claude/settings.json`, nori manages specific top-level keys
+(like `hooks`) while preserving all user-owned keys (like `permissions`, `model`). This is the
+third output primitive alongside owned files and managed text blocks.
+
+### Delivered
+
+- **`src/core/merge.ts` — NEW: JSON key-level merge engine:**
+  - `mergeKeys(existing, managed)` — overwrites managed keys, preserves user keys.
+  - `hashKeyValue(value)` — stable SHA-256 hash of a JSON value with sorted keys for drift
+    detection. Reuses `hashText` from `digest.ts`.
+- **`src/core/skillset.ts` — hooks reading:**
+  - Added `hooks: Record<string, unknown> | undefined` to the `Skillset` type.
+  - `readSkillset()` now reads `hooks.json` from the cache entry root. Malformed files record
+    a problem and leave hooks undefined (Principle 7).
+- **`src/core/compile.ts` — hooks selection and per-target output:**
+  - Hooks selection follows last-wins across the layer stack (same rule as commands).
+  - For shared files (Claude's `settings.json`, where `hooksFile === statuslineFile`):
+    produces a `DesiredMergeKey` with key `"hooks"`.
+  - For standalone hooks files (Codex, Cursor): produces a `DesiredFile` with the hooks JSON.
+- **`src/core/output.ts` — merge-key application:**
+  - New `DesiredMergeKey` type: `{ path, key, value, layer }`.
+  - `ApplyRequest` gains optional `mergeKeys` field.
+  - New refusal codes: `MERGEKEY_MODIFIED` (user edited a managed key), `MERGEKEY_UNMANAGED`
+    (user has a key nori wants but has no record of writing).
+  - `applyMergeKeys()` — reads existing JSON, checks drift per managed key, merges or removes
+    keys, writes the result. Mirrors the block pattern: per-key drift, per-key refusal.
+- **`src/core/compiled.ts` — manifest extension:**
+  - `CompiledFileRecord` gains optional `mergeKey` field as a discriminant alongside `block`.
+- **`src/core/drift.ts` — merge-key drift inspection:**
+  - `mergeKeyStates()` — checks each claimed merge key against the current file on disk.
+  - `inspectCompiled()` routes merge-key records separately from files and blocks.
+- **`src/core/adopt.ts` — hooks no longer skipped:**
+  - Removed `hooksFile` from the "not something a skillset can carry" loop. Hooks adoption
+    itself is a future increment; the message was simply wrong now that hooks compile.
+- **`src/testing/skillsets.ts` — test helper:**
+  - `SkillsetSpec` gains `hooks` field; `writeSkillset()` writes `hooks.json`.
+- **16 new tests** across 4 files:
+  - `merge.test.ts` (5): merge-key write, user-key preservation, overwrite, hash determinism,
+    hash differentiation.
+  - `skillset.test.ts` (3): hooks reading, absent hooks, malformed hooks.
+  - `compile.test.ts` (5): merge key for Claude, file for Codex, last-wins, no-hooks, all agents.
+  - `output.test.ts` (6): create, preserve user keys, refuse edited key, remove key, manifest
+    record, idempotent unchanged.
+
+### Deliberately not doing
+
+- **Hooks adoption.** `init` can now compile hooks into a project, but cannot yet read hooks out
+  of a project into a skillset. The `adopt.ts` skip message was removed; the reverse read is a
+  future increment.
+- **Format translation between agents.** The `hooks.json` content is written as-is for each
+  target. If Claude and Cursor have different hook formats, the skillset author is responsible
+  for the format. Agent-specific format translation is a future increment.
+- **Statusline compilation.** Same pattern (merge key in settings.json), different key. This
+  increment proves the mechanism; statusline is the next application of it.
+- **MCP compilation.** MCP needs per-agent format translation (JSON for Claude/Cursor, TOML for
+  Codex), which is a separate concern.

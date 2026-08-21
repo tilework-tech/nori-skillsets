@@ -36,6 +36,7 @@ const fileSchema = z.strictObject({
   layer: z.string().min(1),
   block: z.string().min(1).optional(),
   style: z.enum(["html", "hash"]).optional(),
+  mergeKey: z.string().min(1).optional(),
 });
 
 /**

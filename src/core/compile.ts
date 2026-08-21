@@ -27,7 +27,7 @@ import type { CompiledSelection } from "./compiled.js";
 import { gitignoreBlockBody, GITIGNORE_BLOCK_NAME } from "./gitignore.js";
 import { validateUnitName } from "./names.js";
 import { skillsetsDir } from "./paths.js";
-import type { ApplyRequest, DesiredBlock, DesiredFile } from "./output.js";
+import type { ApplyRequest, DesiredBlock, DesiredFile, DesiredMergeKey } from "./output.js";
 import type { Skillset, SkillsetFile, SkillsetUnit } from "./skillset.js";
 import { expandTemplate, TEMPLATE_VARIABLES, type TemplateVariable } from "./template.js";
 
@@ -424,6 +424,38 @@ export const compile = (args: CompileArgs): CompileResult => {
     }
   }
 
+  // Hooks: last-wins across the layer stack.
+  let selectedHooks: { layer: Skillset; hooks: Record<string, unknown> } | undefined;
+  for (const layer of stack) {
+    if (layer.hooks !== undefined) {
+      selectedHooks = { layer, hooks: layer.hooks };
+    }
+  }
+
+  const mergeKeys: Array<DesiredMergeKey> = [];
+  if (selectedHooks !== undefined) {
+    for (const target of targets) {
+      const hooksGap = gapReason(target, "hooks");
+      if (hooksGap !== undefined || target.hooksFile === null) {
+        noteGap(target, "hooks", [selectedHooks.layer.name], hooksGap ?? "");
+      } else if (target.hooksFile === target.statuslineFile) {
+        mergeKeys.push({
+          path: target.hooksFile,
+          key: "hooks",
+          value: selectedHooks.hooks,
+          layer: selectedHooks.layer.name,
+        });
+      } else {
+        want(
+          target.hooksFile,
+          selectedHooks.layer.name,
+          `${JSON.stringify(selectedHooks.hooks, null, 2)}\n`,
+          target,
+        );
+      }
+    }
+  }
+
   const files: Array<DesiredFile> = [];
   for (const pending of [...pendingFiles.values()].sort((left, right) =>
     left.path.localeCompare(right.path),
@@ -524,6 +556,7 @@ export const compile = (args: CompileArgs): CompileResult => {
       agents: [...agents],
       files,
       blocks,
+      ...(mergeKeys.length > 0 ? { mergeKeys } : {}),
       selected,
     },
     report: { collisions, selections, gaps, problems },

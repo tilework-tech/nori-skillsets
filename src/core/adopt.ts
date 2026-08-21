@@ -417,7 +417,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
     // A capability with a location in the table but no field in the cache is a gap of adoption's
     // own, and it is named for the same reason the compile names its own: a target is never told
     // it lost something, but a user is always told what stayed behind.
-    for (const file of [target.mcpFile, target.hooksFile, target.statuslineFile]) {
+    for (const file of [target.mcpFile, target.statuslineFile]) {
       if (file === null || reportedFiles.has(file)) {
         continue;
       }

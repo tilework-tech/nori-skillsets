@@ -19,7 +19,8 @@ import {
   type CompiledSelection,
 } from "./compiled.js";
 import { hashBytes, hashText, readPath } from "./digest.js";
-import { writeTextAtomic } from "./fsutil.js";
+import { readJsonFile, writeTextAtomic } from "./fsutil.js";
+import { hashKeyValue, mergeKeys } from "./merge.js";
 import { compiledStateDir, isInsideProject } from "./paths.js";
 
 /**
@@ -35,6 +36,9 @@ export type DesiredFile = { path: string; contents: string; layer: string; built
 /** One layer's block inside a file the user also owns. */
 export type DesiredBlock = { path: string; style: BlockStyle; layer: string; body: string };
 
+/** One managed key inside a shared JSON file, where nori manages specific keys by name. */
+export type DesiredMergeKey = { path: string; key: string; value: unknown; layer: string };
+
 export type ApplyRequest = {
   /** The project being compiled into. Every path is relative to it and must stay inside it. */
   root: string;
@@ -42,6 +46,7 @@ export type ApplyRequest = {
   agents: ReadonlyArray<string>;
   files: ReadonlyArray<DesiredFile>;
   blocks: ReadonlyArray<DesiredBlock>;
+  mergeKeys?: ReadonlyArray<DesiredMergeKey>;
   /** What each versioned unit resolved to, keyed as `skills/<name>`. Recorded, never acted on. */
   selected?: Readonly<Record<string, CompiledSelection>>;
   /**
@@ -69,7 +74,9 @@ export type RefusalCode =
   | "PATH_NOT_A_FILE"
   | "PATH_UNWRITABLE"
   | "BLOCK_UNMANAGED"
-  | "BLOCK_MODIFIED";
+  | "BLOCK_MODIFIED"
+  | "MERGEKEY_MODIFIED"
+  | "MERGEKEY_UNMANAGED";
 
 /** A path nori would not touch, and why. The run continues around it. */
 export type Refusal = { path: string; code: RefusalCode; message: string };
@@ -493,6 +500,149 @@ const applyBlocks = async (
   record();
 };
 
+type MergeKeyClaim = { sha256: string; layer: string };
+
+/**
+ * Brings one shared JSON file to the merge keys `desired` describes.
+ *
+ * Each key nori manages is tracked independently — editing the `hooks` key does not block an update
+ * to a future `statusLine` key in the same file, and removing a key leaves every other key (user
+ * and managed alike) exactly as it was.
+ */
+const applyMergeKeys = async (
+  root: string,
+  relative: string,
+  desired: ReadonlyArray<DesiredMergeKey>,
+  claims: Map<string, MergeKeyClaim>,
+  run: Run,
+) => {
+  const absolute = path.resolve(root, relative);
+  const keepClaims = () => {
+    for (const [key, claim] of claims) {
+      run.records.push({ path: relative, sha256: claim.sha256, layer: claim.layer, mergeKey: key });
+    }
+  };
+
+  const read = await readJsonFile(absolute);
+  let existing: Record<string, unknown> = {};
+  if (read.status === "ok") {
+    if (typeof read.value !== "object" || read.value === null || Array.isArray(read.value)) {
+      run.refusals.push({
+        path: relative,
+        code: "PATH_NOT_A_FILE",
+        message:
+          `${absolute} is valid JSON but its root is not an object, so nori could not merge its ` +
+          "keys into it",
+      });
+      keepClaims();
+      return;
+    }
+    existing = read.value as Record<string, unknown>;
+  } else if (read.status !== "absent") {
+    run.refusals.push({
+      path: relative,
+      code: "PATH_NOT_A_FILE",
+      message: `${absolute} exists but is not valid JSON, so nori could not merge its keys into it`,
+    });
+    keepClaims();
+    return;
+  }
+
+  let refused = false;
+  for (const [key, claim] of claims) {
+    if (key in existing && hashKeyValue(existing[key]) !== claim.sha256) {
+      run.refusals.push({
+        path: relative,
+        code: "MERGEKEY_MODIFIED",
+        message:
+          `${absolute}: the "${key}" key has been edited since nori wrote it, so the file was ` +
+          "left alone. Promote the change into the layer, or discard it, and compile again",
+      });
+      refused = true;
+    }
+  }
+  for (const key of Object.keys(existing)) {
+    if (desired.some((d) => d.key === key) && !claims.has(key)) {
+      run.refusals.push({
+        path: relative,
+        code: "MERGEKEY_UNMANAGED",
+        message:
+          `${absolute} already has a "${key}" key that nori has no record of writing, so it was ` +
+          "left alone. Remove that key if you want the compiled one",
+      });
+      refused = true;
+    }
+  }
+  if (refused) {
+    keepClaims();
+    return;
+  }
+
+  const managedValues: Record<string, unknown> = {};
+  for (const mk of desired) {
+    managedValues[mk.key] = mk.value;
+  }
+
+  const claimedKeys = new Set(claims.keys());
+  const removedKeys = [...claimedKeys].filter((key) => !desired.some((d) => d.key === key));
+
+  const base = { ...existing };
+  for (const key of removedKeys) {
+    delete base[key];
+  }
+
+  const merged = mergeKeys(base, managedValues);
+
+  const record = () => {
+    for (const mk of desired) {
+      run.records.push({
+        path: relative,
+        sha256: hashKeyValue(mk.value),
+        layer: mk.layer,
+        mergeKey: mk.key,
+      });
+    }
+  };
+
+  const mergedText = `${JSON.stringify(merged, null, 2)}\n`;
+  const existingText = read.status === "absent" ? undefined : `${JSON.stringify(existing, null, 2)}\n`;
+
+  if (mergedText === existingText) {
+    (desired.length > 0 ? run.unchanged : run.removed).push(relative);
+    record();
+    return;
+  }
+
+  if (desired.length === 0 && removedKeys.length > 0) {
+    if (Object.keys(merged).length === 0) {
+      await fs.unlink(absolute).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") {
+          throw err;
+        }
+      });
+      run.removed.push(relative);
+      run.deleted.push(relative);
+      return;
+    }
+  }
+
+  try {
+    await fs.mkdir(path.dirname(absolute), { recursive: true });
+    await writeTextAtomic(absolute, mergedText);
+  } catch (err) {
+    run.refusals.push({
+      path: relative,
+      code: "PATH_UNWRITABLE",
+      message: unwritable(absolute, err),
+    });
+    keepClaims();
+    return;
+  }
+
+  (desired.length > 0 ? run.written : run.removed).push(relative);
+  record();
+};
+
 /**
  * Brings a project folder to the compiled output `request` describes, and records what it did.
  *
@@ -522,7 +672,14 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
 
   const claimedFiles = new Map<string, CompiledFileRecord>();
   const claimedBlocks = new Map<string, Map<string, BlockClaim>>();
+  const claimedMergeKeys = new Map<string, Map<string, { sha256: string; layer: string }>>();
   for (const record of previous?.files ?? []) {
+    if (record.mergeKey !== undefined) {
+      const perPath = claimedMergeKeys.get(record.path) ?? new Map();
+      perPath.set(record.mergeKey, { sha256: record.sha256, layer: record.layer });
+      claimedMergeKeys.set(record.path, perPath);
+      continue;
+    }
     if (record.block === undefined) {
       claimedFiles.set(record.path, record);
       continue;
@@ -621,6 +778,46 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
       relative,
       desiredBlocks.get(relative) ?? [],
       claimedBlocks.get(relative) ?? new Map(),
+      run,
+    );
+  }
+
+  // Merge keys: managed top-level keys in shared JSON files.
+  const desiredKeysByPath = new Map<string, Array<DesiredMergeKey>>();
+  for (const mk of request.mergeKeys ?? []) {
+    if (!mayTouch(root, mk.path)) {
+      run.refusals.push(escapes(root, mk.path));
+      continue;
+    }
+    const perPath = desiredKeysByPath.get(mk.path) ?? [];
+    perPath.push(mk);
+    desiredKeysByPath.set(mk.path, perPath);
+  }
+  for (const [relative, claims] of claimedMergeKeys) {
+    if (!desiredKeysByPath.has(relative) && !mayTouch(root, relative)) {
+      run.refusals.push(escapes(root, relative));
+      for (const [key, claim] of claims) {
+        run.records.push({
+          path: relative,
+          sha256: claim.sha256,
+          layer: claim.layer,
+          mergeKey: key,
+        });
+      }
+    }
+  }
+  const mergeKeyPaths = [
+    ...desiredKeysByPath.keys(),
+    ...[...claimedMergeKeys.keys()].filter(
+      (relative) => !desiredKeysByPath.has(relative) && mayTouch(root, relative),
+    ),
+  ];
+  for (const relative of mergeKeyPaths) {
+    await applyMergeKeys(
+      root,
+      relative,
+      desiredKeysByPath.get(relative) ?? [],
+      claimedMergeKeys.get(relative) ?? new Map(),
       run,
     );
   }
