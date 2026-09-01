@@ -327,6 +327,7 @@ Precedent: the archive endpoint (`GET /units/<type>/<name>/archive`) also doesn'
 `firebase.ts` has module-level singletons: `cachedApp: FirebaseApp | undefined` and `cachedAuth: Auth | undefined`. Uses `inMemoryPersistence` — no disk persistence. State only lives in process memory.
 
 To clear:
+
 ```typescript
 import { signOut } from "firebase/auth";
 import { deleteApp } from "firebase/app";
@@ -344,6 +345,7 @@ cachedAuth = undefined;
 The logout function needs the registrar URL and token to call the revocation endpoint. It must load credentials **before** deleting them.
 
 Sequence:
+
 1. Load credentials (get registrar + token)
 2. If credentials exist: best-effort `POST /api/auth/logout` with Bearer token
 3. Clear Firebase singletons (non-fatal — may not have been initialized)
@@ -354,6 +356,7 @@ Best-effort means: network errors, 404s, auth failures are all silently absorbed
 ## DI Pattern
 
 Follow login.ts pattern with a `LogoutDeps` type:
+
 - `revokeSession`: function to call the server logout (default: real HTTP call)
 - `clearFirebase`: function to clear Firebase state (default: real cleanup)
 - `fetcher`: Fetcher for HTTP calls
