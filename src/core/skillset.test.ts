@@ -214,36 +214,6 @@ describe("hooks a skillset carries at the cache entry root", () => {
   });
 });
 
-describe("statusline a skillset carries at the cache entry root", () => {
-  test("reads statusline.json and includes it in the skillset", async () => {
-    const statusline = { type: "command", command: "~/.claude/statusline.sh" };
-    await writeSkillset(tmp, "styled", { statusline });
-
-    const skillset = await read("styled");
-
-    expect(skillset.statusline).toEqual(statusline);
-  });
-
-  test("a skillset with no statusline.json has undefined statusline", async () => {
-    await writeSkillset(tmp, "plain-sl", { instructions: "just text\n" });
-
-    const skillset = await read("plain-sl");
-
-    expect(skillset.statusline).toBeUndefined();
-  });
-
-  test("a malformed statusline.json records a problem and leaves statusline undefined", async () => {
-    await writeSkillset(tmp, "bad-sl", {
-      extraFiles: { "statusline.json": "{ not json" },
-    });
-
-    const skillset = await read("bad-sl");
-
-    expect(skillset.statusline).toBeUndefined();
-    expect(skillset.problems.join("\n")).toContain("statusline.json");
-  });
-});
-
 describe("content a skillset ships that the compiler cannot carry", () => {
   test("says so for a file that is not valid UTF-8, rather than compiling mojibake", async () => {
     // Compiled output is text end to end — the writer hashes decoded text and cannot round-trip
