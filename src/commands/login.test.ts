@@ -17,7 +17,6 @@ afterEach(async () => {
 });
 
 const REGISTRAR = "https://r.example.com";
-const API_TOKEN = `nori_myorg_${"a".repeat(64)}`;
 
 const makeAuthConfigFetcher = (
   firebaseConfig = { apiKey: "k", authDomain: "d", projectId: "p", appId: "a" },
@@ -39,10 +38,10 @@ const makeAuthConfigFetcher = (
       });
     }
     if (url.endsWith("/api/auth/check-access")) {
-      return new Response(
-        JSON.stringify({ organizations: ["org1"], isAdmin: false }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+      return new Response(JSON.stringify({ organizations: ["org1"], isAdmin: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }
     return new Response("not found", { status: 404 });
   };
@@ -106,7 +105,7 @@ describe("login — non-interactive with --email and --password", () => {
       tmp.env,
       {
         fetcher,
-        emailSignIn: async (_config, email, _password) => `id-token-for-${email}`,
+        emailSignIn: async (_config, email) => `id-token-for-${email}`,
       },
     );
 
@@ -117,7 +116,9 @@ describe("login — non-interactive with --email and --password", () => {
 
     const load = await loadCredentials(tmp.env);
     expect(load.ok && load.credentials).toMatchObject({ registrar: REGISTRAR });
-    expect(load.ok && typeof load.credentials.token === "string" && load.credentials.token.length > 0).toBe(true);
+    expect(
+      load.ok && typeof load.credentials.token === "string" && load.credentials.token.length > 0,
+    ).toBe(true);
   });
 
   test("returns AUTH_FAILED when Firebase sign-in throws", async () => {
@@ -209,10 +210,7 @@ describe("login — non-interactive flag validation", () => {
   });
 
   test("rejects --google in non-interactive mode", async () => {
-    const result = await login(
-      { registrar: REGISTRAR, google: true, interactive: false },
-      tmp.env,
-    );
+    const result = await login({ registrar: REGISTRAR, google: true, interactive: false }, tmp.env);
 
     expect(result.ok).toBe(false);
     if (!result.ok) {

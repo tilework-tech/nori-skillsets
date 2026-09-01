@@ -76,6 +76,79 @@ Added the foundation pieces for the login/config/logout command rewrites (spec s
 
 ### What remains from the APPLICATION-SPEC
 
-- Section 12: Rewrite login command (Firebase auth, interactive prompts, headless SSO)
 - Section 13: Update config command (add clack prompts for interactive mode)
 - Section 14: Update logout command (call registrar logout endpoint, clear Firebase state)
+
+## Completed: Login Command Rewrite (2026-09-01)
+
+Implemented APPLICATION-SPEC Section 12: complete rewrite of the login command to support Firebase authentication, Google SSO, API token auth, and interactive prompts.
+
+### Changes
+
+**src/core/apiToken.ts** — New module
+
+- `isValidApiToken(token)` — validates `nori_<orgId>_<64hex>` format
+- `extractOrgIdFromApiToken(token)` — extracts org ID from valid token
+
+**src/core/auth.ts** — New module
+
+- `fetchAuthConfig(registrar, fetcher)` — GET /api/auth/config, returns Firebase config
+- `exchangeSession(registrar, idToken, fetcher)` — POST /api/auth/session
+- `checkAccess(registrar, token, fetcher)` — GET /api/auth/check-access
+- All follow Fetcher DI pattern and return discriminated unions
+
+**src/core/firebase.ts** — New module
+
+- `initFirebase(config)` — singleton Firebase initialization with inMemoryPersistence
+- `firebaseEmailLogin(config, email, password)` — email/password sign-in, returns ID token
+- `firebaseGoogleLogin(config, googleIdToken)` — Google credential sign-in, returns ID token
+
+**src/core/googleAuth.ts** — New module
+
+- `googleAuthLocalhost(fetcher)` — local HTTP server, browser open, OAuth code exchange
+- `googleAuthHeadless()` — display URL, prompt for id_token paste via @clack/prompts
+- `findAvailablePort(start)` — tries 10 ports starting from 9876
+- 2-minute timeout, CSRF state validation
+
+**src/core/interactivity.ts** — Modified
+
+- Added `isHeadlessEnvironment(env)` — checks SSH_TTY, SSH_CONNECTION, SSH_CLIENT
+
+**src/commands/login.ts** — Complete rewrite
+
+- Three auth methods: API token (--token), Firebase email/password (--email + --password), Google SSO (--google)
+- All options optional; branches on interactive vs non-interactive mode
+- Interactive mode: prompts for registrar URL and auth method via @clack/prompts
+- Non-interactive mode: requires --registrar plus --token or --email+--password
+- Flag validation: mutual exclusion, pairing, --no-localhost only with --google
+- LoginDeps DI seam for testing without real Firebase/Google
+- Removed --repo option
+
+**src/cli/run.ts** — Modified
+
+- Login options all optional (previously --registrar and --token required)
+- Added --email, --password, --google, --no-localhost options
+- Removed --repo option
+- Computes interactive from isInteractive() using root --non-interactive flag
+- Exit code mapping: INVALID_FLAGS/MISSING_REGISTRAR → 2, others → 1
+
+**src/commands/completion.ts** — Modified
+
+- Updated OPTION_VALUES: removed --repo, added --email and --password
+
+**Test files** — New and rewritten
+
+- src/core/apiToken.test.ts: 9 tests for token validation
+- src/core/auth.test.ts: 9 tests for auth endpoints with mock fetchers
+- src/core/interactivity.test.ts: 5 new tests for isHeadlessEnvironment
+- src/commands/login.test.ts: 18 tests for login command (non-interactive token, email/password, flag validation, network errors)
+- src/cli/run.test.ts: updated login CLI tests (backward compat, JSON output, exit codes)
+
+**package.json** — Modified
+
+- Added `open` dependency for cross-platform browser launching
+
+### Totals
+
+- 37 new tests added (1312 → 1349 total), all passing
+- TypeScript clean, ESLint clean, Prettier clean

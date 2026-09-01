@@ -224,6 +224,9 @@ const interactiveLogin = async (
   fetcher: Fetcher,
   deps?: LoginDeps,
 ): Promise<LoginResult> => {
+  const flagError = validateFlags(options);
+  if (flagError) return flagError;
+
   const prompts = await import("@clack/prompts");
 
   prompts.intro("Login to Nori Skillsets");

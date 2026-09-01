@@ -142,6 +142,7 @@ Package: `firebase` (NOT `firebase-admin`). Client SDK authenticates as a user; 
 ### Auth Flow Convergence
 
 All Firebase-based auth methods (Google SSO, email/password) converge after authentication:
+
 1. Get a Firebase ID token from the authenticated user
 2. Call `POST /api/auth/session` on the registrar with the ID token to establish a session
 3. Request an API token from the registrar for persistent CLI auth
@@ -159,12 +160,14 @@ API token flow short-circuits: validate format, store directly.
 ### Module Layout
 
 New modules needed:
+
 - `src/core/firebase.ts` — Singleton Firebase app initialization from dynamic config
 - `src/core/googleAuth.ts` — Google OAuth flows (localhost redirect + headless token paste)
 - `src/core/apiToken.ts` — API token format validation (`nori_<orgId>_<64hex>`)
 - `src/core/auth.ts` — Registrar auth endpoints (fetchAuthConfig, createSession, checkAccess)
 
 Modified modules:
+
 - `src/commands/login.ts` — Full rewrite with interactive/non-interactive routing
 - `src/core/interactivity.ts` — Add `isHeadlessEnvironment()` for SSH detection
 - `src/cli/run.ts` — Rewire login command registration (new flags, optional instead of required)
@@ -189,6 +192,7 @@ Modified modules:
 Two flows, selected based on headless detection:
 
 ### Localhost Flow
+
 1. Find available port (start 9876, try 10 ports)
 2. Start temp HTTP server
 3. Build Google OAuth consent URL with `redirect_uri=http://localhost:{port}`
@@ -198,24 +202,27 @@ Two flows, selected based on headless detection:
 7. Feed `id_token` to `GoogleAuthProvider.credential()` then `signInWithCredential()`
 
 ### Headless Flow
+
 1. Display URL + instructions to user
 2. User authenticates in external browser, gets `id_token` from callback page
 3. User pastes `id_token` into CLI
 4. Feed to `GoogleAuthProvider.credential()` then `signInWithCredential()`
 
 ### Headless Detection
+
 Check SSH env vars: `SSH_TTY`, `SSH_CONNECTION`, `SSH_CLIENT`. If any set, offer headless flow.
 
 ### OAuth Client IDs
+
 From v1: Desktop client ID (with secret) for localhost, Web Application client ID for headless.
 
 ## Registrar Auth Endpoints (from server research)
 
-| Endpoint | Method | Request | Response |
-|---|---|---|---|
-| `/api/auth/config` | GET | — | `{ enabled, firebase?: { apiKey, authDomain, projectId, appId, ... } }` |
-| `/api/auth/session` | POST | `{ idToken }` | `{ user, session: true }` + Set-Cookie |
-| `/api/auth/check-access` | GET | Bearer token | (org membership + admin status — spec only, not yet implemented) |
+| Endpoint                 | Method | Request       | Response                                                                |
+| ------------------------ | ------ | ------------- | ----------------------------------------------------------------------- |
+| `/api/auth/config`       | GET    | —             | `{ enabled, firebase?: { apiKey, authDomain, projectId, appId, ... } }` |
+| `/api/auth/session`      | POST   | `{ idToken }` | `{ user, session: true }` + Set-Cookie                                  |
+| `/api/auth/check-access` | GET    | Bearer token  | (org membership + admin status — spec only, not yet implemented)        |
 
 **Not yet implemented on server:** API token infrastructure, check-access endpoint, org claims.
 
