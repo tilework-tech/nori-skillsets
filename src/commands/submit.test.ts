@@ -1,11 +1,8 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { submitUnit, type SubmitResult } from "./submit.js";
 import { saveCredentials } from "../core/credentials.js";
-import type { GitRunner } from "../core/git.js";
+import type { Fetcher } from "../core/registrar.js";
 import { writeSkillset } from "../testing/skillsets.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 
@@ -33,80 +30,40 @@ const refused = (result: SubmitResult) => {
   return result;
 };
 
-const seedCredentials = async (repo?: string): Promise<void> => {
-  await saveCredentials(
-    { registrar: "https://noriskillsets.dev", token: "tok", ...(repo ? { repo } : {}) },
-    tmp.env,
-  );
+const seedCredentials = async (): Promise<void> => {
+  await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
 };
 
-/**
- * Reads every file under `dir` recursively as relative-path → contents (utf8).
- */
-const snapshotTree = async (dir: string): Promise<Record<string, string>> => {
-  const result: Record<string, string> = {};
-  const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const file = path.join(entry.parentPath, entry.name);
-    const relative = path.relative(dir, file).split(path.sep).join("/");
-    result[relative] = await fs.readFile(file, "utf8");
-  }
-  return result;
-};
+const makeSubmitFetcher = (
+  response: object = {
+    unit: "skillsets/my-skillset",
+    branch: "nori/my-skillset",
+    commit: "abc123",
+    created: true,
+    pullRequest: { number: 42, url: "https://github.com/org/repo/pull/42" },
+  },
+  status: number = 200,
+): { fetcher: Fetcher; requests: Array<{ url: string; method: string; body: unknown }> } => {
+  const requests: Array<{ url: string; method: string; body: unknown }> = [];
+  const fetcher: Fetcher = async (url, init) => {
+    let body: unknown;
+    if (init?.body) {
+      body = JSON.parse(init.body as string);
+    }
+    requests.push({ url, method: init?.method ?? "GET", body });
 
-/**
- * A runner that records calls and seeds a bare checkout directory during the clone step.
- * Snapshots the checkout tree at commit time so tests can inspect what was staged.
- */
-const makeSeedingRunner = (): {
-  runner: GitRunner;
-  calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }>;
-  snapshot: () => Record<string, string>;
-} => {
-  const calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }> = [];
-  let captured: Record<string, string> = {};
-  const runner: GitRunner = async (args, options) => {
-    calls.push({ args, cwd: options?.cwd, env: options?.env });
-    if (args[0] === "clone") {
-      const dest = args[args.length - 1]!;
-      await fs.mkdir(dest, { recursive: true });
+    if (status !== 200) {
+      return new Response(
+        JSON.stringify({ error: { code: "SUBMIT_ERROR", message: "submit failed" } }),
+        { status },
+      );
     }
-    if (args[0] === "add" && options?.cwd) {
-      captured = await snapshotTree(options.cwd);
-    }
-    return { stdout: "", stderr: "" };
+    return new Response(JSON.stringify(response), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
   };
-  return { runner, calls, snapshot: () => captured };
-};
-
-const failing = (message: string): GitRunner => {
-  return async () => {
-    throw new Error(message);
-  };
-};
-
-/**
- * A runner that fails only on a specific git subcommand.
- * For other subcommands, seeds the checkout directory as needed.
- */
-const failingOn = (
-  subcommand: string,
-  message: string,
-): { runner: GitRunner; calls: Array<{ args: string[] }> } => {
-  const calls: Array<{ args: string[] }> = [];
-  const runner: GitRunner = async (args) => {
-    calls.push({ args });
-    if (args[0] === subcommand) {
-      throw new Error(message);
-    }
-    if (args[0] === "clone") {
-      const dest = args[args.length - 1]!;
-      await fs.mkdir(dest, { recursive: true });
-    }
-    return { stdout: "", stderr: "" };
-  };
-  return { runner, calls };
+  return { fetcher, requests };
 };
 
 // ---------------------------------------------------------------------------
@@ -114,157 +71,103 @@ const failingOn = (
 // ---------------------------------------------------------------------------
 
 describe("submit success", () => {
-  test("returns the branch name on success", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "hello\n",
-    });
-    const { runner } = makeSeedingRunner();
+  test("returns name, branch, and pullRequest on success", async () => {
+    await seedCredentials();
+    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
+    const { fetcher } = makeSubmitFetcher();
 
-    const result = succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    const result = succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
     expect(result.name).toBe("my-skillset");
     expect(result.branch).toBe("nori/my-skillset");
-  });
-
-  test("copies nori.json into the repo checkout", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "hello\n",
+    expect(result.pullRequest).toEqual({
+      number: 42,
+      url: "https://github.com/org/repo/pull/42",
     });
-    const { runner, snapshot } = makeSeedingRunner();
-
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    const tree = snapshot();
-    const manifest = JSON.parse(tree["skillsets/my-skillset/nori.json"]!);
-    expect(manifest.name).toBe("my-skillset");
   });
 
-  test("copies AGENTS.md into the repo checkout", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "my instructions\n",
-    });
-    const { runner, snapshot } = makeSeedingRunner();
+  test("sends POST /submit with unit and files", async () => {
+    await seedCredentials();
+    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
+    const { fetcher, requests } = makeSubmitFetcher();
 
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    const tree = snapshot();
-    expect(tree["skillsets/my-skillset/AGENTS.md"]).toBe("my instructions\n");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toContain("/submit");
+    expect(requests[0]!.method).toBe("POST");
+    const body = requests[0]!.body as { unit: string; files: Record<string, string> };
+    expect(body.unit).toBe("skillsets/my-skillset");
+    expect(body.files["nori.json"]).toBeDefined();
   });
 
-  test("copies inlined-skills into the repo checkout", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+  test("includes AGENTS.md in submitted files", async () => {
+    await seedCredentials();
+    await writeSkillset(tmp, "my-skillset", { instructions: "my instructions\n" });
+    const { fetcher, requests } = makeSubmitFetcher();
+
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
+
+    const body = requests[0]!.body as { files: Record<string, string> };
+    expect(body.files["AGENTS.md"]).toBe("my instructions\n");
+  });
+
+  test("includes inlined-skills in submitted files", async () => {
+    await seedCredentials();
     await writeSkillset(tmp, "my-skillset", {
       instructions: "hello\n",
       inlinedSkills: { alpha: { "SKILL.md": "skill body\n" } },
     });
-    const { runner, snapshot } = makeSeedingRunner();
+    const { fetcher, requests } = makeSubmitFetcher();
 
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    const tree = snapshot();
-    expect(tree["skillsets/my-skillset/inlined-skills/alpha/SKILL.md"]).toBe("skill body\n");
+    const body = requests[0]!.body as { files: Record<string, string> };
+    expect(body.files["inlined-skills/alpha/SKILL.md"]).toBe("skill body\n");
   });
 
-  test("copies commands into the repo checkout", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+  test("includes commands in submitted files", async () => {
+    await seedCredentials();
     await writeSkillset(tmp, "my-skillset", {
       instructions: "hello\n",
       commands: { review: "review body\n" },
     });
-    const { runner, snapshot } = makeSeedingRunner();
+    const { fetcher, requests } = makeSubmitFetcher();
 
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    const tree = snapshot();
-    expect(tree["skillsets/my-skillset/commands/review.md"]).toBe("review body\n");
+    const body = requests[0]!.body as { files: Record<string, string> };
+    expect(body.files["commands/review.md"]).toBe("review body\n");
   });
 
-  test("drops materialized skills/ directory (not copied to repo)", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+  test("drops materialized skills/ directory from submitted files", async () => {
+    await seedCredentials();
     await writeSkillset(tmp, "my-skillset", {
       instructions: "hello\n",
       skills: { dep: { version: "1.0.0", files: { "SKILL.md": "dep skill\n" } } },
     });
-    const { runner, snapshot } = makeSeedingRunner();
+    const { fetcher, requests } = makeSubmitFetcher();
 
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    const tree = snapshot();
-    const skillsPaths = Object.keys(tree).filter((p) =>
-      p.startsWith("skillsets/my-skillset/skills/"),
-    );
+    const body = requests[0]!.body as { files: Record<string, string> };
+    const skillsPaths = Object.keys(body.files).filter((p) => p.startsWith("skills/"));
     expect(skillsPaths).toEqual([]);
   });
 
-  test("drops materialized subagents/ directory (not copied to repo)", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+  test("drops materialized subagents/ directory from submitted files", async () => {
+    await seedCredentials();
     await writeSkillset(tmp, "my-skillset", {
       instructions: "hello\n",
       subagents: { dep: { version: "0.1.0", body: "dep subagent\n" } },
     });
-    const { runner, snapshot } = makeSeedingRunner();
+    const { fetcher, requests } = makeSubmitFetcher();
 
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    const tree = snapshot();
-    const subagentPaths = Object.keys(tree).filter((p) =>
-      p.startsWith("skillsets/my-skillset/subagents/"),
-    );
+    const body = requests[0]!.body as { files: Record<string, string> };
+    const subagentPaths = Object.keys(body.files).filter((p) => p.startsWith("subagents/"));
     expect(subagentPaths).toEqual([]);
-  });
-
-  test("runs the correct git sequence: clone, checkout, add+commit, push", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "hello\n",
-    });
-    const { runner, calls } = makeSeedingRunner();
-
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    const subcommands = calls.map((c) => c.args[0]);
-    expect(subcommands).toEqual(["clone", "sparse-checkout", "checkout", "add", "commit", "push"]);
-  });
-
-  test("creates branch nori/<name>", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "hello\n",
-    });
-    const { runner, calls } = makeSeedingRunner();
-
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    const checkoutCall = calls.find((c) => c.args[0] === "checkout");
-    expect(checkoutCall!.args).toEqual(["checkout", "-B", "nori/my-skillset"]);
-  });
-
-  test("cleans up temp checkout on success", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", {
-      instructions: "hello\n",
-    });
-    const cloneDirs: string[] = [];
-    const runner: GitRunner = async (args) => {
-      if (args[0] === "clone") {
-        const dest = args[args.length - 1]!;
-        cloneDirs.push(dest);
-        await fs.mkdir(dest, { recursive: true });
-      }
-      return { stdout: "", stderr: "" };
-    };
-
-    succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    expect(cloneDirs).toHaveLength(1);
-    const exists = await fs
-      .access(cloneDirs[0]!)
-      .then(() => true)
-      .catch(() => false);
-    expect(exists).toBe(false);
   });
 });
 
@@ -274,116 +177,47 @@ describe("submit success", () => {
 
 describe("submit failures", () => {
   test("returns INVALID_NAME for an invalid unit name", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+    await seedCredentials();
 
-    const result = refused(
-      await submitUnit({ name: "INVALID" }, tmp.env, async () => ({ stdout: "", stderr: "" })),
-    );
+    const result = refused(await submitUnit({ name: "INVALID" }, tmp.env));
 
     expect(result.code).toBe("INVALID_NAME");
     expect(result.usage).toBe(true);
   });
 
   test("returns SKILLSET_NOT_FOUND when the skillset is not in the cache", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+    await seedCredentials();
 
-    const result = refused(
-      await submitUnit({ name: "no-such-skillset" }, tmp.env, async () => ({
-        stdout: "",
-        stderr: "",
-      })),
-    );
+    const result = refused(await submitUnit({ name: "no-such-skillset" }, tmp.env));
 
     expect(result.code).toBe("SKILLSET_NOT_FOUND");
   });
 
   test("returns SKILLSET_INVALID when the manifest is broken", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "bad-manifest", {
-      rawManifest: "not json",
-    });
+    await seedCredentials();
+    await writeSkillset(tmp, "bad-manifest", { rawManifest: "not json" });
 
-    const result = refused(
-      await submitUnit({ name: "bad-manifest" }, tmp.env, async () => ({ stdout: "", stderr: "" })),
-    );
+    const result = refused(await submitUnit({ name: "bad-manifest" }, tmp.env));
 
     expect(result.code).toBe("SKILLSET_INVALID");
   });
 
-  test("returns NO_REPO when no repo URL is configured", async () => {
-    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+  test("returns NOT_LOGGED_IN when no credentials exist", async () => {
     await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
+    const { fetcher } = makeSubmitFetcher();
 
-    const result = refused(
-      await submitUnit({ name: "my-skillset" }, tmp.env, async () => ({ stdout: "", stderr: "" })),
-    );
+    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    expect(result.code).toBe("NO_REPO");
+    expect(result.code).toBe("NOT_LOGGED_IN");
   });
 
-  test("returns GIT_ERROR when git clone fails", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
+  test("returns SUBMIT_ERROR when server returns error", async () => {
+    await seedCredentials();
     await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
-    const runner = failing("fatal: repository not found");
+    const { fetcher } = makeSubmitFetcher({}, 422);
 
-    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
+    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
-    expect(result.code).toBe("GIT_ERROR");
-    expect(result.message).toContain("repository not found");
-  });
-
-  test("returns GIT_ERROR when git checkout fails", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
-    const { runner } = failingOn("checkout", "branch already exists");
-
-    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    expect(result.code).toBe("GIT_ERROR");
-    expect(result.message).toContain("branch already exists");
-  });
-
-  test("returns GIT_ERROR when git commit fails", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
-    const { runner } = failingOn("commit", "nothing to commit");
-
-    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    expect(result.code).toBe("GIT_ERROR");
-    expect(result.message).toContain("nothing to commit");
-  });
-
-  test("returns GIT_ERROR when git push fails", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
-    const { runner } = failingOn("push", "permission denied");
-
-    const result = refused(await submitUnit({ name: "my-skillset" }, tmp.env, runner));
-
-    expect(result.code).toBe("GIT_ERROR");
-    expect(result.message).toContain("permission denied");
-  });
-
-  test("cleans up temp checkout on failure", async () => {
-    await seedCredentials("https://github.com/org/repo.git");
-    await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
-    const cloneDirs: string[] = [];
-    const { runner } = failingOn("push", "permission denied");
-    const wrappedRunner: GitRunner = async (args, options) => {
-      if (args[0] === "clone") {
-        cloneDirs.push(args[args.length - 1]!);
-      }
-      return runner(args, options);
-    };
-
-    refused(await submitUnit({ name: "my-skillset" }, tmp.env, wrappedRunner));
-
-    expect(cloneDirs).toHaveLength(1);
-    const exists = await fs
-      .access(cloneDirs[0]!)
-      .then(() => true)
-      .catch(() => false);
-    expect(exists).toBe(false);
+    expect(result.code).toBe("SUBMIT_ERROR");
   });
 });

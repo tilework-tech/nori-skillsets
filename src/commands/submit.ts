@@ -1,25 +1,17 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 
-import { resolveCredentials } from "../core/credentials.js";
-import {
-  checkoutBranch,
-  cloneSparse,
-  commitAll,
-  pushBranch,
-  systemGit,
-  type GitRunner,
-} from "../core/git.js";
 import { validateUnitName } from "../core/names.js";
 import { readSkillset, type ReadSkillsetFailureCode } from "../core/skillset.js";
+import { submitToRegistrar, type Fetcher } from "../core/registrar.js";
 
-export type SubmitFailureCode = ReadSkillsetFailureCode | "NO_REPO" | "GIT_ERROR";
+export type SubmitFailureCode = ReadSkillsetFailureCode | "NOT_LOGGED_IN" | "SUBMIT_ERROR";
 
 export type SubmitSuccess = {
   ok: true;
   name: string;
   branch: string;
+  pullRequest: { number: number; url: string };
 };
 
 export type SubmitFailure = {
@@ -51,25 +43,27 @@ const fail = (
   usage,
 });
 
-const copyFiltered = async (src: string, dest: string): Promise<void> => {
-  await fs.mkdir(dest, { recursive: true });
-  const entries = await fs.readdir(src, { withFileTypes: true });
+const collectFiles = async (dir: string, base: string = ""): Promise<Record<string, string>> => {
+  const files: Record<string, string> = {};
+  const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
-    if (DROPPED_DIRS.has(entry.name)) continue;
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
+    if (base === "" && DROPPED_DIRS.has(entry.name)) continue;
+    const relative = base ? `${base}/${entry.name}` : entry.name;
+    const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await fs.cp(srcPath, destPath, { recursive: true });
+      const nested = await collectFiles(fullPath, relative);
+      Object.assign(files, nested);
     } else {
-      await fs.copyFile(srcPath, destPath);
+      files[relative] = await fs.readFile(fullPath, "utf8");
     }
   }
+  return files;
 };
 
 export const submitUnit = async (
   options: SubmitOptions,
   env: NodeJS.ProcessEnv = process.env,
-  runner: GitRunner = systemGit,
+  fetcher: Fetcher = fetch,
 ): Promise<SubmitResult> => {
   const nameProblems = validateUnitName(options.name);
   if (nameProblems.length > 0) {
@@ -85,66 +79,26 @@ export const submitUnit = async (
     return fail(readResult.code, readResult.message, false, readResult.suggestions);
   }
 
-  const credentials = await resolveCredentials(env);
-  if (!credentials.repo) {
+  const files = await collectFiles(readResult.skillset.dir);
+
+  const result = await submitToRegistrar(
+    { unit: `skillsets/${options.name}`, files },
+    env,
+    fetcher,
+  );
+
+  if (!result.ok) {
     return fail(
-      "NO_REPO",
-      "no repo URL configured — run `nori-skillsets login --repo <url>` or set NORI_REPO",
+      result.code === "NOT_LOGGED_IN" ? "NOT_LOGGED_IN" : "SUBMIT_ERROR",
+      result.message,
       false,
     );
   }
 
-  const branch = `nori/${options.name}`;
-  const tmpCheckout = await fs.mkdtemp(path.join(os.tmpdir(), "nori-submit-"));
-
-  try {
-    const cloneResult = await cloneSparse({
-      repoUrl: credentials.repo,
-      dest: tmpCheckout,
-      paths: [`skillsets/${options.name}`],
-      token: credentials.token,
-      env,
-      runner,
-    });
-
-    if (!cloneResult.ok) {
-      return fail("GIT_ERROR", cloneResult.message, false);
-    }
-
-    const repoDest = path.join(tmpCheckout, "skillsets", options.name);
-    await copyFiltered(readResult.skillset.dir, repoDest);
-
-    const branchResult = await checkoutBranch({ cwd: tmpCheckout, branch, runner });
-    if (!branchResult.ok) {
-      return fail("GIT_ERROR", branchResult.message, false);
-    }
-
-    const commitResult = await commitAll({
-      cwd: tmpCheckout,
-      message: `Submit ${options.name}`,
-      runner,
-    });
-    if (!commitResult.ok) {
-      return fail("GIT_ERROR", commitResult.message, false);
-    }
-
-    const pushResult = await pushBranch({
-      cwd: tmpCheckout,
-      branch,
-      token: credentials.token,
-      env,
-      runner,
-    });
-    if (!pushResult.ok) {
-      return fail("GIT_ERROR", pushResult.message, false);
-    }
-
-    return {
-      ok: true,
-      name: options.name,
-      branch,
-    };
-  } finally {
-    await fs.rm(tmpCheckout, { recursive: true, force: true });
-  }
+  return {
+    ok: true,
+    name: options.name,
+    branch: result.branch,
+    pullRequest: result.pullRequest,
+  };
 };

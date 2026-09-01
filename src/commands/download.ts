@@ -4,9 +4,8 @@ import path from "node:path";
 import type { UnitType } from "../core/manifest.js";
 import { readJsonFile } from "../core/fsutil.js";
 import { skillsetDir, skillsetsDir } from "../core/paths.js";
-import { verifyShasum, extractTarball } from "../core/archive.js";
-import { resolveCredentials } from "../core/credentials.js";
-import { parseDownloadSpec, resolveUnit, fetchTarball, type Fetcher } from "../core/registrar.js";
+import { extractTarball } from "../core/archive.js";
+import { parseDownloadSpec, resolveUnit, fetchArchive, type Fetcher } from "../core/registrar.js";
 
 export type DownloadFailureCode =
   | "NOT_LOGGED_IN"
@@ -14,10 +13,8 @@ export type DownloadFailureCode =
   | "INVALID_SPEC"
   | "NOT_FOUND"
   | "VERSION_NOT_FOUND"
-  | "NO_TARBALL"
   | "NETWORK_ERROR"
   | "HTTP_ERROR"
-  | "INTEGRITY_ERROR"
   | "EXTRACT_ERROR";
 
 export type DepRecord = {
@@ -102,31 +99,21 @@ const downloadToCache = async (
     }
   }
 
-  const credentials = await resolveCredentials(env);
-  const tarballResult = await fetchTarball(resolved.tarballUrl, credentials.token, fetcher);
-  if (!tarballResult.ok) {
+  const archiveResult = await fetchArchive(
+    resolved.type,
+    resolved.name,
+    resolved.version,
+    env,
+    fetcher,
+  );
+  if (!archiveResult.ok) {
     return {
       ok: false,
-      code: tarballResult.code,
-      message: tarballResult.message,
+      code: archiveResult.code,
+      message: archiveResult.message,
       suggestions: [],
       usage: false,
     };
-  }
-
-  if (resolved.shasum) {
-    const integrity = verifyShasum(tarballResult.buffer, resolved.shasum);
-    if (!integrity.ok) {
-      return {
-        ok: false,
-        code: "INTEGRITY_ERROR",
-        message:
-          `integrity check failed for ${resolved.name}@${resolved.version}: ` +
-          `expected shasum ${integrity.expected}, got ${integrity.actual}`,
-        suggestions: [],
-        usage: false,
-      };
-    }
   }
 
   await fs.mkdir(skillsetsDir(env), { recursive: true });
@@ -136,7 +123,7 @@ const downloadToCache = async (
   }
 
   try {
-    await extractTarball(tarballResult.buffer, dir);
+    await extractTarball(archiveResult.buffer, dir);
   } catch (err) {
     await fs.rm(dir, { recursive: true, force: true });
     return {
@@ -178,21 +165,10 @@ export const downloadUnit = async (
 // Dependency materialization
 // ---------------------------------------------------------------------------
 
-type Lockfile = {
-  lockfileVersion: number;
-  resolved?: Record<string, { version: string; sha?: string }>;
-};
-
 type DepQueue = {
   name: string;
   version: string;
   kind: "skills" | "subagents";
-};
-
-const readLockfile = async (dir: string): Promise<Lockfile | undefined> => {
-  const result = await readJsonFile(path.join(dir, "nori.lock"));
-  if (result.status !== "ok") return undefined;
-  return result.value as Lockfile;
 };
 
 const readDependencies = async (
@@ -203,6 +179,17 @@ const readDependencies = async (
   const manifest = result.value as Record<string, unknown>;
   return manifest.dependencies as
     { skills?: Record<string, string>; subagents?: Record<string, string> } | undefined;
+};
+
+type Lockfile = {
+  lockfileVersion: number;
+  resolved?: Record<string, { version: string; sha?: string }>;
+};
+
+const readLockfile = async (dir: string): Promise<Lockfile | undefined> => {
+  const result = await readJsonFile(path.join(dir, "nori.lock"));
+  if (result.status !== "ok") return undefined;
+  return result.value as Lockfile;
 };
 
 const materializeDeps = async (

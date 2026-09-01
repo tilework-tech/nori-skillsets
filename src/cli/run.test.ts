@@ -1724,15 +1724,14 @@ describe("submit", () => {
     expect(result.exitCode).toBe(2);
   });
 
-  test("exits 1 when no repo URL is configured", async () => {
-    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
+  test("exits 1 when not logged in", async () => {
     await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
 
     const result = await runCli(["submit", "my-skillset", "--json"], tmp.env);
 
     expect(result.exitCode).toBe(1);
     const payload = soleJsonDocument(result);
-    expect((payload.error as Record<string, unknown>).code).toBe("NO_REPO");
+    expect((payload.error as Record<string, unknown>).code).toBe("NOT_LOGGED_IN");
   });
 
   test("exits 2 for an invalid name", async () => {
@@ -1756,14 +1755,12 @@ describe("publish", () => {
     expect(result.exitCode).toBe(2);
   });
 
-  test("exits 1 when no repo URL is configured", async () => {
-    await saveCredentials({ registrar: "https://r.example.com", token: "tok" }, tmp.env);
-
+  test("exits 1 when not logged in", async () => {
     const result = await runCli(["publish", "my-skillset", "--json"], tmp.env);
 
     expect(result.exitCode).toBe(1);
     const payload = soleJsonDocument(result);
-    expect((payload.error as Record<string, unknown>).code).toBe("NO_REPO");
+    expect((payload.error as Record<string, unknown>).code).toBe("NOT_LOGGED_IN");
   });
 
   test("exits 2 for an invalid name", async () => {
