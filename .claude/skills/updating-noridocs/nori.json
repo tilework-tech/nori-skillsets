@@ -1,7 +1,0 @@
-{
-  "name": "updating-noridocs",
-  "version": "2.1.0",
-  "type": "skill",
-  "description": "Use this when you have finished making code changes and you are ready to update the documentation based on those changes.",
-  "registryURL": "http://noriskillsets.dev"
-}

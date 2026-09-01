@@ -1,7 +1,0 @@
-{
-  "name": "webapp-testing",
-  "version": "2.1.0",
-  "type": "skill",
-  "description": "Use this skill to build features or debug anything that uses a webapp frontend.",
-  "registryURL": "http://noriskillsets.dev"
-}
