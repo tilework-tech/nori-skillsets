@@ -1,5 +1,29 @@
 # Current Progress
 
+## Completed: Submit Outcome PR URL Fix (2026-09-01)
+
+Fixed `submitOutcome` in `src/cli/run.ts` to surface the `pullRequest` field (PR number and URL) that was previously dropped from CLI and JSON output. Every other outcome function in run.ts surfaces all success fields; submit was the only exception.
+
+### Changes
+
+**src/cli/run.ts** — Fixed `submitOutcome` function
+
+- `lines` changed from `[result.branch]` to `[result.pullRequest.url]` (PR URL is the most actionable value for piping, matching `gh pr create` convention)
+- `data` now includes `pullRequest: result.pullRequest` alongside existing `name` and `branch`
+- `notes` updated to include PR number: `submitted <name> on branch <branch> — PR #<number>`
+
+**src/cli/docs.md** — Updated submit command documentation
+
+- Reflects that stdout is now the PR URL, notes include the PR number, and `--json` data includes the full `pullRequest` object
+
+**RESEARCH-NOTES.md** — Added research notes documenting the gap
+
+### Totals
+
+- 0 new tests (existing test at `submit.test.ts:74` already covers `pullRequest` passthrough)
+- 1374 tests passing
+- TypeScript clean, ESLint clean, Prettier clean
+
 ## Completed: Dead Code Cleanup — fetchTarball (2026-09-01)
 
 Removed the unused `fetchTarball` function and `FetchTarballResult` type from `src/core/registrar.ts`. The download command was rewritten in an earlier commit to use `fetchArchive` (server-specific authenticated endpoint), making `fetchTarball` (generic URL→buffer fetch) dead code.

@@ -382,3 +382,36 @@ Keep `LogoutResult = { ok: true; path: string }` unchanged. The logout always su
 - Auth functions: mock Fetcher, verify URL/method/headers, test success/failure paths
 - Firebase cleanup: `clearFirebase` exports the function; tests call it and verify singletons are reset
 - Logout command: inject mock `revokeSession` + `clearFirebase` via deps object. Verify call order, verify credentials cleared even on revocation failure.
+
+---
+
+# Research Notes — Submit Outcome PR URL Gap
+
+## Problem
+
+`submitOutcome` in `src/cli/run.ts` (lines 416-436) drops the `pullRequest` field from `SubmitSuccess`. The server returns `{ unit, branch, commit, created, pullRequest: { number, url } }`, which flows correctly through `submitToRegistrar` → `submitUnit`, but `submitOutcome` only puts `name` and `branch` into the `data` object. The PR URL and number are silently lost.
+
+Every other outcome function in `run.ts` surfaces all success fields in `data`. `submitOutcome` is the sole exception.
+
+## Codebase Conventions
+
+- `lines`: the single most pipeable value (paths, tags, branches)
+- `data`: all success fields for `--json` output
+- `notes`: human-readable summary for stderr
+
+Following `gh pr create` convention and the codebase pattern, the PR URL should be:
+- The primary `lines` value (most actionable for piping to `open` or `gh pr view`)
+- Included in `data` as `pullRequest: { number, url }`
+- Mentioned in `notes` for human-readable output
+
+## Testing Gaps
+
+- No success-path tests exist in `run.test.ts` for any registrar-dependent command (submit, publish, download, search, clone, promote)
+- `submitOutcome` is not exported, so it cannot be tested in isolation
+- `submit.test.ts` does assert `pullRequest` is returned from `submitUnit`
+
+## Fix Scope
+
+- `src/cli/run.ts`: update `submitOutcome` to include `pullRequest` in data, PR URL in lines, PR info in notes
+- `src/cli/run.test.ts`: no new test needed (no existing pattern for mocking registrar in CLI tests)
+- `src/commands/submit.test.ts`: already covers `pullRequest` in command-layer tests

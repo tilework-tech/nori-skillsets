@@ -426,12 +426,15 @@ const submitOutcome = (result: SubmitResult): Outcome => {
   }
   return {
     ok: true,
-    lines: [result.branch],
+    lines: [result.pullRequest.url],
     data: {
       name: result.name,
       branch: result.branch,
+      pullRequest: result.pullRequest,
     },
-    notes: [`submitted ${result.name} on branch ${result.branch}`],
+    notes: [
+      `submitted ${result.name} on branch ${result.branch} — PR #${result.pullRequest.number}`,
+    ],
   };
 };
 
