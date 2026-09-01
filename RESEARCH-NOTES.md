@@ -63,3 +63,72 @@ Option 1 is better for now — the client spec expects it, and the server spec p
 - `searchUnits` returns unified results instead of merging 3 endpoints
 - New `submitToRegistrar` function needed
 - `resolveUnit` returns unit detail (no tarballUrl — that's a separate archive endpoint)
+
+---
+
+# Research Notes — Interactive Detection, Firebase, and @clack/prompts
+
+## Interactive / Non-Interactive Detection (v1 Reference)
+
+The v1 codebase (`~/code/nori/nori-skillsets/src/utils/nonInteractive.ts`) uses a dependency-injected function:
+
+```typescript
+isNonInteractiveEnvironment(stdin?, stdout?, env?)
+```
+
+Returns `true` (non-interactive) when ANY of:
+
+1. `CI` env var is truthy (anything except `""`, `"0"`, `"false"`)
+2. `stdin.isTTY` is not `true`
+3. `stdout.isTTY` is not `true`
+
+Key design decisions:
+
+- DI for `stdin`, `stdout`, `env` defaults to process globals — enables clean testing without mocking
+- `isTruthyEnvValue` helper treats `null`, `undefined`, `""`, `"0"`, `"false"` (case-insensitive) as falsy
+- Separate `isHeadlessEnvironment` for SSH detection (`SSH_TTY`, `SSH_CONNECTION`, `SSH_CLIENT`) — only used for Google SSO browser flow decisions
+
+CLI wiring in v1:
+
+- `autoNonInteractive` computed from `isNonInteractiveEnvironment()` at startup
+- Merged with `--non-interactive` / `-n` flag: `isNonInteractive = autoDetect || flag`
+- `isInteractive = !isNonInteractive && !isSilent`
+- The boolean is threaded to command handlers
+
+## @clack/prompts
+
+Package: `@clack/prompts` (ESM + CJS, TypeScript types included, ~7.3M weekly npm downloads)
+
+Key API:
+
+- `text({ message, placeholder?, validate? })` — single-line input
+- `password({ message, mask?, validate? })` — masked input
+- `select({ message, options: [{ value, label?, hint? }] })` — single selection
+- `multiselect({ message, options })` — multiple selection
+- `confirm({ message })` — yes/no boolean
+- `isCancel(value)` — check if user pressed Ctrl+C
+- `cancel(message)` — styled cancel message
+- `intro(message)` / `outro(message)` — session bookends
+- `spinner()` — `{ start, message, stop }`
+- `log.info()`, `log.warn()`, `log.error()`, `log.success()`, `log.step()`
+- `group({ ... }, { onCancel })` — batch prompts with shared cancel handler
+
+## Firebase Client SDK
+
+Package: `firebase` (NOT `firebase-admin`). Client SDK authenticates as a user; admin SDK uses service accounts.
+
+- Requires Node.js 20+ (Firebase JS SDK v12)
+- `firebase/auth` is ~50KB minified+gzipped; does not tree-shake well
+- Runtime init: `initializeApp(configFromServer)` — config fetched from `GET /api/auth/config`
+- Email/password: `signInWithEmailAndPassword(auth, email, password)` → `UserCredential`
+- ID token: `userCredential.user.getIdToken()` → JWT string
+- Node.js limitations: no phone auth, no popup/redirect OAuth. Email/password works fine.
+
+## Codebase Testing Patterns
+
+- All functions accept `env: NodeJS.ProcessEnv = process.env` for isolation
+- `makeTmpHome()` returns `{ home, env: { NORI_HOME: home }, cleanup }`
+- Pure functions (no FS) tested without TmpHome, with inline env objects
+- `test.each` for parameterized tests
+- `describe.skipIf(!permissionsApply())` for permission-dependent tests
+- Result types use discriminated unions (`ok: true | false`), not exceptions

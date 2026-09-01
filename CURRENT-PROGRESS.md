@@ -44,3 +44,38 @@ Rewrote the CLI client to align with the registrar-v2 server's actual API.
 
 - The archive endpoint (GET /units/<type>/<name>/archive) does not exist on the server yet. The client is coded against the spec. Current download will 404 on the archive endpoint, same as the old code 404'd on the packument endpoints.
 - clone.ts and promote.ts still use git operations (by design — these are git-based commands).
+
+## Completed: Interactive Detection & Auth Dependencies (2026-09-01)
+
+Added the foundation pieces for the login/config/logout command rewrites (spec sections 9-11).
+
+### Changes
+
+**src/core/interactivity.ts** — New module
+
+- `isInteractive(options?)` — checks nonInteractiveFlag, CI env var, stdin.isTTY, stdout.isTTY
+- `isTruthyEnvValue(value)` — treats null, undefined, "", "0", "false" as falsy
+- Dependency-injected for testability (accepts stdin/stdout/env params)
+
+**src/core/interactivity.test.ts** — New test file
+
+- 25 tests covering all interactive/non-interactive conditions
+
+**src/cli/run.ts** — Modified
+
+- Added `--non-interactive` / `-n` global flag to root Commander program
+
+**src/cli/run.test.ts** — Modified
+
+- Added 2 CLI integration tests for --non-interactive and -n flags
+
+**package.json** — Modified
+
+- Added `firebase` (^12.18.0) — client SDK for Google SSO and email/password auth
+- Added `@clack/prompts` (^1.7.0) — terminal UI prompts for interactive commands
+
+### What remains from the APPLICATION-SPEC
+
+- Section 12: Rewrite login command (Firebase auth, interactive prompts, headless SSO)
+- Section 13: Update config command (add clack prompts for interactive mode)
+- Section 14: Update logout command (call registrar logout endpoint, clear Firebase state)

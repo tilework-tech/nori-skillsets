@@ -126,6 +126,18 @@ describe("help", () => {
     expect(afterAnotherFlag.exitCode).toBe(0);
     expect(afterAnotherFlag.stdout).toBe(first.stdout);
   });
+
+  test("--non-interactive is accepted as a global flag without error", async () => {
+    const result = await runCli(["--non-interactive", "list"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("-n is accepted as the short form of --non-interactive", async () => {
+    const result = await runCli(["-n", "list"], tmp.env);
+
+    expect(result.exitCode).toBe(0);
+  });
 });
 
 describe("unrecognised input", () => {

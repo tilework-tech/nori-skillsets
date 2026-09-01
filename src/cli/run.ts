@@ -114,6 +114,7 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .description("Manage skillsets on this machine")
     .version(packageVersion(), "-V, --version")
     .option("--json", "emit machine-readable JSON on stdout")
+    .option("-n, --non-interactive", "disable interactive prompts; require all values via flags")
     // Scopes options after a subcommand name to that subcommand, so `new --version 1.2.0` sets a
     // manifest version instead of printing the CLI's own version. Every subcommand therefore
     // declares `--json` itself, and `resolveWantsJson` reads whichever one carried it.
