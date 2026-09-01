@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { isInteractive, isTruthyEnvValue } from "./interactivity.js";
+import { isHeadlessEnvironment, isInteractive, isTruthyEnvValue } from "./interactivity.js";
 
 const tty = { isTTY: true as boolean | undefined };
 const noTty = { isTTY: false as boolean | undefined };
@@ -57,6 +57,28 @@ describe("isInteractive", () => {
     expect(isInteractive({ stdin: tty, stdout: tty, env: {}, nonInteractiveFlag: false })).toBe(
       true,
     );
+  });
+});
+
+describe("isHeadlessEnvironment", () => {
+  test("returns true when SSH_TTY is set", () => {
+    expect(isHeadlessEnvironment({ SSH_TTY: "/dev/pts/0" })).toBe(true);
+  });
+
+  test("returns true when SSH_CONNECTION is set", () => {
+    expect(isHeadlessEnvironment({ SSH_CONNECTION: "1.2.3.4 5678 5.6.7.8 22" })).toBe(true);
+  });
+
+  test("returns true when SSH_CLIENT is set", () => {
+    expect(isHeadlessEnvironment({ SSH_CLIENT: "1.2.3.4 5678 22" })).toBe(true);
+  });
+
+  test("returns false when no SSH vars are set", () => {
+    expect(isHeadlessEnvironment({})).toBe(false);
+  });
+
+  test("returns false when SSH vars are empty strings", () => {
+    expect(isHeadlessEnvironment({ SSH_TTY: "", SSH_CONNECTION: "", SSH_CLIENT: "" })).toBe(false);
   });
 });
 

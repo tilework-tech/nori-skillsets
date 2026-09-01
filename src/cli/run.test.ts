@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { SHELLS } from "../commands/completion.js";
-import { saveCredentials } from "../core/credentials.js";
+import { loadCredentials, saveCredentials } from "../core/credentials.js";
 import { configPath, credentialsPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
@@ -1570,7 +1570,7 @@ describe("completion", () => {
 });
 
 describe("login", () => {
-  test("stores credentials and exits 0", async () => {
+  test("stores credentials with --registrar and --token and exits 0", async () => {
     const result = await runCli(
       ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
       tmp.env,
@@ -1581,26 +1581,45 @@ describe("login", () => {
     expect(payload.ok).toBe(true);
   });
 
-  test("reports the registrar in the success output", async () => {
+  test("reports the registrar and method in the success output", async () => {
     const result = await runCli(
       ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
       tmp.env,
     );
 
     const payload = soleJsonDocument(result);
-    expect((payload.data as Record<string, unknown>).registrar).toBe("https://r.example.com");
+    const data = payload.data as Record<string, unknown>;
+    expect(data.registrar).toBe("https://r.example.com");
+    expect(data.method).toBe("token");
   });
 
-  test("a missing --registrar flag is a usage error", async () => {
-    const result = await runCli(["login", "--token", "pat_abc"], tmp.env);
+  test("missing --registrar in non-interactive mode is a usage error", async () => {
+    const result = await runCli(["-n", "login", "--json"], tmp.env);
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(false);
+    expect((payload.error as Record<string, unknown>).code).toBe("MISSING_REGISTRAR");
+  });
+
+  test("--registrar without --token or credentials in non-interactive mode is a usage error", async () => {
+    const result = await runCli(
+      ["-n", "login", "--registrar", "https://r.example.com", "--json"],
+      tmp.env,
+    );
 
     expect(result.exitCode).toBe(2);
   });
 
-  test("a missing --token flag is a usage error", async () => {
-    const result = await runCli(["login", "--registrar", "https://r.example.com"], tmp.env);
+  test("--google with -n is refused", async () => {
+    const result = await runCli(
+      ["-n", "login", "--registrar", "https://r.example.com", "--google", "--json"],
+      tmp.env,
+    );
 
-    expect(result.exitCode).toBe(2);
+    expect(result.exitCode).toBe(1);
+    const payload = soleJsonDocument(result);
+    expect((payload.error as Record<string, unknown>).code).toBe("NON_INTERACTIVE_REFUSED");
   });
 });
 
@@ -1863,31 +1882,19 @@ describe("sync", () => {
   });
 });
 
-describe("login with --repo", () => {
-  test("stores a repo URL alongside registrar and token", async () => {
-    const result = await runCli(
-      [
-        "login",
-        "--registrar",
-        "https://r.example.com",
-        "--token",
-        "pat_abc",
-        "--repo",
-        "https://github.com/org/repo",
-        "--json",
-      ],
-      tmp.env,
-    );
-
-    expect(result.exitCode).toBe(0);
-  });
-
-  test("login succeeds without --repo", async () => {
+describe("login backward compatibility", () => {
+  test("--registrar and --token still stores credentials (backward compat)", async () => {
     const result = await runCli(
       ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
       tmp.env,
     );
 
     expect(result.exitCode).toBe(0);
+
+    const creds = await loadCredentials(tmp.env);
+    expect(creds.ok && creds.credentials).toMatchObject({
+      registrar: "https://r.example.com",
+      token: "pat_abc",
+    });
   });
 });

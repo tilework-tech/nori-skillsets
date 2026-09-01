@@ -132,3 +132,108 @@ Package: `firebase` (NOT `firebase-admin`). Client SDK authenticates as a user; 
 - `test.each` for parameterized tests
 - `describe.skipIf(!permissionsApply())` for permission-dependent tests
 - Result types use discriminated unions (`ok: true | false`), not exceptions
+
+---
+
+# Research Notes — Login Command Rewrite (Section 12)
+
+## Architecture Decisions
+
+### Auth Flow Convergence
+
+All Firebase-based auth methods (Google SSO, email/password) converge after authentication:
+1. Get a Firebase ID token from the authenticated user
+2. Call `POST /api/auth/session` on the registrar with the ID token to establish a session
+3. Request an API token from the registrar for persistent CLI auth
+4. Store `{ registrar, token }` in credentials.json
+
+API token flow short-circuits: validate format, store directly.
+
+### Credential Changes from Current
+
+- Current login stores: `{ registrar, token, repo? }`
+- New login stores: `{ registrar, token }` only — repo URL is discovered from unit detail `clone` field
+- `--repo` flag removed from login command
+- `repo` field stays in credentials schema (used by clone/promote which remain git-based)
+
+### Module Layout
+
+New modules needed:
+- `src/core/firebase.ts` — Singleton Firebase app initialization from dynamic config
+- `src/core/googleAuth.ts` — Google OAuth flows (localhost redirect + headless token paste)
+- `src/core/apiToken.ts` — API token format validation (`nori_<orgId>_<64hex>`)
+- `src/core/auth.ts` — Registrar auth endpoints (fetchAuthConfig, createSession, checkAccess)
+
+Modified modules:
+- `src/commands/login.ts` — Full rewrite with interactive/non-interactive routing
+- `src/core/interactivity.ts` — Add `isHeadlessEnvironment()` for SSH detection
+- `src/cli/run.ts` — Rewire login command registration (new flags, optional instead of required)
+
+### Dependencies
+
+- `firebase` (^12.18.0) — already installed. Use `firebase/app` + `firebase/auth`
+- `@clack/prompts` (^1.7.0) — already installed
+- `open` — needed for Google SSO localhost flow (opens browser). Well-known package, ESM-only
+
+## Firebase Client SDK in Node.js
+
+- Node.js 18+ officially supported
+- Use `initializeApp` + `initializeAuth` with `inMemoryPersistence` (no browser persistence)
+- `signInWithEmailAndPassword(auth, email, password)` works in Node.js
+- `signInWithCredential(auth, credential)` works with `GoogleAuthProvider.credential(idToken)`
+- Popup/redirect flows do NOT work — need manual OAuth code exchange
+- `getIdToken(user)` returns JWT string for server verification
+
+## Google SSO Implementation
+
+Two flows, selected based on headless detection:
+
+### Localhost Flow
+1. Find available port (start 9876, try 10 ports)
+2. Start temp HTTP server
+3. Build Google OAuth consent URL with `redirect_uri=http://localhost:{port}`
+4. Open browser via `open` package
+5. Server captures OAuth callback with `?code=...`, validates CSRF state
+6. Exchange code for tokens via `POST https://oauth2.googleapis.com/token`
+7. Feed `id_token` to `GoogleAuthProvider.credential()` then `signInWithCredential()`
+
+### Headless Flow
+1. Display URL + instructions to user
+2. User authenticates in external browser, gets `id_token` from callback page
+3. User pastes `id_token` into CLI
+4. Feed to `GoogleAuthProvider.credential()` then `signInWithCredential()`
+
+### Headless Detection
+Check SSH env vars: `SSH_TTY`, `SSH_CONNECTION`, `SSH_CLIENT`. If any set, offer headless flow.
+
+### OAuth Client IDs
+From v1: Desktop client ID (with secret) for localhost, Web Application client ID for headless.
+
+## Registrar Auth Endpoints (from server research)
+
+| Endpoint | Method | Request | Response |
+|---|---|---|---|
+| `/api/auth/config` | GET | — | `{ enabled, firebase?: { apiKey, authDomain, projectId, appId, ... } }` |
+| `/api/auth/session` | POST | `{ idToken }` | `{ user, session: true }` + Set-Cookie |
+| `/api/auth/check-access` | GET | Bearer token | (org membership + admin status — spec only, not yet implemented) |
+
+**Not yet implemented on server:** API token infrastructure, check-access endpoint, org claims.
+
+## v1 Login Command Patterns
+
+- 770 lines in v1, handles all auth flows inline
+- `loginMain()` entry point with `nonInteractive`, `email`, `password`, `google`, `noLocalhost`, `token` params
+- Flag validation: mutually exclusive combos rejected early (e.g., `--google` with `--email`)
+- Uses `@clack/prompts` `select()` for auth method choice, `text()` for email, `password()` for masked input
+- `isCancel()` check after every prompt — exit on Ctrl+C
+- After auth, calls `fetchUserAccess()` to display orgs and admin status
+- Returns `CommandStatus` — v2 should return discriminated union like other commands
+
+## v2 Command Patterns to Follow
+
+- Functions accept `(options, env, fetcher)` with defaults
+- Return discriminated unions (`{ ok: true, ... } | { ok: false, code, message }`)
+- Fetcher DI: `(url: string, init?: RequestInit) => Promise<Response>`
+- Tests use `makeTmpHome()` + mock fetcher + `beforeEach/afterEach`
+- CLI wiring: action maps result to `Outcome` via `*Outcome` helper
+- `--non-interactive` flag declared on root program but not yet threaded to any command

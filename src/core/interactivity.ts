@@ -12,6 +12,11 @@ export const isTruthyEnvValue = (value: string | undefined | null): boolean => {
   return !FALSY_VALUES.has(value.toLowerCase());
 };
 
+export const isHeadlessEnvironment = (env: NodeJS.ProcessEnv = process.env): boolean => {
+  const sshVars = [env.SSH_TTY, env.SSH_CONNECTION, env.SSH_CLIENT];
+  return sshVars.some((v) => v !== undefined && v !== "");
+};
+
 export const isInteractive = (options?: InteractivityOptions): boolean => {
   const stdin = options?.stdin ?? process.stdin;
   const stdout = options?.stdout ?? process.stdout;
