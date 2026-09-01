@@ -56,6 +56,11 @@ export const parseDownloadSpec = (input: string): ParseSpecResult => {
 // resolveUnit — GET /units/<type>/<name>
 // ---------------------------------------------------------------------------
 
+export type CloneInfo = {
+  url: string;
+  paths?: string[];
+};
+
 export type UnitDetail = {
   path: string;
   type: UnitType;
@@ -63,6 +68,7 @@ export type UnitDetail = {
   state: string;
   versions: string[];
   description?: string;
+  clone?: CloneInfo;
 };
 
 export type ResolveFailureCode =
@@ -75,6 +81,7 @@ export type ResolveResult =
       type: UnitType;
       version: string;
       versions: string[];
+      clone?: CloneInfo;
     }
   | { ok: false; code: ResolveFailureCode; message: string; suggestions: string[] };
 
@@ -117,6 +124,7 @@ export const resolveUnit = async (
         state: string;
         versions: string[];
         description?: string;
+        clone?: { url: string; paths?: string[] };
       }
     | undefined;
   let firstHttpError: { status: number; url: string } | undefined;
@@ -156,6 +164,7 @@ export const resolveUnit = async (
         state: string;
         versions: string[];
         description?: string;
+        clone?: { url: string; paths?: string[] };
       };
     };
     if (envelope.unit) {
@@ -201,6 +210,7 @@ export const resolveUnit = async (
     type: unitData.type as UnitType,
     version: resolvedVersion,
     versions: allVersions,
+    clone: unitData.clone,
   };
 };
 
@@ -220,7 +230,14 @@ export type SearchHit = {
 export type SearchFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR";
 
 export type SearchResult =
-  | { ok: true; hits: SearchHit[]; query: string; truncated: boolean }
+  | {
+      ok: true;
+      hits: SearchHit[];
+      query: string;
+      truncated: boolean;
+      commit?: string;
+      highlight?: string;
+    }
   | { ok: false; code: SearchFailureCode; message: string };
 
 export type SearchOptions = {
@@ -286,6 +303,7 @@ export const searchUnits = async (
   }
 
   const envelope = body as {
+    commit?: string;
     results: Array<{
       path: string;
       type: string;
@@ -296,6 +314,7 @@ export const searchUnits = async (
       excerpt?: string | null;
     }>;
     truncated: boolean;
+    highlight?: string;
   };
 
   let hits: SearchHit[] = (envelope.results ?? []).map((r) => ({
@@ -320,6 +339,8 @@ export const searchUnits = async (
     hits,
     query: options.query,
     truncated: envelope.truncated ?? false,
+    commit: envelope.commit,
+    highlight: envelope.highlight,
   };
 };
 

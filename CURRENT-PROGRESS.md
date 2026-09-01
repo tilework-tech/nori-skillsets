@@ -237,3 +237,34 @@ Implemented APPLICATION-SPEC Section 14: updated the logout command to call the 
 
 - The `POST /api/auth/logout` endpoint does not exist on the registrar-v2 server yet. The client is coded against the spec, same as the archive endpoint pattern.
 - All APPLICATION-SPEC sections (1-14) are now implemented.
+
+## Completed: Spec Gap Fixes (2026-09-01)
+
+Closed 3 gaps between APPLICATION-SPEC and implementation.
+
+### Changes
+
+**1. Clone/Promote repo URL discovery from registrar**
+
+- `src/commands/clone.ts` — When `credentials.repo` is absent, calls `resolveUnit` to get `clone.url` from the registrar. Added `NOT_LOGGED_IN` failure code and `fetcher?: Fetcher` parameter.
+- `src/commands/promote.ts` — Same pattern as clone, queries with `options.skillset`.
+- `src/core/registrar.ts` — Added `CloneInfo` type, `clone?: CloneInfo` to `UnitDetail` and `ResolveResult`. `resolveUnit` now parses and returns the `clone` field.
+
+**2. Download server-side dependency resolution**
+
+- `src/commands/download.ts` — Replaced client-side BFS (readDependencies, readLockfile, DepQueue, Lockfile) with server-side resolution via `fetchUnitDeps` (GET /units/<type>/<name>/deps). New `materializeDeps` function and `depKindDir` helper. Graceful degradation when /deps endpoint fails.
+
+**3. Search response commit/highlight fields**
+
+- `src/core/registrar.ts` — `searchUnits` now parses and returns `commit` and `highlight` from the search response envelope. Added these optional fields to `SearchResult`.
+
+### Tests
+
+- `src/core/registrar.test.ts` — 5 new tests (clone info, search commit/highlight)
+- `src/commands/clone.test.ts` — 4 new tests (repo URL discovery)
+- `src/commands/download.test.ts` — 3 new tests + 7 updated tests (server-side deps)
+
+### Totals
+
+- 12 new tests added (1367 → 1379 total), all passing
+- TypeScript clean, ESLint clean, Prettier clean

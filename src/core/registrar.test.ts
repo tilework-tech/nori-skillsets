@@ -286,6 +286,37 @@ describe("resolveUnit", () => {
       expect(result.code).toBe("NETWORK_ERROR");
     }
   });
+
+  test("returns clone info when unit detail includes a clone field", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubFetcher({
+      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"], {
+        clone: { url: "https://github.com/org/repo.git", paths: ["skillsets/my-skillset"] },
+      }),
+    });
+
+    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.clone).toEqual({
+        url: "https://github.com/org/repo.git",
+        paths: ["skillsets/my-skillset"],
+      });
+    }
+  });
+
+  test("clone is undefined when unit detail has no clone field", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubFetcher({
+      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+    });
+
+    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.clone).toBeUndefined();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -464,6 +495,64 @@ describe("searchUnits", () => {
 
     await searchUnits({ query: "test" }, tmp.env, fetcher);
     expect(capturedUrl).toMatch(/^https:\/\/custom\.registry\.dev/);
+  });
+
+  test("returns commit from server response", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubFetcher({
+      "/search": {
+        commit: "def456",
+        results: [
+          {
+            path: "skillsets/alpha",
+            type: "skillset",
+            name: "alpha",
+            state: "published",
+            versions: ["1.0.0"],
+            description: "a skillset",
+          },
+        ],
+        truncated: false,
+      },
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.commit).toBe("def456");
+    }
+  });
+
+  test("returns highlight from server response", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubFetcher({
+      "/search": {
+        commit: "abc123",
+        results: [],
+        truncated: false,
+        highlight: "match",
+      },
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.highlight).toBe("match");
+    }
+  });
+
+  test("commit and highlight are undefined when server omits them", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    const fetcher = stubFetcher({
+      "/search": { results: [], truncated: false },
+    });
+
+    const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.commit).toBeUndefined();
+      expect(result.highlight).toBeUndefined();
+    }
   });
 });
 

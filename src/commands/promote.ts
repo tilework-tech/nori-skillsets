@@ -13,9 +13,10 @@ import {
 } from "../core/git.js";
 import { validateUnitName } from "../core/names.js";
 import { readSkillset, type ReadSkillsetFailureCode, type SkillsetUnit } from "../core/skillset.js";
+import { resolveUnit, type Fetcher } from "../core/registrar.js";
 
 export type PromoteFailureCode =
-  ReadSkillsetFailureCode | "UNIT_NOT_FOUND" | "NO_REPO" | "GIT_ERROR";
+  ReadSkillsetFailureCode | "UNIT_NOT_FOUND" | "NO_REPO" | "NOT_LOGGED_IN" | "GIT_ERROR";
 
 export type PromoteSuccess = {
   ok: true;
@@ -80,6 +81,7 @@ export const promoteUnit = async (
   options: PromoteOptions,
   env: NodeJS.ProcessEnv = process.env,
   runner: GitRunner = systemGit,
+  fetcher?: Fetcher,
 ): Promise<PromoteResult> => {
   const skillsetProblems = validateUnitName(options.skillset);
   if (skillsetProblems.length > 0) {
@@ -120,10 +122,23 @@ export const promoteUnit = async (
   }
 
   const credentials = await resolveCredentials(env);
-  if (!credentials.repo) {
+  let repoUrl = credentials.repo;
+
+  if (!repoUrl && credentials.registrar && credentials.token) {
+    const resolution = await resolveUnit(
+      { name: options.skillset, version: undefined },
+      env,
+      fetcher,
+    );
+    if (resolution.ok && resolution.clone?.url) {
+      repoUrl = resolution.clone.url;
+    }
+  }
+
+  if (!repoUrl) {
     return fail(
       "NO_REPO",
-      "no repo URL configured — run `nori-skillsets login --repo <url>` or set NORI_REPO",
+      "no repo URL — set NORI_REPO or ensure the registrar has a clone URL for this unit",
       false,
     );
   }
@@ -133,7 +148,7 @@ export const promoteUnit = async (
 
   try {
     const cloneResult = await cloneSparse({
-      repoUrl: credentials.repo,
+      repoUrl,
       dest: tmpCheckout,
       paths: [`skillsets/${options.skillset}`, `${found.targetDir}/${options.unit}`],
       token: credentials.token,

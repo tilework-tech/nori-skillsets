@@ -5,7 +5,13 @@ import type { UnitType } from "../core/manifest.js";
 import { readJsonFile } from "../core/fsutil.js";
 import { skillsetDir, skillsetsDir } from "../core/paths.js";
 import { extractTarball } from "../core/archive.js";
-import { parseDownloadSpec, resolveUnit, fetchArchive, type Fetcher } from "../core/registrar.js";
+import {
+  parseDownloadSpec,
+  resolveUnit,
+  fetchArchive,
+  fetchUnitDeps,
+  type Fetcher,
+} from "../core/registrar.js";
 
 export type DownloadFailureCode =
   | "NOT_LOGGED_IN"
@@ -153,7 +159,7 @@ export const downloadUnit = async (
   const result = await downloadToCache(options.spec, env, fetcher);
   if (!result.ok || result.skipped) return result;
 
-  const depResult = await materializeDeps(result.dir, env, fetcher);
+  const depResult = await materializeDeps(result.type, result.name, result.dir, env, fetcher);
 
   return {
     ...result,
@@ -162,95 +168,56 @@ export const downloadUnit = async (
 };
 
 // ---------------------------------------------------------------------------
-// Dependency materialization
+// Dependency materialization (server-side resolution via /deps endpoint)
 // ---------------------------------------------------------------------------
 
-type DepQueue = {
-  name: string;
-  version: string;
-  kind: "skills" | "subagents";
-};
-
-const readDependencies = async (
-  dir: string,
-): Promise<{ skills?: Record<string, string>; subagents?: Record<string, string> } | undefined> => {
-  const result = await readJsonFile(path.join(dir, "nori.json"));
-  if (result.status !== "ok") return undefined;
-  const manifest = result.value as Record<string, unknown>;
-  return manifest.dependencies as
-    { skills?: Record<string, string>; subagents?: Record<string, string> } | undefined;
-};
-
-type Lockfile = {
-  lockfileVersion: number;
-  resolved?: Record<string, { version: string; sha?: string }>;
-};
-
-const readLockfile = async (dir: string): Promise<Lockfile | undefined> => {
-  const result = await readJsonFile(path.join(dir, "nori.lock"));
-  if (result.status !== "ok") return undefined;
-  return result.value as Lockfile;
+const depKindDir = (type: string): "skills" | "subagents" | undefined => {
+  if (type === "skill") return "skills";
+  if (type === "subagent") return "subagents";
+  return undefined;
 };
 
 const materializeDeps = async (
+  rootType: UnitType,
+  rootName: string,
   rootDir: string,
   env: NodeJS.ProcessEnv,
   fetcher?: Fetcher,
 ): Promise<{ deps: DepRecord[]; problems: DepProblem[] } | undefined> => {
-  const rootDeps = await readDependencies(rootDir);
-  if (!rootDeps) return undefined;
+  const depsResult = await fetchUnitDeps(rootType, rootName, env, fetcher);
+  if (!depsResult.ok) return undefined;
 
-  const hasSkills = rootDeps.skills && Object.keys(rootDeps.skills).length > 0;
-  const hasSubagents = rootDeps.subagents && Object.keys(rootDeps.subagents).length > 0;
-  if (!hasSkills && !hasSubagents) return undefined;
-
-  const lockfile = await readLockfile(rootDir);
+  const entries = depsResult.dependencies.filter((d) => d.type != null && d.name != null);
+  if (entries.length === 0) return undefined;
 
   const deps: DepRecord[] = [];
   const problems: DepProblem[] = [];
   const visited = new Set<string>();
 
-  const queue: DepQueue[] = [];
-
-  const enqueue = (
-    floors: Record<string, string>,
-    kind: "skills" | "subagents",
-    lock?: Lockfile,
-  ) => {
-    for (const [name, floor] of Object.entries(floors)) {
-      const lockKey = `${kind}/${name}`;
-      const lockedVersion = lock?.resolved?.[lockKey]?.version;
-      queue.push({ name, version: lockedVersion ?? floor, kind });
-    }
-  };
-
-  if (rootDeps.skills) enqueue(rootDeps.skills, "skills", lockfile);
-  if (rootDeps.subagents) enqueue(rootDeps.subagents, "subagents", lockfile);
-
-  while (queue.length > 0) {
-    const item = queue.shift()!;
-    const key = `${item.kind}/${item.name}@${item.version}`;
+  for (const entry of entries) {
+    const name = entry.name!;
+    const type = entry.type!;
+    const version = entry.version ?? entry.floor ?? "latest";
+    const key = `${type}/${name}@${version}`;
     if (visited.has(key)) continue;
     visited.add(key);
 
-    const depResult = await downloadToCache(`${item.name}@${item.version}`, env, fetcher);
+    const spec = version === "latest" ? name : `${name}@${version}`;
+    const depResult = await downloadToCache(spec, env, fetcher);
 
     if (!depResult.ok) {
-      problems.push({ name: item.name, message: depResult.message });
+      problems.push({ name, message: depResult.message });
       continue;
     }
 
-    const depType: UnitType = item.kind === "skills" ? "skill" : "subagent";
-    deps.push({ name: item.name, version: depResult.version, type: depType });
+    const depType = depResult.type;
+    deps.push({ name, version: depResult.version, type: depType });
 
-    const targetDir = path.join(rootDir, item.kind, item.name);
-    await fs.mkdir(path.dirname(targetDir), { recursive: true });
-    await fs.cp(depResult.dir, targetDir, { recursive: true });
-
-    const transitiveDeps = await readDependencies(depResult.dir);
-    if (transitiveDeps) {
-      if (transitiveDeps.skills) enqueue(transitiveDeps.skills, "skills");
-      if (transitiveDeps.subagents) enqueue(transitiveDeps.subagents, "subagents");
+    const kindDir = depKindDir(type);
+    if (kindDir) {
+      const targetDir = path.join(rootDir, kindDir, name);
+      await fs.mkdir(path.dirname(targetDir), { recursive: true });
+      await fs.cp(depResult.dir, targetDir, { recursive: true });
     }
   }
 

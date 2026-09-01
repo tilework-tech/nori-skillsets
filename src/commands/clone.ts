@@ -8,9 +8,15 @@ import { cloneSparse, sparseCheckoutAdd, type GitRunner, systemGit } from "../co
 import { readJsonFile } from "../core/fsutil.js";
 import { validateUnitName } from "../core/names.js";
 import { skillsetDir, skillsetsDir } from "../core/paths.js";
+import { resolveUnit, type Fetcher } from "../core/registrar.js";
 
 export type CloneFailureCode =
-  "NO_REPO" | "INVALID_NAME" | "GIT_ERROR" | "UNIT_NOT_FOUND" | "DESTINATION_EXISTS";
+  | "NO_REPO"
+  | "NOT_LOGGED_IN"
+  | "INVALID_NAME"
+  | "GIT_ERROR"
+  | "UNIT_NOT_FOUND"
+  | "DESTINATION_EXISTS";
 
 export type CloneSuccess = {
   ok: true;
@@ -108,6 +114,7 @@ export const cloneUnit = async (
   options: CloneOptions,
   env: NodeJS.ProcessEnv = process.env,
   runner: GitRunner = systemGit,
+  fetcher?: Fetcher,
 ): Promise<CloneResult> => {
   const nameProblems = validateUnitName(options.name);
   if (nameProblems.length > 0) {
@@ -119,10 +126,19 @@ export const cloneUnit = async (
   }
 
   const credentials = await resolveCredentials(env);
-  if (!credentials.repo) {
+  let repoUrl = credentials.repo;
+
+  if (!repoUrl && credentials.registrar && credentials.token) {
+    const resolution = await resolveUnit({ name: options.name, version: undefined }, env, fetcher);
+    if (resolution.ok && resolution.clone?.url) {
+      repoUrl = resolution.clone.url;
+    }
+  }
+
+  if (!repoUrl) {
     return fail(
       "NO_REPO",
-      "no repo URL configured — run `nori-skillsets login --repo <url>` or set NORI_REPO",
+      "no repo URL — set NORI_REPO or ensure the registrar has a clone URL for this unit",
       false,
     );
   }
@@ -146,7 +162,7 @@ export const cloneUnit = async (
     const initialPaths = UNIT_TYPE_DIRS.map((e) => `${e.dir}/${options.name}`);
 
     const cloneResult = await cloneSparse({
-      repoUrl: credentials.repo,
+      repoUrl,
       dest: tmpCheckout,
       paths: initialPaths,
       token: credentials.token,
