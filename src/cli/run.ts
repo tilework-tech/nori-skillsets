@@ -10,10 +10,12 @@ import { SHELLS, completionScript } from "../commands/completion.js";
 import {
   configAdd,
   configGet,
+  configInteractive,
   configList,
   configRemove,
   configSet,
   configUnset,
+  type ConfigInteractiveResult,
   type ConfigWriteResult,
   type ConfigFailure,
 } from "../commands/config.js";
@@ -764,6 +766,28 @@ const configWrite = (result: ConfigWriteResult): Outcome =>
       }
     : configFailure(result);
 
+const configInteractiveOutcome = (result: ConfigInteractiveResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: result.code === "CANCELLED" ? EXIT_OK : EXIT_FAILED,
+    };
+  }
+  return {
+    ok: true,
+    lines: result.entries.map((entry) => `${entry.key}=${entry.value.join(",")}`),
+    data: {
+      entries: Object.fromEntries(
+        result.entries.map((entry) => [entry.key, { value: entry.value, isSet: entry.isSet }]),
+      ),
+      changed: result.changed,
+      path: result.path,
+    },
+  };
+};
+
 const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) => void): void => {
   const keys = CONFIG_KEYS.join(", ");
   const config = program
@@ -1424,6 +1448,16 @@ export const run = async (argv: Array<string>, io: Io): Promise<number> => {
     }
     if (USAGE_ERROR_CODES.has(err.code)) {
       exitCode = reportUsageError(err, io, wantsJson, buffered, commandNames, helpInvocation);
+    } else if (
+      reached.name() === "config" &&
+      isInteractive({
+        nonInteractiveFlag: program.opts().nonInteractive === true,
+        env: io.env,
+      })
+    ) {
+      wantsJson = resolveWantsJson(program);
+      outcome = configInteractiveOutcome(await configInteractive(io.env));
+      exitCode = reportOutcome(outcome, io, wantsJson);
     } else {
       exitCode = reportMissingCommand(io, wantsJson, buffered, commandNames, helpInvocation);
     }

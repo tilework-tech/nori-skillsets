@@ -243,4 +243,62 @@ From v1: Desktop client ID (with secret) for localhost, Web Application client I
 - Fetcher DI: `(url: string, init?: RequestInit) => Promise<Response>`
 - Tests use `makeTmpHome()` + mock fetcher + `beforeEach/afterEach`
 - CLI wiring: action maps result to `Outcome` via `*Outcome` helper
-- `--non-interactive` flag declared on root program but not yet threaded to any command
+- `--non-interactive` flag declared on root program, threaded to login command via `isInteractive()`
+
+---
+
+# Research Notes — Config Command Interactive Mode (Section 13)
+
+## Current State
+
+The config command has five subcommands (`get`, `set`, `add`, `remove`, `unset`) plus `list`. All are flag-driven with no interactive prompts. The only config key is `agents` (allowed: claude, codex, cursor; default: claude).
+
+## V1 Config Interactive Pattern
+
+The v1 config has a 5-step interactive flow (agents multiselect, install dir, redownload toggle, status line toggle, default org). V2 only has the `agents` key, so the interactive flow is simpler.
+
+V1 post-save prompts ("Install for new agents?" / "Remove config for removed agents?") depend on v1-only infrastructure (AgentRegistry, installMain, removeSkillset) that does not exist in v2. These prompts are omitted.
+
+## Design Decisions
+
+### Interactive Flow
+
+When `sks config` is run interactively with no subcommand:
+
+1. `intro("Configure Nori Skillsets")`
+2. Load current config to get current agents selection
+3. `multiselect()` — "Which agents do you want to use?" with current agents pre-selected, all AGENT_NAMES as options, `required: true`
+4. Save selected agents via `configSet`
+5. `outro()` with confirmation message
+
+### DI Pattern
+
+Follow login.ts pattern:
+
+- `ConfigInteractiveDeps` type with optional `prompter` field
+- Default prompter uses `@clack/prompts` via dynamic import
+- Tests inject a mock prompter that returns predetermined values
+- This allows testing the interactive flow without mocking modules
+
+### CLI Wiring
+
+The `config` parent command needs a default action for when no subcommand is given:
+
+- If interactive: run the interactive flow
+- If non-interactive with no subcommand: show help (same as current behavior)
+
+Commander supports this via `.action()` on the parent command.
+
+### Result Types
+
+Reuse existing `ConfigWriteResult` — the interactive flow ultimately calls `configSet` and returns its result.
+
+Add `"CANCELLED"` to the failure codes for when the user presses Ctrl+C during prompts.
+
+## @clack/prompts Usage
+
+- `multiselect({ message, options, initialValues, required })` — returns array of selected values or cancel symbol
+- `isCancel(value)` — check after every prompt
+- `cancel(message)` — styled cancel message
+- `intro(message)` / `outro(message)` — session bookends
+- Dynamic import: `const prompts = await import("@clack/prompts")`

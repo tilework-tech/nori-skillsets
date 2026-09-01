@@ -152,3 +152,38 @@ Implemented APPLICATION-SPEC Section 12: complete rewrite of the login command t
 
 - 37 new tests added (1312 → 1349 total), all passing
 - TypeScript clean, ESLint clean, Prettier clean
+
+## Completed: Config Command Interactive Mode (2026-09-01)
+
+Implemented APPLICATION-SPEC Section 13: added interactive clack prompts to the config command. When `sks config` is run interactively with no subcommand, it presents a multiselect of agents and saves the selection.
+
+### Changes
+
+**src/commands/config.ts** — Added interactive flow
+
+- Added `ConfigInteractiveDeps` type with optional `selectAgents` callback for DI/testing
+- Added `ConfigInteractiveResult` discriminated union type
+- Added `defaultSelectAgents` — wraps `@clack/prompts` `multiselect()` with intro/outro
+- Added `configInteractive(env, deps?)` — loads config, runs agent selection, saves via `configSet`
+- No-change detection: if selection matches current config, returns `changed: false` without writing
+- Cancel handling: returns `{ ok: false, code: "CANCELLED" }`
+
+**src/cli/run.ts** — Wired interactive config into CLI
+
+- Added `configInteractiveOutcome` mapper (ConfigInteractiveResult → Outcome)
+- Modified catch block in `run()`: when `reached.name() === "config"` and `isInteractive()`, runs `configInteractive` instead of `reportMissingCommand`
+- Non-interactive mode with no subcommand preserves existing behavior (exit 2, "expected one of...")
+
+**src/commands/config.test.ts** — 7 new tests
+
+- Saves selected agents to config file
+- Returns CANCELLED on user cancel
+- No write when selection matches current config
+- No write when selection matches default agents
+- Passes current agents to prompter
+- Passes all known agent names to prompter
+- Propagates config load failures without calling prompter
+
+### What remains from the APPLICATION-SPEC
+
+- Section 14: Update logout command (call registrar logout endpoint, clear Firebase state)
