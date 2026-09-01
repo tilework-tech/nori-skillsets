@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  # Lint, test and build. The matrix tracks what the *dev toolchain* supports: vite requires
+  # ^20.19.0 || >=22.12.0, which is a higher floor than the published package's own.
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20.19", "22"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # `npm ci` triggers the `prepare` script, which builds; `--ignore-scripts` keeps install
+      # and build as separate, separately-attributable steps.
+      - run: npm ci --ignore-scripts
+
+      # The completion tests run the generated scripts under the shells they were generated for,
+      # and fail rather than skip when one is absent. v1's zsh script was never once syntax-checked
+      # because its only zsh test skipped itself into permanent green.
+      - name: Install the shells the completion tests execute
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          bash --version | head -1
+          zsh --version
+
+      - run: npm run lint
+
+      - run: npm test
+
+      - run: npm run build
+
+      - name: Check the published tarball carries no tests
+        run: |
+          leaked=$(npm pack --dry-run --json | grep -E '"path": "dist/(testing|.*\.test\.)' || true)
+          if [ -n "$leaked" ]; then
+            echo "Test files would be published:"
+            echo "$leaked"
+            exit 1
+          fi
+
+      # `tsc` copies no markdown into `dist/`, and a nested ignore file under a directory listed in
+      # `files` silently overrides it — so the only honest check is against the packed result. Every
+      # compile reads this asset; an install without it degrades in every folder on the machine.
+      - name: Check the published tarball carries the bundled meta-skill
+        run: |
+          npm pack --dry-run --json > /tmp/pack.json
+          node -e '
+            const packed = require("/tmp/pack.json")[0].files.map((f) => f.path);
+            const wanted = "assets/meta-skill/SKILL.md";
+            if (!packed.includes(wanted)) {
+              console.error(`${wanted} would not be published. Packed assets: ` +
+                JSON.stringify(packed.filter((p) => p.startsWith("assets/"))));
+              process.exit(1);
+            }
+          '
+
+  # The dev toolchain cannot run on the engines floor, so the floor is verified against the
+  # artifact instead — which is the only thing `engines` actually constrains. Node 20.10 is where
+  # fs.writeFile's `flush` option stops being silently ignored, which the atomic write depends on.
+  engines-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .github/engines-floor
+
+      - name: Verify the declared floor matches package.json engines
+        run: |
+          declared=$(node -p "require('./package.json').engines.node.replace(/^>=/, '')")
+          pinned=$(tr -d ' \n' < .github/engines-floor)
+          if [ "$declared" != "$pinned" ]; then
+            echo "engines is '$declared' but .github/engines-floor pins '$pinned'; keep them in step."
+            exit 1
+          fi
+
+      - name: Run the built CLI on the oldest supported Node
+        run: |
+          set -e
+          export NORI_HOME="$(mktemp -d)"
+          node --version
+          node dist/cli/bin.js --version
+          node dist/cli/bin.js new smoke-unit --description "ci smoke"
+          node dist/cli/bin.js list --json | tee /tmp/list.json
+          grep -q '"name":"smoke-unit"' /tmp/list.json
+          # The atomic write is the reason for this floor, so prove the manifest really landed.
+          test -f "$NORI_HOME/skillsets/smoke-unit/nori.json"
+          # The one output of this CLI that another program executes, so parse it with that program.
+          node dist/cli/bin.js completion bash | bash -n /dev/stdin
