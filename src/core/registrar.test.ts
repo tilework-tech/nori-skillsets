@@ -8,7 +8,6 @@ import {
   submitToRegistrar,
   fetchArchive,
   fetchUnitDeps,
-  fetchTarball,
   type Fetcher,
 } from "./registrar.js";
 import { saveCredentials } from "./credentials.js";
@@ -998,78 +997,5 @@ describe("fetchUnitDeps", () => {
 
     await fetchUnitDeps("skillset", "my-skillset", tmp.env, fetcher);
     expect(capturedHeaders?.get("authorization")).toBe("Bearer my-secret");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// fetchTarball (unchanged)
-// ---------------------------------------------------------------------------
-
-describe("fetchTarball", () => {
-  test("returns the buffer on a 200 response", async () => {
-    const body = Buffer.from("tarball-content");
-    const fetcher: Fetcher = async () => new Response(body, { status: 200 });
-
-    const result = await fetchTarball(
-      "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-      "tok",
-      fetcher,
-    );
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(Buffer.from(result.buffer).toString()).toBe("tarball-content");
-    }
-  });
-
-  test("returns HTTP_ERROR on non-200 response", async () => {
-    const fetcher: Fetcher = async () => new Response("gone", { status: 410 });
-
-    const result = await fetchTarball(
-      "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-      "tok",
-      fetcher,
-    );
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("HTTP_ERROR");
-    }
-  });
-
-  test("returns NETWORK_ERROR when fetch throws", async () => {
-    const fetcher: Fetcher = async () => {
-      throw new Error("dns failed");
-    };
-
-    const result = await fetchTarball(
-      "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-      "tok",
-      fetcher,
-    );
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("NETWORK_ERROR");
-    }
-  });
-
-  test("sends Authorization header when token is provided", async () => {
-    let capturedHeaders: Headers | undefined;
-    const fetcher: Fetcher = async (_url, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(Buffer.from("content"), { status: 200 });
-    };
-
-    await fetchTarball("https://noriskillsets.dev/tarball/my-skillset/1.0.0", "my-token", fetcher);
-    expect(capturedHeaders?.get("authorization")).toBe("Bearer my-token");
-  });
-
-  test("omits Authorization header when token is undefined", async () => {
-    let capturedHeaders: Headers | undefined;
-    const fetcher: Fetcher = async (_url, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(Buffer.from("content"), { status: 200 });
-    };
-
-    await fetchTarball("https://noriskillsets.dev/tarball/my-skillset/1.0.0", undefined, fetcher);
-    expect(capturedHeaders?.has("authorization")).toBe(false);
   });
 });

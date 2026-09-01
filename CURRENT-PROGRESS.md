@@ -1,5 +1,30 @@
 # Current Progress
 
+## Completed: Dead Code Cleanup — fetchTarball (2026-09-01)
+
+Removed the unused `fetchTarball` function and `FetchTarballResult` type from `src/core/registrar.ts`. The download command was rewritten in an earlier commit to use `fetchArchive` (server-specific authenticated endpoint), making `fetchTarball` (generic URL→buffer fetch) dead code.
+
+### Changes
+
+**src/core/registrar.ts** — Removed dead code
+
+- Deleted `FetchTarballResult` type and `fetchTarball` function (~50 lines)
+- No production code imported or called this function
+
+**src/core/registrar.test.ts** — Removed dead tests
+
+- Removed `fetchTarball` import
+- Removed `describe("fetchTarball")` block (5 tests)
+
+**src/core/docs.md** — Updated documentation
+
+- Removed two stale references to the deleted `fetchTarball` function
+
+### Totals
+
+- 5 tests removed (1379 → 1374 total), all passing
+- TypeScript clean, ESLint clean, Prettier clean
+
 ## Completed: Registrar API Client Rewrite (2026-09-01)
 
 Rewrote the CLI client to align with the registrar-v2 server's actual API.
