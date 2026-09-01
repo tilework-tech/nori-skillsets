@@ -400,6 +400,7 @@ Every other outcome function in `run.ts` surfaces all success fields in `data`. 
 - `notes`: human-readable summary for stderr
 
 Following `gh pr create` convention and the codebase pattern, the PR URL should be:
+
 - The primary `lines` value (most actionable for piping to `open` or `gh pr view`)
 - Included in `data` as `pullRequest: { number, url }`
 - Mentioned in `notes` for human-readable output
