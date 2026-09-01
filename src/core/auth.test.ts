@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { checkAccess, exchangeSession, fetchAuthConfig } from "./auth.js";
+import { checkAccess, exchangeSession, fetchAuthConfig, revokeSession } from "./auth.js";
 import type { Fetcher } from "./registrar.js";
 
 const REGISTRAR = "https://r.example.com";
@@ -140,6 +140,47 @@ describe("checkAccess", () => {
 
   test("returns NETWORK_ERROR on fetch failure", async () => {
     const result = await checkAccess(REGISTRAR, "tok", networkError());
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+});
+
+describe("revokeSession", () => {
+  test("sends a Bearer token via POST and returns ok on success", async () => {
+    let capturedUrl: string | undefined;
+    let capturedMethod: string | undefined;
+    let capturedAuth: string | undefined;
+    const fetcher: Fetcher = async (url, init) => {
+      capturedUrl = url;
+      capturedMethod = init?.method;
+      capturedAuth = (init?.headers as Record<string, string>)?.authorization;
+      return jsonResponse({ ok: true });
+    };
+
+    const result = await revokeSession(REGISTRAR, "my-token", fetcher);
+
+    expect(capturedUrl).toBe(`${REGISTRAR}/api/auth/logout`);
+    expect(capturedMethod).toBe("POST");
+    expect(capturedAuth).toBe("Bearer my-token");
+    expect(result.ok).toBe(true);
+  });
+
+  test("returns AUTH_FAILED on 401", async () => {
+    const fetcher: Fetcher = async () => jsonResponse({ error: "unauthorized" }, 401);
+
+    const result = await revokeSession(REGISTRAR, "bad-token", fetcher);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("AUTH_FAILED");
+    }
+  });
+
+  test("returns NETWORK_ERROR on fetch failure", async () => {
+    const result = await revokeSession(REGISTRAR, "tok", networkError());
 
     expect(result.ok).toBe(false);
     if (!result.ok) {

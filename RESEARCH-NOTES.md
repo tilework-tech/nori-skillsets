@@ -302,3 +302,80 @@ Add `"CANCELLED"` to the failure codes for when the user presses Ctrl+C during p
 - `cancel(message)` — styled cancel message
 - `intro(message)` / `outro(message)` — session bookends
 - Dynamic import: `const prompts = await import("@clack/prompts")`
+
+---
+
+# Research Notes — Logout Command Update (Section 14)
+
+## Current State
+
+`src/commands/logout.ts` is 10 lines: calls `clearCredentials(env)` which deletes `~/.nori/credentials.json`. Returns `{ ok: true, path: string }`. Always succeeds. No server call, no Firebase cleanup.
+
+## Spec Requirements
+
+1. Call registrar logout endpoint (if a session exists) to revoke server-side session
+2. Clear any cached Firebase state
+
+## Server-Side Logout
+
+The registrar-v2 has `POST /logout` (cookie-based, returns 302 redirect) for the web UI. There is **no** `POST /api/auth/logout` or `DELETE /api/auth/session` API endpoint for Bearer-token-based CLI logout.
+
+Precedent: the archive endpoint (`GET /units/<type>/<name>/archive`) also doesn't exist on the server. The client was coded against the spec anyway, accepting that it will 404 until the server catches up. Same approach for `POST /api/auth/logout`.
+
+## Firebase Cleanup
+
+`firebase.ts` has module-level singletons: `cachedApp: FirebaseApp | undefined` and `cachedAuth: Auth | undefined`. Uses `inMemoryPersistence` — no disk persistence. State only lives in process memory.
+
+To clear:
+```typescript
+import { signOut } from "firebase/auth";
+import { deleteApp } from "firebase/app";
+
+await signOut(cachedAuth);
+await deleteApp(cachedApp);
+cachedApp = undefined;
+cachedAuth = undefined;
+```
+
+`signOut` and `deleteApp` both return `Promise<void>`. `deleteApp` renders the app unusable and frees resources. In a CLI that exits soon after, clearing the singletons is sufficient.
+
+## Architecture Decision
+
+The logout function needs the registrar URL and token to call the revocation endpoint. It must load credentials **before** deleting them.
+
+Sequence:
+1. Load credentials (get registrar + token)
+2. If credentials exist: best-effort `POST /api/auth/logout` with Bearer token
+3. Clear Firebase singletons (non-fatal — may not have been initialized)
+4. Delete credentials file
+
+Best-effort means: network errors, 404s, auth failures are all silently absorbed. The user should always be able to log out locally even if the server is unreachable.
+
+## DI Pattern
+
+Follow login.ts pattern with a `LogoutDeps` type:
+- `revokeSession`: function to call the server logout (default: real HTTP call)
+- `clearFirebase`: function to clear Firebase state (default: real cleanup)
+- `fetcher`: Fetcher for HTTP calls
+
+Tests inject mock deps that track calls without real Firebase/HTTP.
+
+## Result Type
+
+Keep `LogoutResult = { ok: true; path: string }` unchanged. The logout always succeeds from the user's perspective. No need to surface whether session revocation worked — it's best-effort.
+
+## Files to Modify
+
+- `src/core/auth.ts` — add `revokeSession(registrar, token, fetcher)` function
+- `src/core/auth.test.ts` — add tests for `revokeSession`
+- `src/core/firebase.ts` — add `clearFirebase()` function
+- `src/commands/logout.ts` — update to call revocation + Firebase cleanup before credential deletion
+- `src/commands/logout.test.ts` — update tests for new behavior
+- `src/cli/run.ts` — minimal change if any (pass fetcher or deps)
+- `src/cli/run.test.ts` — may need minor updates
+
+## Testing Patterns
+
+- Auth functions: mock Fetcher, verify URL/method/headers, test success/failure paths
+- Firebase cleanup: `clearFirebase` exports the function; tests call it and verify singletons are reset
+- Logout command: inject mock `revokeSession` + `clearFirebase` via deps object. Verify call order, verify credentials cleared even on revocation failure.

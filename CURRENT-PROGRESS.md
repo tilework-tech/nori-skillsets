@@ -186,4 +186,54 @@ Implemented APPLICATION-SPEC Section 13: added interactive clack prompts to the 
 
 ### What remains from the APPLICATION-SPEC
 
-- Section 14: Update logout command (call registrar logout endpoint, clear Firebase state)
+- None — all sections complete.
+
+## Completed: Logout Command Update (2026-09-01)
+
+Implemented APPLICATION-SPEC Section 14: updated the logout command to call the registrar's logout endpoint and clear cached Firebase state before deleting local credentials.
+
+### Changes
+
+**src/core/auth.ts** — Added `revokeSession` function
+
+- Calls `POST /api/auth/logout` with Bearer token auth
+- Returns discriminated union: `{ ok: true }` or `{ ok: false, code, message }`
+- Handles NETWORK_ERROR and AUTH_FAILED cases
+- Follows same pattern as `exchangeSession` and `checkAccess`
+
+**src/core/firebase.ts** — Added `clearFirebase` function
+
+- Calls `signOut(cachedAuth)` then `deleteApp(cachedApp)`
+- Resets module-level singletons (`cachedApp`, `cachedAuth`) to `undefined`
+- No-op when Firebase was never initialized
+- Added imports: `signOut` from `firebase/auth`, `deleteApp` from `firebase/app`
+
+**src/commands/logout.ts** — Updated logout with session revocation and Firebase cleanup
+
+- Added `LogoutDeps` type with DI seams for `revokeSession` and `clearFirebase`
+- Before clearing credentials: loads them via `resolveCredentials` to get registrar URL and token
+- If registrar and token present: best-effort call to `revokeSession` (errors caught)
+- Best-effort call to `clearFirebase` (errors caught)
+- Always clears credentials and returns `{ ok: true, path }` — logout never fails
+- `LogoutResult` type unchanged — backward compatible
+
+**Test files** — 12 new tests
+
+- src/core/auth.test.ts: 3 tests for `revokeSession` (success, AUTH_FAILED, NETWORK_ERROR)
+- src/commands/logout.test.ts: expanded from 3 to 12 tests (revocation calls, Firebase cleanup, error resilience, edge cases with missing credentials)
+
+**Documentation** — Updated 3 docs.md files
+
+- src/core/docs.md: added `revokeSession` and `clearFirebase` to module descriptions
+- src/commands/docs.md: updated logout description with three-step flow and DI pattern
+- src/docs.md: updated login/logout description
+
+### Totals
+
+- 12 new tests added (1355 → 1367 total), all passing
+- TypeScript clean, ESLint clean, Prettier clean
+
+### Notes
+
+- The `POST /api/auth/logout` endpoint does not exist on the registrar-v2 server yet. The client is coded against the spec, same as the archive endpoint pattern.
+- All APPLICATION-SPEC sections (1-14) are now implemented.

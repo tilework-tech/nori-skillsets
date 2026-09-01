@@ -1,9 +1,10 @@
-import { initializeApp, type FirebaseApp } from "firebase/app";
+import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   initializeAuth,
   inMemoryPersistence,
   signInWithEmailAndPassword,
   signInWithCredential,
+  signOut,
   GoogleAuthProvider,
   type Auth,
 } from "firebase/auth";
@@ -28,6 +29,17 @@ export const firebaseEmailLogin = async (
   const auth = initFirebase(config);
   const credential = await signInWithEmailAndPassword(auth, email, password);
   return credential.user.getIdToken();
+};
+
+export const clearFirebase = async (): Promise<void> => {
+  if (cachedAuth) {
+    await signOut(cachedAuth);
+  }
+  if (cachedApp) {
+    await deleteApp(cachedApp);
+  }
+  cachedApp = undefined;
+  cachedAuth = undefined;
 };
 
 export const firebaseGoogleLogin = async (
