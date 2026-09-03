@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import * as tar from "tar";
 
 import { downloadUnit, type DownloadResult } from "./download.js";
-import type { Fetcher, Packument } from "../core/registrar.js";
+import type { Fetcher } from "../core/registrar.js";
 import { saveCredentials } from "../core/credentials.js";
 import { writeSkillset } from "../testing/skillsets.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
@@ -36,18 +35,18 @@ const refused = (result: DownloadResult) => {
   return result;
 };
 
-const packument = (
+const unitEnvelope = (
   name: string,
   type: "skillset" | "skill" | "subagent",
-  versions: Record<string, { tarball?: string; shasum?: string }>,
-  latest?: string,
-): Packument => ({
-  name,
-  type,
-  versions: Object.fromEntries(
-    Object.entries(versions).map(([v, dist]) => [v, { version: v, dist }]),
-  ),
-  "dist-tags": { latest: latest ?? Object.keys(versions).pop()! },
+  versions: string[],
+) => ({
+  unit: {
+    path: `${type}s/${name}`,
+    type,
+    name,
+    state: "published",
+    versions,
+  },
 });
 
 let tarballDir: string;
@@ -87,21 +86,41 @@ const makeTarballBuffer = async (
 };
 
 const makeStubbedFetcher = (
-  packuments: Record<string, Packument | number>,
-  tarballs: Record<string, Buffer>,
+  units: Record<string, object | number>,
+  archives: Record<string, Buffer>,
+  deps?: Record<string, object | number>,
 ): Fetcher => {
   return async (url: string) => {
-    const tarballMatch = Object.entries(tarballs).find(([pattern]) => url.includes(pattern));
-    if (tarballMatch) {
-      return new Response(tarballMatch[1], { status: 200 });
+    const archiveMatch = Object.entries(archives).find(([pattern]) => url.includes(pattern));
+    if (archiveMatch) {
+      return new Response(archiveMatch[1], { status: 200 });
     }
-    const packumentMatch = Object.entries(packuments).find(([pattern]) => url.includes(pattern));
-    if (!packumentMatch) {
-      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    if (deps) {
+      const depsMatch = Object.entries(deps).find(([pattern]) => url.includes(pattern));
+      if (depsMatch) {
+        const [, value] = depsMatch;
+        if (typeof value === "number") {
+          return new Response(JSON.stringify({ error: { code: "ERROR", message: "error" } }), {
+            status: value,
+          });
+        }
+        return new Response(JSON.stringify(value), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
     }
-    const [, value] = packumentMatch;
+    const unitMatch = Object.entries(units).find(([pattern]) => url.includes(pattern));
+    if (!unitMatch) {
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "not found" } }), {
+        status: 404,
+      });
+    }
+    const [, value] = unitMatch;
     if (typeof value === "number") {
-      return new Response(JSON.stringify({ error: "error" }), { status: value });
+      return new Response(JSON.stringify({ error: { code: "ERROR", message: "server error" } }), {
+        status: value,
+      });
     }
     return new Response(JSON.stringify(value), {
       status: 200,
@@ -109,6 +128,23 @@ const makeStubbedFetcher = (
     });
   };
 };
+
+const depsResponse = (
+  unit: string,
+  dependencies: Array<{ type: string; name: string; version: string; relation?: string }>,
+) => ({
+  unit,
+  commit: "abc123",
+  dependencies: dependencies.map((d) => ({
+    path: `${d.type}s/${d.name}`,
+    type: d.type,
+    name: d.name,
+    relation: d.relation ?? "direct",
+    version: d.version,
+    sha: null,
+    state: "published",
+  })),
+});
 
 const seedCredentials = async (): Promise<void> => {
   await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
@@ -124,16 +160,9 @@ describe("download success", () => {
     const tarball = await makeTarballBuffer("my-skillset", "1.0.0", "skillset", {
       "AGENTS.md": "# instructions\n",
     });
-    const shasum = crypto.createHash("sha1").update(tarball).digest("hex");
-    const pack = packument("my-skillset", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-        shasum,
-      },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/1.0.0": tarball },
+      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillset/my-skillset/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -152,26 +181,13 @@ describe("download success", () => {
     await seedCredentials();
     const tarball1 = await makeTarballBuffer("my-skillset", "1.0.0");
     const tarball2 = await makeTarballBuffer("my-skillset", "2.0.0");
-    const pack = packument(
-      "my-skillset",
-      "skillset",
-      {
-        "1.0.0": {
-          tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-          shasum: crypto.createHash("sha1").update(tarball1).digest("hex"),
-        },
-        "2.0.0": {
-          tarball: "https://noriskillsets.dev/tarball/my-skillset/2.0.0",
-          shasum: crypto.createHash("sha1").update(tarball2).digest("hex"),
-        },
-      },
-      "2.0.0",
-    );
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
       {
-        "/tarball/my-skillset/1.0.0": tarball1,
-        "/tarball/my-skillset/2.0.0": tarball2,
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+      },
+      {
+        "/archive?version=1.0.0": tarball1,
+        "/archive?version=2.0.0": tarball2,
       },
     );
 
@@ -189,16 +205,9 @@ describe("version caching", () => {
     await seedCredentials();
     await writeSkillset(tmp, "my-skillset", { version: "1.0.0" });
 
-    const tarball = await makeTarballBuffer("my-skillset", "1.0.0");
-    const pack = packument("my-skillset", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-        shasum: crypto.createHash("sha1").update(tarball).digest("hex"),
-      },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/1.0.0": tarball },
+      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      {},
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -210,15 +219,9 @@ describe("version caching", () => {
     await writeSkillset(tmp, "my-skillset", { version: "1.0.0" });
 
     const tarball = await makeTarballBuffer("my-skillset", "2.0.0");
-    const pack = packument("my-skillset", "skillset", {
-      "2.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/2.0.0",
-        shasum: crypto.createHash("sha1").update(tarball).digest("hex"),
-      },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/2.0.0": tarball },
+      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["2.0.0"]) },
+      { "/units/skillset/my-skillset/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset@2.0.0" }, tmp.env, fetcher));
@@ -254,35 +257,10 @@ describe("download failures", () => {
 
   test("returns NOT_FOUND when unit is not on the registrar", async () => {
     await seedCredentials();
-    const fetcher = makeStubbedFetcher(
-      {
-        "/api/skillsets/no-such": 404,
-        "/api/skills/no-such": 404,
-        "/api/subagents/no-such": 404,
-      },
-      {},
-    );
+    const fetcher = makeStubbedFetcher({}, {});
 
     const result = refused(await downloadUnit({ spec: "no-such" }, tmp.env, fetcher));
     expect(result.code).toBe("NOT_FOUND");
-  });
-
-  test("returns INTEGRITY_ERROR when shasum does not match", async () => {
-    await seedCredentials();
-    const tarball = await makeTarballBuffer("my-skillset", "1.0.0");
-    const pack = packument("my-skillset", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-        shasum: "0000000000000000000000000000000000000000",
-      },
-    });
-    const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/1.0.0": tarball },
-    );
-
-    const result = refused(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
-    expect(result.code).toBe("INTEGRITY_ERROR");
   });
 
   test("returns NETWORK_ERROR when fetch fails during resolution", async () => {
@@ -295,45 +273,13 @@ describe("download failures", () => {
     expect(result.code).toBe("NETWORK_ERROR");
   });
 
-  test("includes suggestions from the registrar when name is close to an existing unit", async () => {
+  test("includes suggestions field when unit is not found", async () => {
     await seedCredentials();
-    const fetcher = makeStubbedFetcher(
-      {
-        "/api/skillsets/my-sklilset": 404,
-        "/api/skills/my-sklilset": 404,
-        "/api/subagents/my-sklilset": 404,
-      },
-      {},
-    );
+    const fetcher = makeStubbedFetcher({}, {});
 
     const result = refused(await downloadUnit({ spec: "my-sklilset" }, tmp.env, fetcher));
     expect(result.code).toBe("NOT_FOUND");
-    // suggestions may be empty since we can't know what's in the remote, but the field should exist
     expect(result.suggestions).toBeDefined();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Tarball without shasum
-// ---------------------------------------------------------------------------
-
-describe("download without shasum", () => {
-  test("succeeds when tarball has no shasum in the packument", async () => {
-    await seedCredentials();
-    const tarball = await makeTarballBuffer("my-skillset", "1.0.0");
-    const pack = packument("my-skillset", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-      },
-    });
-    const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/1.0.0": tarball },
-    );
-
-    const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
-    expect(result.name).toBe("my-skillset");
-    expect(result.version).toBe("1.0.0");
   });
 });
 
@@ -345,16 +291,9 @@ describe("extraction failure", () => {
   test("returns EXTRACT_ERROR and cleans up when tarball is corrupt", async () => {
     await seedCredentials();
     const corruptTarball = Buffer.from("this is not a valid gzipped tarball");
-    const shasum = crypto.createHash("sha1").update(corruptTarball).digest("hex");
-    const pack = packument("my-skillset", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0",
-        shasum,
-      },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/my-skillset": pack },
-      { "/tarball/my-skillset/1.0.0": corruptTarball },
+      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillset/my-skillset/archive": corruptTarball },
     );
 
     const result = refused(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -414,34 +353,32 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/skills/bar-skill": packument("bar-skill", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/bar-skill/1.0.0" },
-        }),
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        "/tarball/bar-skill/1.0.0": depTarball,
+        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/skill/bar-skill/archive": depTarball,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "skill", name: "bar-skill", version: "1.0.0" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
     expect(result.skipped).toBe(false);
 
-    // Dep should be materialized in the root's skills/ directory
     const skillPath = path.join(result.dir, "skills", "bar-skill", "SKILL.md");
     const skillContents = await fs.readFile(skillPath, "utf8");
     expect(skillContents).toBe("# bar skill\n");
 
-    // Dep should also exist as its own top-level cache entry
     const depDir = path.join(tmp.home, "skillsets", "bar-skill");
     const depManifest = JSON.parse(await fs.readFile(path.join(depDir, "nori.json"), "utf8"));
     expect(depManifest.name).toBe("bar-skill");
     expect(depManifest.version).toBe("1.0.0");
 
-    // Result should report materialized deps
     expect(result.deps).toHaveLength(1);
     expect(result.deps![0]!.name).toBe("bar-skill");
     expect(result.deps![0]!.type).toBe("skill");
@@ -463,16 +400,17 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/subagents/bar-sub": packument("bar-sub", "subagent", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/bar-sub/1.0.0" },
-        }),
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/subagent/bar-sub": unitEnvelope("bar-sub", "subagent", ["1.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        "/tarball/bar-sub/1.0.0": depTarball,
+        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/subagent/bar-sub/archive": depTarball,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "subagent", name: "bar-sub", version: "1.0.0" },
+        ]),
       },
     );
 
@@ -517,26 +455,25 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/skillset-a": packument("skillset-a", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/skillset-a/1.0.0" },
-        }),
-        "/api/skills/skill-b": packument("skill-b", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/skill-b/1.0.0" },
-        }),
-        "/api/skills/skill-c": packument("skill-c", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/skill-c/1.0.0" },
-        }),
+        "/units/skillset/skillset-a": unitEnvelope("skillset-a", "skillset", ["1.0.0"]),
+        "/units/skill/skill-b": unitEnvelope("skill-b", "skill", ["1.0.0"]),
+        "/units/skill/skill-c": unitEnvelope("skill-c", "skill", ["1.0.0"]),
       },
       {
-        "/tarball/skillset-a/1.0.0": aTarball,
-        "/tarball/skill-b/1.0.0": bTarball,
-        "/tarball/skill-c/1.0.0": cTarball,
+        "/units/skillset/skillset-a/archive": aTarball,
+        "/units/skill/skill-b/archive": bTarball,
+        "/units/skill/skill-c/archive": cTarball,
+      },
+      {
+        "/units/skillset/skillset-a/deps": depsResponse("skillsets/skillset-a", [
+          { type: "skill", name: "skill-b", version: "1.0.0" },
+          { type: "skill", name: "skill-c", version: "1.0.0", relation: "indirect" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "skillset-a" }, tmp.env, fetcher));
 
-    // Both B and C should be materialized into A's skills/ directory
     const bContents = await fs.readFile(
       path.join(result.dir, "skills", "skill-b", "SKILL.md"),
       "utf8",
@@ -554,28 +491,15 @@ describe("dependency materialization", () => {
     expect(depNames).toEqual(["skill-b", "skill-c"]);
   });
 
-  test("uses nori.lock versions when present", async () => {
+  test("uses server-resolved versions from /deps (replaces nori.lock)", async () => {
     await seedCredentials();
 
-    const lockfile = {
-      lockfileVersion: 1,
-      unit: "skillsets/my-skillset",
+    const rootBuffer = await makeCustomTarball("my-skillset", {
+      name: "my-skillset",
       version: "1.0.0",
-      resolved: {
-        "skills/bar-skill": { version: "1.4.0", sha: "abc123" },
-      },
-    };
-
-    const rootBuffer = await makeCustomTarball(
-      "my-skillset",
-      {
-        name: "my-skillset",
-        version: "1.0.0",
-        type: "skillset",
-        dependencies: { skills: { "bar-skill": "1.0.0" } },
-      },
-      { "nori.lock": JSON.stringify(lockfile) },
-    );
+      type: "skillset",
+      dependencies: { skills: { "bar-skill": "1.0.0" } },
+    });
 
     const depTarball = await makeTarballBuffer("bar-skill", "1.4.0", "skill", {
       "SKILL.md": "# locked version\n",
@@ -583,24 +507,22 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/skills/bar-skill": packument("bar-skill", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/bar-skill/1.0.0" },
-          "1.4.0": { tarball: "https://noriskillsets.dev/tarball/bar-skill/1.4.0" },
-          "2.0.0": { tarball: "https://noriskillsets.dev/tarball/bar-skill/2.0.0" },
-        }),
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0", "1.4.0", "2.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        "/tarball/bar-skill/1.4.0": depTarball,
+        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/skill/bar-skill/archive": depTarball,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "skill", name: "bar-skill", version: "1.4.0" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
 
-    // Should have used 1.4.0 (locked), not 2.0.0 (latest) or 1.0.0 (floor)
     expect(result.deps).toHaveLength(1);
     expect(result.deps![0]!.version).toBe("1.4.0");
   });
@@ -621,28 +543,27 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/skills/good-skill": packument("good-skill", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/good-skill/1.0.0" },
-        }),
-        // bad-skill returns 404 from all endpoints
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skill/good-skill": unitEnvelope("good-skill", "skill", ["1.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        "/tarball/good-skill/1.0.0": goodTarball,
+        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/skill/good-skill/archive": goodTarball,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "skill", name: "good-skill", version: "1.0.0" },
+          { type: "skill", name: "bad-skill", version: "1.0.0" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
 
-    // Good skill should be materialized
     const goodPath = path.join(result.dir, "skills", "good-skill", "SKILL.md");
     const goodContents = await fs.readFile(goodPath, "utf8");
     expect(goodContents).toBe("# good\n");
 
-    // Failure should be reported
     expect(result.deps).toHaveLength(1);
     expect(result.deps![0]!.name).toBe("good-skill");
     expect(result.depProblems).toHaveLength(1);
@@ -659,7 +580,6 @@ describe("dependency materialization", () => {
       dependencies: { skills: { "cycle-a": "1.0.0" } },
     });
 
-    // cycle-a depends on cycle-b, cycle-b depends on cycle-a
     const aTarball = await makeCustomTarball(
       "cycle-a",
       {
@@ -683,26 +603,25 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/skills/cycle-a": packument("cycle-a", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/cycle-a/1.0.0" },
-        }),
-        "/api/skills/cycle-b": packument("cycle-b", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/cycle-b/1.0.0" },
-        }),
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skill/cycle-a": unitEnvelope("cycle-a", "skill", ["1.0.0"]),
+        "/units/skill/cycle-b": unitEnvelope("cycle-b", "skill", ["1.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        "/tarball/cycle-a/1.0.0": aTarball,
-        "/tarball/cycle-b/1.0.0": bTarball,
+        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/skill/cycle-a/archive": aTarball,
+        "/units/skill/cycle-b/archive": bTarball,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "skill", name: "cycle-a", version: "1.0.0" },
+          { type: "skill", name: "cycle-b", version: "1.0.0" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
 
-    // Both should be materialized despite the cycle
     expect(result.deps).toHaveLength(2);
     const depNames = result.deps!.map((d) => d.name).sort();
     expect(depNames).toEqual(["cycle-a", "cycle-b"]);
@@ -714,12 +633,8 @@ describe("dependency materialization", () => {
       "AGENTS.md": "# simple\n",
     });
     const fetcher = makeStubbedFetcher(
-      {
-        "/api/skillsets/simple": packument("simple", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/simple/1.0.0" },
-        }),
-      },
-      { "/tarball/simple/1.0.0": tarball },
+      { "/units/skillset/simple": unitEnvelope("simple", "skillset", ["1.0.0"]) },
+      { "/units/skillset/simple/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "simple" }, tmp.env, fetcher));
@@ -734,14 +649,9 @@ describe("dependency materialization", () => {
       dependencies: { skills: { "bar-skill": "1.0.0" } },
     });
 
-    const tarball = await makeTarballBuffer("my-skillset", "1.0.0");
     const fetcher = makeStubbedFetcher(
-      {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-      },
-      { "/tarball/my-skillset/1.0.0": tarball },
+      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      {},
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -750,9 +660,185 @@ describe("dependency materialization", () => {
     expect(result.depProblems).toBeUndefined();
   });
 
+  test("uses server dep list over local manifest for dependency resolution", async () => {
+    await seedCredentials();
+    // Root manifest declares bar-skill as a dependency, but server /deps
+    // returns baz-skill instead. The server's answer should be authoritative.
+    const rootBuffer = await makeCustomTarball(
+      "my-skillset",
+      {
+        name: "my-skillset",
+        version: "1.0.0",
+        type: "skillset",
+        dependencies: { skills: { "bar-skill": "1.0.0" } },
+      },
+      { "AGENTS.md": "# root\n" },
+    );
+
+    const depTarball = await makeTarballBuffer("baz-skill", "2.0.0", "skill", {
+      "SKILL.md": "# baz skill from server\n",
+    });
+
+    const fetcher: Fetcher = async (url: string) => {
+      if (url.includes("/units/skillset/my-skillset/deps")) {
+        return new Response(
+          JSON.stringify({
+            unit: "skillsets/my-skillset",
+            commit: "abc",
+            dependencies: [
+              {
+                path: "skills/baz-skill",
+                type: "skill",
+                name: "baz-skill",
+                relation: "direct",
+                floor: "2.0.0",
+                version: "2.0.0",
+                sha: "xyz",
+                state: "published",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/units/skillset/my-skillset/archive")) {
+        return new Response(rootBuffer, { status: 200 });
+      }
+      if (url.includes("/units/skill/baz-skill/archive")) {
+        return new Response(depTarball, { status: 200 });
+      }
+      if (url.includes("/units/skillset/my-skillset")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skillsets/my-skillset",
+              type: "skillset",
+              name: "my-skillset",
+              state: "published",
+              versions: ["1.0.0"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/units/skill/baz-skill")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skills/baz-skill",
+              type: "skill",
+              name: "baz-skill",
+              state: "published",
+              versions: ["2.0.0"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    };
+
+    const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
+    // Server said baz-skill, not bar-skill — server wins
+    expect(result.deps).toHaveLength(1);
+    expect(result.deps![0]!.name).toBe("baz-skill");
+    expect(result.deps![0]!.version).toBe("2.0.0");
+  });
+
+  test("skips deps with null type or name from /deps response", async () => {
+    await seedCredentials();
+    const rootBuffer = await makeCustomTarball("my-skillset", {
+      name: "my-skillset",
+      version: "1.0.0",
+      type: "skillset",
+      dependencies: { skills: { "some-skill": "1.0.0" } },
+    });
+
+    const fetcher: Fetcher = async (url: string) => {
+      if (url.includes("/units/skillset/my-skillset/deps")) {
+        return new Response(
+          JSON.stringify({
+            unit: "skillsets/my-skillset",
+            commit: "abc",
+            dependencies: [
+              {
+                path: "orphan",
+                type: null,
+                name: null,
+                relation: "direct",
+                version: null,
+                sha: null,
+                state: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/units/skillset/my-skillset/archive")) {
+        return new Response(rootBuffer, { status: 200 });
+      }
+      if (url.includes("/units/skillset/my-skillset")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skillsets/my-skillset",
+              type: "skillset",
+              name: "my-skillset",
+              state: "published",
+              versions: ["1.0.0"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    };
+
+    const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
+    expect(result.deps).toBeUndefined();
+  });
+
+  test("graceful degradation when /deps endpoint fails", async () => {
+    await seedCredentials();
+    const rootBuffer = await makeCustomTarball("my-skillset", {
+      name: "my-skillset",
+      version: "1.0.0",
+      type: "skillset",
+      dependencies: { skills: { "bar-skill": "1.0.0" } },
+    });
+
+    const fetcher: Fetcher = async (url: string) => {
+      if (url.includes("/deps")) {
+        return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+      }
+      if (url.includes("/units/skillset/my-skillset/archive")) {
+        return new Response(rootBuffer, { status: 200 });
+      }
+      if (url.includes("/units/skillset/my-skillset")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skillsets/my-skillset",
+              type: "skillset",
+              name: "my-skillset",
+              state: "published",
+              versions: ["1.0.0"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    };
+
+    const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
+    expect(result.ok).toBe(true);
+    expect(result.deps).toBeUndefined();
+  });
+
   test("dep already in cache is materialized without re-downloading", async () => {
     await seedCredentials();
-    // Pre-populate bar-skill in the cache
     const depDir = await writeSkillset(tmp, "bar-skill", { version: "1.0.0" });
     await fs.writeFile(path.join(depDir, "SKILL.md"), "# cached skill\n");
 
@@ -765,26 +851,24 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/api/skillsets/my-skillset": packument("my-skillset", "skillset", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/my-skillset/1.0.0" },
-        }),
-        "/api/skills/bar-skill": packument("bar-skill", "skill", {
-          "1.0.0": { tarball: "https://noriskillsets.dev/tarball/bar-skill/1.0.0" },
-        }),
+        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
       },
       {
-        "/tarball/my-skillset/1.0.0": rootBuffer,
-        // No tarball for bar-skill — should use cache (skipped=true from downloadToCache)
+        "/units/skillset/my-skillset/archive": rootBuffer,
+      },
+      {
+        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+          { type: "skill", name: "bar-skill", version: "1.0.0" },
+        ]),
       },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
 
-    // Dep should be materialized from the cache
     expect(result.deps).toHaveLength(1);
     expect(result.deps![0]!.name).toBe("bar-skill");
 
-    // Verify files were actually copied to the materialization directory
     const skillPath = path.join(result.dir, "skills", "bar-skill", "SKILL.md");
     const skillContents = await fs.readFile(skillPath, "utf8");
     expect(skillContents).toBe("# cached skill\n");

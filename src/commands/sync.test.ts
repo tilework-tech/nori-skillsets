@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import * as tar from "tar";
 
 import { syncCache, type SyncResult } from "./sync.js";
-import type { Fetcher, Packument } from "../core/registrar.js";
+import type { Fetcher } from "../core/registrar.js";
 import { saveCredentials } from "../core/credentials.js";
 import { writeSkillset } from "../testing/skillsets.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
@@ -36,18 +35,18 @@ const refused = (result: SyncResult) => {
   return result;
 };
 
-const packument = (
+const unitEnvelope = (
   name: string,
   type: "skillset" | "skill" | "subagent",
-  versions: Record<string, { tarball?: string; shasum?: string }>,
-  latest?: string,
-): Packument => ({
-  name,
-  type,
-  versions: Object.fromEntries(
-    Object.entries(versions).map(([v, dist]) => [v, { version: v, dist }]),
-  ),
-  "dist-tags": { latest: latest ?? Object.keys(versions).pop()! },
+  versions: string[],
+) => ({
+  unit: {
+    path: `${type}s/${name}`,
+    type,
+    name,
+    state: "published",
+    versions,
+  },
 });
 
 let tarballDir: string;
@@ -81,21 +80,25 @@ const makeTarballBuffer = async (
 };
 
 const makeStubbedFetcher = (
-  packuments: Record<string, Packument | number>,
-  tarballs: Record<string, Buffer>,
+  units: Record<string, object | number>,
+  archives: Record<string, Buffer>,
 ): Fetcher => {
   return async (url: string) => {
-    const tarballMatch = Object.entries(tarballs).find(([pattern]) => url.includes(pattern));
-    if (tarballMatch) {
-      return new Response(tarballMatch[1], { status: 200 });
+    const archiveMatch = Object.entries(archives).find(([pattern]) => url.includes(pattern));
+    if (archiveMatch) {
+      return new Response(archiveMatch[1], { status: 200 });
     }
-    const packumentMatch = Object.entries(packuments).find(([pattern]) => url.includes(pattern));
-    if (!packumentMatch) {
-      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    const unitMatch = Object.entries(units).find(([pattern]) => url.includes(pattern));
+    if (!unitMatch) {
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "not found" } }), {
+        status: 404,
+      });
     }
-    const [, value] = packumentMatch;
+    const [, value] = unitMatch;
     if (typeof value === "number") {
-      return new Response(JSON.stringify({ error: "error" }), { status: value });
+      return new Response(JSON.stringify({ error: { code: "ERROR", message: "server error" } }), {
+        status: value,
+      });
     }
     return new Response(JSON.stringify(value), {
       status: 200,
@@ -131,14 +134,9 @@ describe("sync with updates", () => {
     await writeSkillset(tmp, "alpha", { version: "1.0.0" });
 
     const tarball = await makeTarballBuffer("alpha", "2.0.0");
-    const shasum = crypto.createHash("sha1").update(tarball).digest("hex");
-    const pack = packument("alpha", "skillset", {
-      "1.0.0": { tarball: "https://noriskillsets.dev/tarball/alpha/1.0.0" },
-      "2.0.0": { tarball: "https://noriskillsets.dev/tarball/alpha/2.0.0", shasum },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/alpha": pack },
-      { "/tarball/alpha/2.0.0": tarball },
+      { "/units/skillset/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]) },
+      { "/units/skillset/alpha/archive": tarball },
     );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
@@ -158,14 +156,10 @@ describe("sync with updates", () => {
     await seedCredentials();
     await writeSkillset(tmp, "alpha", { version: "1.0.0" });
 
-    const tarball = await makeTarballBuffer("alpha", "1.0.0");
-    const pack = packument("alpha", "skillset", {
-      "1.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/alpha/1.0.0",
-        shasum: crypto.createHash("sha1").update(tarball).digest("hex"),
-      },
-    });
-    const fetcher = makeStubbedFetcher({ "/api/skillsets/alpha": pack }, {});
+    const fetcher = makeStubbedFetcher(
+      { "/units/skillset/alpha": unitEnvelope("alpha", "skillset", ["1.0.0"]) },
+      {},
+    );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
     expect(result.current).toHaveLength(1);
@@ -180,19 +174,12 @@ describe("sync with updates", () => {
     await writeSkillset(tmp, "beta", { version: "2.0.0" });
 
     const alphaV2 = await makeTarballBuffer("alpha", "2.0.0");
-    const alphaPack = packument("alpha", "skillset", {
-      "1.0.0": { tarball: "https://noriskillsets.dev/tarball/alpha/1.0.0" },
-      "2.0.0": {
-        tarball: "https://noriskillsets.dev/tarball/alpha/2.0.0",
-        shasum: crypto.createHash("sha1").update(alphaV2).digest("hex"),
-      },
-    });
-    const betaPack = packument("beta", "skillset", {
-      "2.0.0": { tarball: "https://noriskillsets.dev/tarball/beta/2.0.0" },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/alpha": alphaPack, "/api/skillsets/beta": betaPack },
-      { "/tarball/alpha/2.0.0": alphaV2 },
+      {
+        "/units/skillset/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]),
+        "/units/skillset/beta": unitEnvelope("beta", "skillset", ["2.0.0"]),
+      },
+      { "/units/skillset/alpha/archive": alphaV2 },
     );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
@@ -241,11 +228,11 @@ describe("failures", () => {
     await writeSkillset(tmp, "alpha", { version: "1.0.0" });
     await writeSkillset(tmp, "beta", { version: "1.0.0" });
 
-    const betaPack = packument("beta", "skillset", {
-      "1.0.0": { tarball: "https://noriskillsets.dev/tarball/beta/1.0.0" },
-    });
     const fetcher = makeStubbedFetcher(
-      { "/api/skillsets/alpha": 500, "/api/skillsets/beta": betaPack },
+      {
+        "/units/skillset/alpha": 500,
+        "/units/skillset/beta": unitEnvelope("beta", "skillset", ["1.0.0"]),
+      },
       {},
     );
 
@@ -267,10 +254,10 @@ describe("broken manifests", () => {
     await writeSkillset(tmp, "good", { version: "1.0.0" });
     await writeSkillset(tmp, "broken", { rawManifest: "not json at all" });
 
-    const goodPack = packument("good", "skillset", {
-      "1.0.0": { tarball: "https://noriskillsets.dev/tarball/good/1.0.0" },
-    });
-    const fetcher = makeStubbedFetcher({ "/api/skillsets/good": goodPack }, {});
+    const fetcher = makeStubbedFetcher(
+      { "/units/skillset/good": unitEnvelope("good", "skillset", ["1.0.0"]) },
+      {},
+    );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
     expect(result.current).toHaveLength(1);

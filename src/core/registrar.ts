@@ -6,6 +6,10 @@ import { validateUnitName } from "./names.js";
 
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
+// ---------------------------------------------------------------------------
+// parseDownloadSpec (unchanged)
+// ---------------------------------------------------------------------------
+
 export type DownloadSpec = {
   name: string;
   version: string | undefined;
@@ -48,12 +52,27 @@ export const parseDownloadSpec = (input: string): ParseSpecResult => {
   return { ok: true, spec: { name, version } };
 };
 
-export type Packument = {
-  name: string;
-  type: UnitType;
-  versions: Record<string, { version: string; dist?: { tarball?: string; shasum?: string } }>;
-  "dist-tags"?: Record<string, string>;
+// ---------------------------------------------------------------------------
+// resolveUnit — GET /units/<type>/<name>
+// ---------------------------------------------------------------------------
+
+export type CloneInfo = {
+  url: string;
+  paths?: string[];
 };
+
+export type UnitDetail = {
+  path: string;
+  type: UnitType;
+  name: string;
+  state: string;
+  versions: string[];
+  description?: string;
+  clone?: CloneInfo;
+};
+
+export type ResolveFailureCode =
+  "NOT_LOGGED_IN" | "INVALID_NAME" | "NOT_FOUND" | "VERSION_NOT_FOUND" | "NETWORK_ERROR";
 
 export type ResolveResult =
   | {
@@ -61,24 +80,12 @@ export type ResolveResult =
       name: string;
       type: UnitType;
       version: string;
-      tarballUrl: string;
-      shasum: string | undefined;
+      versions: string[];
+      clone?: CloneInfo;
     }
   | { ok: false; code: ResolveFailureCode; message: string; suggestions: string[] };
 
-export type ResolveFailureCode =
-  | "NOT_LOGGED_IN"
-  | "INVALID_NAME"
-  | "NOT_FOUND"
-  | "VERSION_NOT_FOUND"
-  | "NO_TARBALL"
-  | "NETWORK_ERROR";
-
-const UNIT_TYPE_ENDPOINTS: Array<{ type: UnitType; path: string }> = [
-  { type: "skillset", path: "skillsets" },
-  { type: "skill", path: "skills" },
-  { type: "subagent", path: "subagents" },
-];
+const UNIT_TYPE_PATHS: UnitType[] = ["skillset", "skill", "subagent"];
 
 export const resolveUnit = async (
   spec: DownloadSpec,
@@ -109,10 +116,21 @@ export const resolveUnit = async (
     authorization: `Bearer ${credentials.token}`,
   };
 
-  let packument: Packument | undefined;
+  let unitData:
+    | {
+        path: string;
+        type: string;
+        name: string;
+        state: string;
+        versions: string[];
+        description?: string;
+        clone?: { url: string; paths?: string[] };
+      }
+    | undefined;
   let firstHttpError: { status: number; url: string } | undefined;
-  for (const endpoint of UNIT_TYPE_ENDPOINTS) {
-    const url = `${credentials.registrar}/api/${endpoint.path}/${spec.name}`;
+
+  for (const unitType of UNIT_TYPE_PATHS) {
+    const url = `${credentials.registrar}/units/${unitType}/${spec.name}`;
     let response: Response;
     try {
       response = await fetcher(url, { headers });
@@ -138,12 +156,24 @@ export const resolveUnit = async (
       firstHttpError ??= { status: response.status, url };
       continue;
     }
-    packument = body as Packument;
-    packument.type = endpoint.type as UnitType;
-    break;
+    const envelope = body as {
+      unit?: {
+        path: string;
+        type: string;
+        name: string;
+        state: string;
+        versions: string[];
+        description?: string;
+        clone?: { url: string; paths?: string[] };
+      };
+    };
+    if (envelope.unit) {
+      unitData = envelope.unit;
+      break;
+    }
   }
 
-  if (!packument) {
+  if (!unitData) {
     if (firstHttpError) {
       return {
         ok: false,
@@ -160,60 +190,60 @@ export const resolveUnit = async (
     };
   }
 
-  const resolvedVersion =
-    spec.version ?? packument["dist-tags"]?.latest ?? Object.keys(packument.versions).pop();
+  const allVersions = unitData.versions ?? [];
+  const resolvedVersion = spec.version ?? allVersions[allVersions.length - 1];
 
-  if (!resolvedVersion || !packument.versions[resolvedVersion]) {
+  if (!resolvedVersion || !allVersions.includes(resolvedVersion)) {
     return {
       ok: false,
       code: "VERSION_NOT_FOUND",
       message:
         `version ${JSON.stringify(spec.version)} of ${JSON.stringify(spec.name)} was not found; ` +
-        `available versions: ${Object.keys(packument.versions).join(", ")}`,
-      suggestions: Object.keys(packument.versions),
-    };
-  }
-
-  const versionEntry = packument.versions[resolvedVersion];
-  const tarballUrl = versionEntry.dist?.tarball;
-  if (!tarballUrl) {
-    return {
-      ok: false,
-      code: "NO_TARBALL",
-      message: `${spec.name}@${resolvedVersion} has no tarball URL in its packument`,
-      suggestions: [],
+        `available versions: ${allVersions.join(", ")}`,
+      suggestions: allVersions,
     };
   }
 
   return {
     ok: true,
-    name: spec.name,
-    type: packument.type,
+    name: unitData.name,
+    type: unitData.type as UnitType,
     version: resolvedVersion,
-    tarballUrl,
-    shasum: versionEntry.dist?.shasum,
+    versions: allVersions,
+    clone: unitData.clone,
   };
 };
 
 // ---------------------------------------------------------------------------
-// searchUnits
+// searchUnits — GET /search?q=<query>&state=<state>
 // ---------------------------------------------------------------------------
 
 export type SearchHit = {
   name: string;
   type: UnitType;
   description: string;
+  excerpt?: string | null;
+  state?: string;
+  versions?: string[];
 };
 
 export type SearchFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR";
 
 export type SearchResult =
-  | { ok: true; hits: SearchHit[]; query: string }
+  | {
+      ok: true;
+      hits: SearchHit[];
+      query: string;
+      truncated: boolean;
+      commit?: string;
+      highlight?: string;
+    }
   | { ok: false; code: SearchFailureCode; message: string };
 
 export type SearchOptions = {
   query: string;
   type?: UnitType;
+  state?: string;
   limit?: number;
 };
 
@@ -235,91 +265,104 @@ export const searchUnits = async (
     authorization: `Bearer ${credentials.token}`,
   };
 
-  const endpoints = options.type
-    ? UNIT_TYPE_ENDPOINTS.filter((e) => e.type === options.type)
-    : UNIT_TYPE_ENDPOINTS;
-
-  const params = new URLSearchParams({ q: options.query });
-  if (options.limit !== undefined) {
-    params.set("limit", String(options.limit));
+  const params = new URLSearchParams();
+  if (options.query) {
+    params.set("q", options.query);
   }
+  params.set("state", options.state ?? "published");
 
-  const hits: SearchHit[] = [];
-  let lastError: { status: number; url: string } | undefined;
-  let hadSuccess = false;
-
-  const results = await Promise.allSettled(
-    endpoints.map(async (endpoint) => {
-      const url = `${credentials.registrar}/api/${endpoint.path}/search?${params}`;
-      const response = await fetcher(url, { headers });
-      if (!response.ok) {
-        lastError = { status: response.status, url };
-        return;
-      }
-      const body = (await response.json()) as Array<{ name: string; description: string }>;
-      hadSuccess = true;
-      for (const item of body) {
-        hits.push({
-          name: item.name,
-          type: endpoint.type as UnitType,
-          description: item.description,
-        });
-      }
-    }),
-  );
-
-  const networkError = results.find((r) => r.status === "rejected");
-  if (networkError && !hadSuccess) {
+  const url = `${credentials.registrar}/search?${params}`;
+  let response: Response;
+  try {
+    response = await fetcher(url, { headers });
+  } catch (err) {
     return {
       ok: false,
       code: "NETWORK_ERROR",
-      message: `network error: ${(networkError as PromiseRejectedResult).reason?.message ?? "unknown"}`,
+      message: `network error: ${(err as Error).message}`,
     };
   }
 
-  if (!hadSuccess && lastError) {
+  if (!response.ok) {
     return {
       ok: false,
       code: "NETWORK_ERROR",
-      message: `${lastError.url} responded with HTTP ${lastError.status}`,
+      message: `${url} responded with HTTP ${response.status}`,
     };
   }
 
-  return { ok: true, hits, query: options.query };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `invalid JSON from ${url}`,
+    };
+  }
+
+  const envelope = body as {
+    commit?: string;
+    results: Array<{
+      path: string;
+      type: string;
+      name: string;
+      state: string;
+      versions: string[];
+      description?: string;
+      excerpt?: string | null;
+    }>;
+    truncated: boolean;
+    highlight?: string;
+  };
+
+  let hits: SearchHit[] = (envelope.results ?? []).map((r) => ({
+    name: r.name,
+    type: r.type as UnitType,
+    description: r.description ?? "",
+    excerpt: r.excerpt,
+    state: r.state,
+    versions: r.versions,
+  }));
+
+  if (options.type) {
+    hits = hits.filter((h) => h.type === options.type);
+  }
+
+  if (options.limit && hits.length > options.limit) {
+    hits = hits.slice(0, options.limit);
+  }
+
+  return {
+    ok: true,
+    hits,
+    query: options.query,
+    truncated: envelope.truncated ?? false,
+    commit: envelope.commit,
+    highlight: envelope.highlight,
+  };
 };
 
 // ---------------------------------------------------------------------------
-// fetchTarball
+// publishToRegistrar — POST /publish
 // ---------------------------------------------------------------------------
 
-export type FetchTarballResult =
-  | { ok: true; buffer: Buffer }
-  | { ok: false; code: "NETWORK_ERROR" | "HTTP_ERROR"; message: string };
+export type PublishRegistrarFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR" | "PUBLISH_ERROR";
 
-// ---------------------------------------------------------------------------
-// resolveForPublish
-// ---------------------------------------------------------------------------
+export type PublishRegistrarResult =
+  | { ok: true; unit: string; version: string; tag: string; commit: string; created: boolean }
+  | { ok: false; code: PublishRegistrarFailureCode; message: string };
 
-export type ResolvedDep = {
-  version: string;
-  sha: string;
-};
-
-export type ResolveForPublishResult =
-  | { ok: true; resolved: Record<string, ResolvedDep> }
-  | { ok: false; code: "NOT_LOGGED_IN" | "NETWORK_ERROR" | "RESOLVE_ERROR"; message: string };
-
-export type ResolveForPublishOptions = {
+export type PublishRegistrarOptions = {
   unit: string;
-  version: string;
-  dependencies?: { skills?: Record<string, string>; subagents?: Record<string, string> };
 };
 
-export const resolveForPublish = async (
-  options: ResolveForPublishOptions,
+export const publishToRegistrar = async (
+  options: PublishRegistrarOptions,
   env: NodeJS.ProcessEnv = process.env,
   fetcher: Fetcher = fetch,
-): Promise<ResolveForPublishResult> => {
+): Promise<PublishRegistrarResult> => {
   const credentials = await resolveCredentials(env);
   if (!credentials.registrar || !credentials.token) {
     return {
@@ -329,21 +372,19 @@ export const resolveForPublish = async (
     };
   }
 
-  const url = `${credentials.registrar}/api/resolve`;
+  const url = `${credentials.registrar}/publish`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
     "content-type": "application/json",
   };
 
-  const body = JSON.stringify({
-    unit: options.unit,
-    version: options.version,
-    dependencies: options.dependencies,
-  });
-
   let response: Response;
   try {
-    response = await fetcher(url, { method: "POST", headers, body });
+    response = await fetcher(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ unit: options.unit }),
+    });
   } catch (err) {
     return {
       ok: false,
@@ -353,10 +394,19 @@ export const resolveForPublish = async (
   }
 
   if (!response.ok) {
+    let errorMessage = `${url} responded with HTTP ${response.status}`;
+    try {
+      const errorBody = (await response.json()) as { error?: { message?: string } };
+      if (errorBody.error?.message) {
+        errorMessage = errorBody.error.message;
+      }
+    } catch {
+      // use default message
+    }
     return {
       ok: false,
-      code: "RESOLVE_ERROR",
-      message: `${url} responded with HTTP ${response.status}`,
+      code: "PUBLISH_ERROR",
+      message: errorMessage,
     };
   }
 
@@ -371,28 +421,51 @@ export const resolveForPublish = async (
     };
   }
 
-  const typed = result as { resolved?: Record<string, ResolvedDep> };
-  return { ok: true, resolved: typed.resolved ?? {} };
+  const typed = result as {
+    unit: string;
+    version: string;
+    tag: string;
+    commit: string;
+    created: boolean;
+  };
+
+  return {
+    ok: true,
+    unit: typed.unit,
+    version: typed.version,
+    tag: typed.tag,
+    commit: typed.commit,
+    created: typed.created,
+  };
 };
 
 // ---------------------------------------------------------------------------
-// requestTag
+// submitToRegistrar — POST /submit
 // ---------------------------------------------------------------------------
 
-export type RequestTagResult =
-  | { ok: true }
-  | { ok: false; code: "NOT_LOGGED_IN" | "NETWORK_ERROR" | "TAG_ERROR"; message: string };
+export type SubmitRegistrarFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR" | "SUBMIT_ERROR";
 
-export type RequestTagOptions = {
+export type SubmitRegistrarResult =
+  | {
+      ok: true;
+      unit: string;
+      branch: string;
+      commit: string;
+      created: boolean;
+      pullRequest: { number: number; url: string };
+    }
+  | { ok: false; code: SubmitRegistrarFailureCode; message: string };
+
+export type SubmitRegistrarOptions = {
   unit: string;
-  version: string;
+  files: Record<string, string>;
 };
 
-export const requestTag = async (
-  options: RequestTagOptions,
+export const submitToRegistrar = async (
+  options: SubmitRegistrarOptions,
   env: NodeJS.ProcessEnv = process.env,
   fetcher: Fetcher = fetch,
-): Promise<RequestTagResult> => {
+): Promise<SubmitRegistrarResult> => {
   const credentials = await resolveCredentials(env);
   if (!credentials.registrar || !credentials.token) {
     return {
@@ -402,20 +475,19 @@ export const requestTag = async (
     };
   }
 
-  const url = `${credentials.registrar}/api/publish/tag`;
+  const url = `${credentials.registrar}/submit`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
     "content-type": "application/json",
   };
 
-  const body = JSON.stringify({
-    unit: options.unit,
-    version: options.version,
-  });
-
   let response: Response;
   try {
-    response = await fetcher(url, { method: "POST", headers, body });
+    response = await fetcher(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ unit: options.unit, files: options.files }),
+    });
   } catch (err) {
     return {
       ok: false,
@@ -425,29 +497,80 @@ export const requestTag = async (
   }
 
   if (!response.ok) {
+    let errorMessage = `${url} responded with HTTP ${response.status}`;
+    try {
+      const errorBody = (await response.json()) as { error?: { message?: string } };
+      if (errorBody.error?.message) {
+        errorMessage = errorBody.error.message;
+      }
+    } catch {
+      // use default message
+    }
     return {
       ok: false,
-      code: "TAG_ERROR",
-      message: `${url} responded with HTTP ${response.status}`,
+      code: "SUBMIT_ERROR",
+      message: errorMessage,
     };
   }
 
-  return { ok: true };
+  let result: unknown;
+  try {
+    result = await response.json();
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `invalid JSON from ${url}`,
+    };
+  }
+
+  const typed = result as {
+    unit: string;
+    branch: string;
+    commit: string;
+    created: boolean;
+    pullRequest: { number: number; url: string };
+  };
+
+  return {
+    ok: true,
+    unit: typed.unit,
+    branch: typed.branch,
+    commit: typed.commit,
+    created: typed.created,
+    pullRequest: typed.pullRequest,
+  };
 };
 
 // ---------------------------------------------------------------------------
-// fetchTarball
+// fetchArchive — GET /units/<type>/<name>/archive?version=X
 // ---------------------------------------------------------------------------
 
-export const fetchTarball = async (
-  url: string,
-  token: string | undefined,
+export type FetchArchiveResult =
+  | { ok: true; buffer: Buffer }
+  | { ok: false; code: "NOT_LOGGED_IN" | "NETWORK_ERROR" | "HTTP_ERROR"; message: string };
+
+export const fetchArchive = async (
+  type: string,
+  name: string,
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
   fetcher: Fetcher = fetch,
-): Promise<FetchTarballResult> => {
-  const headers: Record<string, string> = {};
-  if (token) {
-    headers.authorization = `Bearer ${token}`;
+): Promise<FetchArchiveResult> => {
+  const credentials = await resolveCredentials(env);
+  if (!credentials.registrar || !credentials.token) {
+    return {
+      ok: false,
+      code: "NOT_LOGGED_IN",
+      message: "not logged in — run `nori-skillsets login` first",
+    };
   }
+
+  const params = new URLSearchParams({ version });
+  const url = `${credentials.registrar}/units/${type}/${name}/archive?${params}`;
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${credentials.token}`,
+  };
 
   let response: Response;
   try {
@@ -478,8 +601,98 @@ export const fetchTarball = async (
       message: `error reading response from ${url}: ${(err as Error).message}`,
     };
   }
+
   return {
     ok: true,
     buffer: Buffer.from(arrayBuffer),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// fetchUnitDeps — GET /units/<type>/<name>/deps
+// ---------------------------------------------------------------------------
+
+export type DepsEntry = {
+  path: string;
+  type: string | null;
+  name: string | null;
+  relation: "direct" | "indirect";
+  floor?: string;
+  version: string | null;
+  sha: string | null;
+  state: string | null;
+};
+
+export type FetchDepsFailureCode = "NOT_LOGGED_IN" | "NOT_FOUND" | "NETWORK_ERROR";
+
+export type FetchDepsResult =
+  | { ok: true; unit: string; commit: string; dependencies: DepsEntry[] }
+  | { ok: false; code: FetchDepsFailureCode; message: string };
+
+export const fetchUnitDeps = async (
+  type: string,
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetcher: Fetcher = fetch,
+): Promise<FetchDepsResult> => {
+  const credentials = await resolveCredentials(env);
+  if (!credentials.registrar || !credentials.token) {
+    return {
+      ok: false,
+      code: "NOT_LOGGED_IN",
+      message: "not logged in — run `nori-skillsets login` first",
+    };
+  }
+
+  const url = `${credentials.registrar}/units/${type}/${name}/deps`;
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${credentials.token}`,
+  };
+
+  let response: Response;
+  try {
+    response = await fetcher(url, { headers });
+  } catch (err) {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `network error fetching ${url}: ${(err as Error).message}`,
+    };
+  }
+
+  if (response.status === 404) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      message: `${url} returned 404`,
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `${url} responded with HTTP ${response.status}`,
+    };
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: `invalid JSON from ${url}`,
+    };
+  }
+
+  const typed = body as { unit: string; commit: string; dependencies: DepsEntry[] };
+
+  return {
+    ok: true,
+    unit: typed.unit,
+    commit: typed.commit,
+    dependencies: typed.dependencies ?? [],
   };
 };

@@ -10,10 +10,12 @@ import { SHELLS, completionScript } from "../commands/completion.js";
 import {
   configAdd,
   configGet,
+  configInteractive,
   configList,
   configRemove,
   configSet,
   configUnset,
+  type ConfigInteractiveResult,
   type ConfigWriteResult,
   type ConfigFailure,
 } from "../commands/config.js";
@@ -38,6 +40,7 @@ import {
 import { initProject, type InitResult } from "../commands/init.js";
 import { login, type LoginResult } from "../commands/login.js";
 import { logout } from "../commands/logout.js";
+import { isInteractive } from "../core/interactivity.js";
 import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
 import { listUnits } from "../commands/list.js";
 import { newSkillset } from "../commands/new.js";
@@ -114,6 +117,7 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .description("Manage skillsets on this machine")
     .version(packageVersion(), "-V, --version")
     .option("--json", "emit machine-readable JSON on stdout")
+    .option("-n, --non-interactive", "disable interactive prompts; require all values via flags")
     // Scopes options after a subcommand name to that subcommand, so `new --version 1.2.0` sets a
     // manifest version instead of printing the CLI's own version. Every subcommand therefore
     // declares `--json` itself, and `resolveWantsJson` reads whichever one carried it.
@@ -236,19 +240,44 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
 
   program
     .command("login")
-    .description("Store registrar credentials for remote operations")
-    .requiredOption("--registrar <url>", "registrar URL to authenticate against")
-    .requiredOption("--token <token>", "personal access token")
-    .option("--repo <url>", "git repository URL for clone operations")
+    .description("Authenticate with a registrar")
+    .option("--registrar <url>", "registrar URL to authenticate against")
+    .option("--token <token>", "API token for direct authentication")
+    .option("--email <email>", "email for Firebase email/password authentication")
+    .option("--password <password>", "password for Firebase email/password authentication")
+    .option("--google", "use Google SSO authentication")
+    .option("--no-localhost", "use headless Google SSO flow (no local HTTP server)")
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", `\nSource: ${sourceFile("commands/login")}`)
-    .action(async (options: { registrar: string; token: string; repo?: string }) => {
-      const result = await login(
-        { registrar: options.registrar, token: options.token, repo: options.repo },
-        io.env,
-      );
-      collect(loginOutcome(result));
-    });
+    .action(
+      async (options: {
+        registrar?: string;
+        token?: string;
+        email?: string;
+        password?: string;
+        google?: boolean;
+        localhost?: boolean;
+        json?: boolean;
+      }) => {
+        const interactive = isInteractive({
+          nonInteractiveFlag: program.opts().nonInteractive === true,
+          env: io.env,
+        });
+        const result = await login(
+          {
+            registrar: options.registrar,
+            token: options.token,
+            email: options.email,
+            password: options.password,
+            google: options.google,
+            noLocalhost: options.localhost === false,
+            interactive,
+          },
+          io.env,
+        );
+        collect(loginOutcome(result));
+      },
+    );
 
   program
     .command("logout")
@@ -397,12 +426,15 @@ const submitOutcome = (result: SubmitResult): Outcome => {
   }
   return {
     ok: true,
-    lines: [result.branch],
+    lines: [result.pullRequest.url],
     data: {
       name: result.name,
       branch: result.branch,
+      pullRequest: result.pullRequest,
     },
-    notes: [`submitted ${result.name} on branch ${result.branch}`],
+    notes: [
+      `submitted ${result.name} on branch ${result.branch} — PR #${result.pullRequest.number}`,
+    ],
   };
 };
 
@@ -570,13 +602,17 @@ const loginOutcome = (result: LoginResult): Outcome => {
       ok: false,
       code: result.code,
       message: result.message,
+      exit:
+        result.code === "INVALID_FLAGS" || result.code === "MISSING_REGISTRAR"
+          ? EXIT_USAGE
+          : EXIT_FAILED,
       source: sourceFile("commands/login"),
     };
   }
   return {
     ok: true,
     lines: [result.registrar],
-    data: { registrar: result.registrar, path: result.path },
+    data: { registrar: result.registrar, method: result.method, path: result.path },
   };
 };
 
@@ -732,6 +768,28 @@ const configWrite = (result: ConfigWriteResult): Outcome =>
         },
       }
     : configFailure(result);
+
+const configInteractiveOutcome = (result: ConfigInteractiveResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: result.code === "CANCELLED" ? EXIT_OK : EXIT_FAILED,
+    };
+  }
+  return {
+    ok: true,
+    lines: result.entries.map((entry) => `${entry.key}=${entry.value.join(",")}`),
+    data: {
+      entries: Object.fromEntries(
+        result.entries.map((entry) => [entry.key, { value: entry.value, isSet: entry.isSet }]),
+      ),
+      changed: result.changed,
+      path: result.path,
+    },
+  };
+};
 
 const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) => void): void => {
   const keys = CONFIG_KEYS.join(", ");
@@ -1393,6 +1451,16 @@ export const run = async (argv: Array<string>, io: Io): Promise<number> => {
     }
     if (USAGE_ERROR_CODES.has(err.code)) {
       exitCode = reportUsageError(err, io, wantsJson, buffered, commandNames, helpInvocation);
+    } else if (
+      reached.name() === "config" &&
+      isInteractive({
+        nonInteractiveFlag: program.opts().nonInteractive === true,
+        env: io.env,
+      })
+    ) {
+      wantsJson = resolveWantsJson(program);
+      outcome = configInteractiveOutcome(await configInteractive(io.env));
+      exitCode = reportOutcome(outcome, io, wantsJson);
     } else {
       exitCode = reportMissingCommand(io, wantsJson, buffered, commandNames, helpInvocation);
     }

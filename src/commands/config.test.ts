@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   configAdd,
   configGet,
+  configInteractive,
   configList,
   configRemove,
   configSet,
@@ -367,5 +368,66 @@ describe("a config file that cannot be understood", () => {
     const result = await configGet("agents", tmp.env);
 
     expect(!result.ok && result.message).toContain(file);
+  });
+});
+
+describe("configInteractive", () => {
+  test("saves the selected agents to the config file", async () => {
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => ["claude", "cursor"],
+    });
+
+    expect(result).toMatchObject({ ok: true, changed: true });
+    expect(await agentsValue()).toEqual(["claude", "cursor"]);
+  });
+
+  test("returns CANCELLED when the user cancels the prompt", async () => {
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => null,
+    });
+
+    expect(result).toMatchObject({ ok: false, code: "CANCELLED" });
+  });
+
+  test("does not write when the selection matches the current config", async () => {
+    await configSet({ key: "agents", values: ["codex"] }, tmp.env);
+
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => ["codex"],
+    });
+
+    expect(result).toMatchObject({ ok: true, changed: false });
+  });
+
+  test("does not write when the selection matches the default agents", async () => {
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => ["claude"],
+    });
+
+    expect(result).toMatchObject({ ok: true, changed: false });
+  });
+
+  test("rejects an empty selection from the prompter", async () => {
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => [],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: "MISSING_VALUE" });
+  });
+
+  test("propagates config load failures without calling the prompter", async () => {
+    await seedConfigFile(tmp, "not json at all");
+    let prompterCalled = false;
+
+    const result = await configInteractive(tmp.env, {
+      selectAgents: async () => {
+        prompterCalled = true;
+        return ["claude"];
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("CONFIG_UNPARSEABLE");
+    expect(prompterCalled).toBe(false);
   });
 });

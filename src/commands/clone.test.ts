@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { cloneUnit, type CloneResult } from "./clone.js";
 import { saveCredentials } from "../core/credentials.js";
 import type { GitRunner } from "../core/git.js";
+import type { Fetcher } from "../core/registrar.js";
 import { skillsetDir } from "../core/paths.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 
@@ -353,5 +354,111 @@ describe("repo URL resolution", () => {
 
     const cloneCall = calls.find((c) => c.args.includes("clone"));
     expect(cloneCall!.args).toContain("https://github.com/org/env-repo.git");
+  });
+
+  test("discovers repo URL from registrar when credentials.repo is not set", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+
+    const calls: Array<{ args: string[] }> = [];
+    const runner: GitRunner = async (args) => {
+      calls.push({ args });
+      if (args[0] === "clone") {
+        const dest = args[args.length - 1]!;
+        await fs.mkdir(dest, { recursive: true });
+        const manifest = path.join(dest, "skillsets", "my-skillset", "nori.json");
+        await fs.mkdir(path.dirname(manifest), { recursive: true });
+        await fs.writeFile(manifest, noriJson("my-skillset", "skillset"));
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    const fetcher: Fetcher = async (url) => {
+      if (url.includes("/units/skillset/my-skillset")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skillsets/my-skillset",
+              type: "skillset",
+              name: "my-skillset",
+              state: "published",
+              versions: ["1.0.0"],
+              clone: { url: "https://github.com/org/discovered-repo.git" },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+    };
+
+    const result = await cloneUnit({ name: "my-skillset" }, tmp.env, runner, fetcher);
+    expect(result.ok).toBe(true);
+
+    const cloneCall = calls.find((c) => c.args.includes("clone"));
+    expect(cloneCall).toBeDefined();
+    expect(cloneCall!.args).toContain("https://github.com/org/discovered-repo.git");
+  });
+
+  test("credentials.repo takes priority over registrar discovery", async () => {
+    await seedCredentials("https://github.com/org/stored-repo.git");
+
+    const calls: Array<{ args: string[] }> = [];
+    const runner: GitRunner = async (args) => {
+      calls.push({ args });
+      if (args[0] === "clone") {
+        const dest = args[args.length - 1]!;
+        await fs.mkdir(dest, { recursive: true });
+        const manifest = path.join(dest, "skillsets", "my-skillset", "nori.json");
+        await fs.mkdir(path.dirname(manifest), { recursive: true });
+        await fs.writeFile(manifest, noriJson("my-skillset", "skillset"));
+      }
+      return { stdout: "", stderr: "" };
+    };
+
+    const fetcherCalls: string[] = [];
+    const fetcher: Fetcher = async (url) => {
+      fetcherCalls.push(url);
+      return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+    };
+
+    await cloneUnit({ name: "my-skillset" }, tmp.env, runner, fetcher);
+
+    const cloneCall = calls.find((c) => c.args.includes("clone"));
+    expect(cloneCall!.args).toContain("https://github.com/org/stored-repo.git");
+    expect(fetcherCalls).toHaveLength(0);
+  });
+
+  test("returns NO_REPO when registrar unit has no clone field", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+
+    const runner: GitRunner = async () => ({ stdout: "", stderr: "" });
+    const fetcher: Fetcher = async (url) => {
+      if (url.includes("/units/skillset/my-skillset")) {
+        return new Response(
+          JSON.stringify({
+            unit: {
+              path: "skillsets/my-skillset",
+              type: "skillset",
+              name: "my-skillset",
+              state: "published",
+              versions: ["1.0.0"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+    };
+
+    const result = refused(await cloneUnit({ name: "my-skillset" }, tmp.env, runner, fetcher));
+    expect(result.code).toBe("NO_REPO");
+  });
+
+  test("returns NO_REPO when no registrar credentials and no repo", async () => {
+    await saveCredentials({}, tmp.env);
+
+    const runner: GitRunner = async () => ({ stdout: "", stderr: "" });
+    const result = refused(await cloneUnit({ name: "my-skillset" }, tmp.env, runner));
+    expect(result.code).toBe("NO_REPO");
   });
 });

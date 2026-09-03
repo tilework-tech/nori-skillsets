@@ -11,6 +11,17 @@ import {
 import { configPath } from "../core/paths.js";
 import { nearestMatches } from "../core/suggest.js";
 
+export type ConfigInteractiveDeps = {
+  selectAgents?: (
+    currentAgents: string[],
+    allAgents: ReadonlyArray<string>,
+  ) => Promise<string[] | null>;
+};
+
+export type ConfigInteractiveResult =
+  | { ok: true; entries: ConfigEntry[]; changed: boolean; path: string }
+  | { ok: false; code: "CANCELLED" | ConfigFailure["code"]; message: string };
+
 export type ConfigEntry = {
   key: ConfigKey;
   value: Array<string>;
@@ -249,4 +260,66 @@ export const configUnset = async (
   }
 
   return commit(key, () => undefined, "stored", env);
+};
+
+const defaultSelectAgents = async (
+  currentAgents: string[],
+  allAgents: ReadonlyArray<string>,
+): Promise<string[] | null> => {
+  const prompts = await import("@clack/prompts");
+  prompts.intro("Configure Nori Skillsets");
+
+  const selected = await prompts.multiselect({
+    message: "Which agents do you want to use?",
+    options: allAgents.map((name) => ({ value: name, label: name })),
+    initialValues: [...currentAgents],
+    required: true,
+  });
+
+  if (prompts.isCancel(selected)) {
+    prompts.cancel("configuration cancelled");
+    return null;
+  }
+
+  prompts.outro(`Agents set to ${(selected as string[]).join(", ")}`);
+  return selected as string[];
+};
+
+export const configInteractive = async (
+  env: NodeJS.ProcessEnv = process.env,
+  deps?: ConfigInteractiveDeps,
+): Promise<ConfigInteractiveResult> => {
+  const load = await loadConfig(env);
+  if (!load.ok) {
+    return { ok: false, code: load.code, message: load.message };
+  }
+
+  const current = load.config.agents ?? [...CONFIG_KEY_INFO.agents.fallback];
+  const selectAgents = deps?.selectAgents ?? defaultSelectAgents;
+  const selected = await selectAgents(current, CONFIG_KEY_INFO.agents.allowed);
+
+  if (selected === null) {
+    return { ok: false, code: "CANCELLED", message: "configuration cancelled" };
+  }
+
+  if (sameValues(current, selected)) {
+    return {
+      ok: true,
+      entries: [entryFor("agents", load.config)],
+      changed: false,
+      path: configPath(env),
+    };
+  }
+
+  const result = await configSet({ key: "agents", values: selected }, env);
+  if (!result.ok) {
+    return { ok: false, code: result.code, message: result.message };
+  }
+
+  return {
+    ok: true,
+    entries: [result.entry],
+    changed: result.changed,
+    path: result.path,
+  };
 };

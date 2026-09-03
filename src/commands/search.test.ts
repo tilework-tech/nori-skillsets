@@ -34,18 +34,18 @@ const seedCredentials = async (): Promise<void> => {
 };
 
 const stubSearchFetcher = (
-  responses: Record<string, Array<{ name: string; description: string }> | number>,
+  results: Array<{
+    path: string;
+    type: string;
+    name: string;
+    state: string;
+    versions: string[];
+    description?: string;
+  }> = [],
+  truncated: boolean = false,
 ): Fetcher => {
-  return async (url: string) => {
-    const match = Object.entries(responses).find(([pattern]) => url.includes(pattern));
-    if (!match) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-    const [, value] = match;
-    if (typeof value === "number") {
-      return new Response(JSON.stringify({ error: "error" }), { status: value });
-    }
-    return new Response(JSON.stringify(value), {
+  return async () => {
+    return new Response(JSON.stringify({ results, truncated }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
@@ -59,11 +59,16 @@ const stubSearchFetcher = (
 describe("search success", () => {
   test("returns results for a valid query", async () => {
     await seedCredentials();
-    const fetcher = stubSearchFetcher({
-      "/api/skillsets/search": [{ name: "alpha", description: "a skillset" }],
-      "/api/skills/search": [],
-      "/api/subagents/search": [],
-    });
+    const fetcher = stubSearchFetcher([
+      {
+        path: "skillsets/alpha",
+        type: "skillset",
+        name: "alpha",
+        state: "published",
+        versions: ["1.0.0"],
+        description: "a skillset",
+      },
+    ]);
 
     const result = succeeded(await searchRegistrar({ query: "alpha" }, tmp.env, fetcher));
     expect(result.hits).toHaveLength(1);
@@ -73,39 +78,66 @@ describe("search success", () => {
 
   test("returns empty hits for a query with no matches", async () => {
     await seedCredentials();
-    const fetcher = stubSearchFetcher({
-      "/api/skillsets/search": [],
-      "/api/skills/search": [],
-      "/api/subagents/search": [],
-    });
+    const fetcher = stubSearchFetcher([]);
 
     const result = succeeded(await searchRegistrar({ query: "nothing" }, tmp.env, fetcher));
     expect(result.hits).toEqual([]);
   });
 
-  test("passes type filter through to the search", async () => {
+  test("filters by type client-side", async () => {
     await seedCredentials();
-    const calledUrls: string[] = [];
-    const fetcher: Fetcher = async (url) => {
-      calledUrls.push(url);
-      return new Response(JSON.stringify([]), { status: 200 });
-    };
+    const fetcher = stubSearchFetcher([
+      {
+        path: "skillsets/alpha",
+        type: "skillset",
+        name: "alpha",
+        state: "published",
+        versions: ["1.0.0"],
+      },
+      {
+        path: "skills/beta",
+        type: "skill",
+        name: "beta",
+        state: "published",
+        versions: ["1.0.0"],
+      },
+    ]);
 
-    await searchRegistrar({ query: "test", type: "skill" }, tmp.env, fetcher);
-    expect(calledUrls.some((u) => u.includes("/api/skills/search"))).toBe(true);
-    expect(calledUrls.some((u) => u.includes("/api/skillsets/search"))).toBe(false);
+    const result = succeeded(
+      await searchRegistrar({ query: "test", type: "skill" }, tmp.env, fetcher),
+    );
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]!.name).toBe("beta");
   });
 
-  test("passes limit through to the search", async () => {
+  test("applies limit client-side", async () => {
     await seedCredentials();
-    let capturedUrl = "";
-    const fetcher: Fetcher = async (url) => {
-      capturedUrl = url;
-      return new Response(JSON.stringify([]), { status: 200 });
-    };
+    const fetcher = stubSearchFetcher([
+      {
+        path: "skillsets/a",
+        type: "skillset",
+        name: "a",
+        state: "published",
+        versions: ["1.0.0"],
+      },
+      {
+        path: "skillsets/b",
+        type: "skillset",
+        name: "b",
+        state: "published",
+        versions: ["1.0.0"],
+      },
+      {
+        path: "skillsets/c",
+        type: "skillset",
+        name: "c",
+        state: "published",
+        versions: ["1.0.0"],
+      },
+    ]);
 
-    await searchRegistrar({ query: "test", limit: 10 }, tmp.env, fetcher);
-    expect(capturedUrl).toContain("limit=10");
+    const result = succeeded(await searchRegistrar({ query: "test", limit: 2 }, tmp.env, fetcher));
+    expect(result.hits).toHaveLength(2);
   });
 });
 
@@ -165,7 +197,7 @@ describe("search input validation", () => {
 
   test("accepts each valid unit type", async () => {
     await seedCredentials();
-    const fetcher = stubSearchFetcher({});
+    const fetcher = stubSearchFetcher([]);
     for (const type of ["skillset", "skill", "subagent"] as const) {
       const result = await searchRegistrar({ query: "test", type }, tmp.env, fetcher);
       expect(result.ok).toBe(true);

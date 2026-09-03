@@ -4,9 +4,14 @@ import path from "node:path";
 import type { UnitType } from "../core/manifest.js";
 import { readJsonFile } from "../core/fsutil.js";
 import { skillsetDir, skillsetsDir } from "../core/paths.js";
-import { verifyShasum, extractTarball } from "../core/archive.js";
-import { resolveCredentials } from "../core/credentials.js";
-import { parseDownloadSpec, resolveUnit, fetchTarball, type Fetcher } from "../core/registrar.js";
+import { extractTarball } from "../core/archive.js";
+import {
+  parseDownloadSpec,
+  resolveUnit,
+  fetchArchive,
+  fetchUnitDeps,
+  type Fetcher,
+} from "../core/registrar.js";
 
 export type DownloadFailureCode =
   | "NOT_LOGGED_IN"
@@ -14,10 +19,8 @@ export type DownloadFailureCode =
   | "INVALID_SPEC"
   | "NOT_FOUND"
   | "VERSION_NOT_FOUND"
-  | "NO_TARBALL"
   | "NETWORK_ERROR"
   | "HTTP_ERROR"
-  | "INTEGRITY_ERROR"
   | "EXTRACT_ERROR";
 
 export type DepRecord = {
@@ -102,31 +105,21 @@ const downloadToCache = async (
     }
   }
 
-  const credentials = await resolveCredentials(env);
-  const tarballResult = await fetchTarball(resolved.tarballUrl, credentials.token, fetcher);
-  if (!tarballResult.ok) {
+  const archiveResult = await fetchArchive(
+    resolved.type,
+    resolved.name,
+    resolved.version,
+    env,
+    fetcher,
+  );
+  if (!archiveResult.ok) {
     return {
       ok: false,
-      code: tarballResult.code,
-      message: tarballResult.message,
+      code: archiveResult.code,
+      message: archiveResult.message,
       suggestions: [],
       usage: false,
     };
-  }
-
-  if (resolved.shasum) {
-    const integrity = verifyShasum(tarballResult.buffer, resolved.shasum);
-    if (!integrity.ok) {
-      return {
-        ok: false,
-        code: "INTEGRITY_ERROR",
-        message:
-          `integrity check failed for ${resolved.name}@${resolved.version}: ` +
-          `expected shasum ${integrity.expected}, got ${integrity.actual}`,
-        suggestions: [],
-        usage: false,
-      };
-    }
   }
 
   await fs.mkdir(skillsetsDir(env), { recursive: true });
@@ -136,7 +129,7 @@ const downloadToCache = async (
   }
 
   try {
-    await extractTarball(tarballResult.buffer, dir);
+    await extractTarball(archiveResult.buffer, dir);
   } catch (err) {
     await fs.rm(dir, { recursive: true, force: true });
     return {
@@ -166,7 +159,7 @@ export const downloadUnit = async (
   const result = await downloadToCache(options.spec, env, fetcher);
   if (!result.ok || result.skipped) return result;
 
-  const depResult = await materializeDeps(result.dir, env, fetcher);
+  const depResult = await materializeDeps(result.type, result.name, result.dir, env, fetcher);
 
   return {
     ...result,
@@ -175,95 +168,56 @@ export const downloadUnit = async (
 };
 
 // ---------------------------------------------------------------------------
-// Dependency materialization
+// Dependency materialization (server-side resolution via /deps endpoint)
 // ---------------------------------------------------------------------------
 
-type Lockfile = {
-  lockfileVersion: number;
-  resolved?: Record<string, { version: string; sha?: string }>;
-};
-
-type DepQueue = {
-  name: string;
-  version: string;
-  kind: "skills" | "subagents";
-};
-
-const readLockfile = async (dir: string): Promise<Lockfile | undefined> => {
-  const result = await readJsonFile(path.join(dir, "nori.lock"));
-  if (result.status !== "ok") return undefined;
-  return result.value as Lockfile;
-};
-
-const readDependencies = async (
-  dir: string,
-): Promise<{ skills?: Record<string, string>; subagents?: Record<string, string> } | undefined> => {
-  const result = await readJsonFile(path.join(dir, "nori.json"));
-  if (result.status !== "ok") return undefined;
-  const manifest = result.value as Record<string, unknown>;
-  return manifest.dependencies as
-    { skills?: Record<string, string>; subagents?: Record<string, string> } | undefined;
+const depKindDir = (type: string): "skills" | "subagents" | undefined => {
+  if (type === "skill") return "skills";
+  if (type === "subagent") return "subagents";
+  return undefined;
 };
 
 const materializeDeps = async (
+  rootType: UnitType,
+  rootName: string,
   rootDir: string,
   env: NodeJS.ProcessEnv,
   fetcher?: Fetcher,
 ): Promise<{ deps: DepRecord[]; problems: DepProblem[] } | undefined> => {
-  const rootDeps = await readDependencies(rootDir);
-  if (!rootDeps) return undefined;
+  const depsResult = await fetchUnitDeps(rootType, rootName, env, fetcher);
+  if (!depsResult.ok) return undefined;
 
-  const hasSkills = rootDeps.skills && Object.keys(rootDeps.skills).length > 0;
-  const hasSubagents = rootDeps.subagents && Object.keys(rootDeps.subagents).length > 0;
-  if (!hasSkills && !hasSubagents) return undefined;
-
-  const lockfile = await readLockfile(rootDir);
+  const entries = depsResult.dependencies.filter((d) => d.type != null && d.name != null);
+  if (entries.length === 0) return undefined;
 
   const deps: DepRecord[] = [];
   const problems: DepProblem[] = [];
   const visited = new Set<string>();
 
-  const queue: DepQueue[] = [];
-
-  const enqueue = (
-    floors: Record<string, string>,
-    kind: "skills" | "subagents",
-    lock?: Lockfile,
-  ) => {
-    for (const [name, floor] of Object.entries(floors)) {
-      const lockKey = `${kind}/${name}`;
-      const lockedVersion = lock?.resolved?.[lockKey]?.version;
-      queue.push({ name, version: lockedVersion ?? floor, kind });
-    }
-  };
-
-  if (rootDeps.skills) enqueue(rootDeps.skills, "skills", lockfile);
-  if (rootDeps.subagents) enqueue(rootDeps.subagents, "subagents", lockfile);
-
-  while (queue.length > 0) {
-    const item = queue.shift()!;
-    const key = `${item.kind}/${item.name}@${item.version}`;
+  for (const entry of entries) {
+    const name = entry.name!;
+    const type = entry.type!;
+    const version = entry.version ?? entry.floor ?? "latest";
+    const key = `${type}/${name}@${version}`;
     if (visited.has(key)) continue;
     visited.add(key);
 
-    const depResult = await downloadToCache(`${item.name}@${item.version}`, env, fetcher);
+    const spec = version === "latest" ? name : `${name}@${version}`;
+    const depResult = await downloadToCache(spec, env, fetcher);
 
     if (!depResult.ok) {
-      problems.push({ name: item.name, message: depResult.message });
+      problems.push({ name, message: depResult.message });
       continue;
     }
 
-    const depType: UnitType = item.kind === "skills" ? "skill" : "subagent";
-    deps.push({ name: item.name, version: depResult.version, type: depType });
+    const depType = depResult.type;
+    deps.push({ name, version: depResult.version, type: depType });
 
-    const targetDir = path.join(rootDir, item.kind, item.name);
-    await fs.mkdir(path.dirname(targetDir), { recursive: true });
-    await fs.cp(depResult.dir, targetDir, { recursive: true });
-
-    const transitiveDeps = await readDependencies(depResult.dir);
-    if (transitiveDeps) {
-      if (transitiveDeps.skills) enqueue(transitiveDeps.skills, "skills");
-      if (transitiveDeps.subagents) enqueue(transitiveDeps.subagents, "subagents");
+    const kindDir = depKindDir(type);
+    if (kindDir) {
+      const targetDir = path.join(rootDir, kindDir, name);
+      await fs.mkdir(path.dirname(targetDir), { recursive: true });
+      await fs.cp(depResult.dir, targetDir, { recursive: true });
     }
   }
 
