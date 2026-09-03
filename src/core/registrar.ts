@@ -53,7 +53,7 @@ export const parseDownloadSpec = (input: string): ParseSpecResult => {
 };
 
 // ---------------------------------------------------------------------------
-// resolveUnit — GET /units/<type>/<name>
+// resolveUnit — GET /units/<dir>/<name>
 // ---------------------------------------------------------------------------
 
 export type CloneInfo = {
@@ -86,6 +86,16 @@ export type ResolveResult =
   | { ok: false; code: ResolveFailureCode; message: string; suggestions: string[] };
 
 const UNIT_TYPE_PATHS: UnitType[] = ["skillset", "skill", "subagent"];
+
+// The registrar routes on the plural top-level directory name; the client's
+// UnitType is singular. Map singular -> plural when building a /units/… URL.
+const UNIT_TYPE_DIRS: Record<UnitType, string> = {
+  skillset: "skillsets",
+  skill: "skills",
+  subagent: "subagents",
+};
+
+const unitTypeDir = (type: string): string => UNIT_TYPE_DIRS[type as UnitType] ?? type;
 
 export const resolveUnit = async (
   spec: DownloadSpec,
@@ -130,7 +140,7 @@ export const resolveUnit = async (
   let firstHttpError: { status: number; url: string } | undefined;
 
   for (const unitType of UNIT_TYPE_PATHS) {
-    const url = `${credentials.registrar}/units/${unitType}/${spec.name}`;
+    const url = `${credentials.registrar}/units/${unitTypeDir(unitType)}/${spec.name}`;
     let response: Response;
     try {
       response = await fetcher(url, { headers });
@@ -543,7 +553,7 @@ export const submitToRegistrar = async (
 };
 
 // ---------------------------------------------------------------------------
-// fetchArchive — GET /units/<type>/<name>/archive?version=X
+// fetchArchive — GET /units/<dir>/<name>/archive?version=X
 // ---------------------------------------------------------------------------
 
 export type FetchArchiveResult =
@@ -567,7 +577,7 @@ export const fetchArchive = async (
   }
 
   const params = new URLSearchParams({ version });
-  const url = `${credentials.registrar}/units/${type}/${name}/archive?${params}`;
+  const url = `${credentials.registrar}/units/${unitTypeDir(type)}/${name}/archive?${params}`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
   };
@@ -609,7 +619,7 @@ export const fetchArchive = async (
 };
 
 // ---------------------------------------------------------------------------
-// fetchUnitDeps — GET /units/<type>/<name>/deps
+// fetchUnitDeps — GET /units/<dir>/<name>/deps
 // ---------------------------------------------------------------------------
 
 export type DepsEntry = {
@@ -644,7 +654,7 @@ export const fetchUnitDeps = async (
     };
   }
 
-  const url = `${credentials.registrar}/units/${type}/${name}/deps`;
+  const url = `${credentials.registrar}/units/${unitTypeDir(type)}/${name}/deps`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
   };

@@ -373,7 +373,7 @@ describe("repo URL resolution", () => {
     };
 
     const fetcher: Fetcher = async (url) => {
-      if (url.includes("/units/skillset/my-skillset")) {
+      if (url.includes("/units/skillsets/my-skillset")) {
         return new Response(
           JSON.stringify({
             unit: {
@@ -433,7 +433,7 @@ describe("repo URL resolution", () => {
 
     const runner: GitRunner = async () => ({ stdout: "", stderr: "" });
     const fetcher: Fetcher = async (url) => {
-      if (url.includes("/units/skillset/my-skillset")) {
+      if (url.includes("/units/skillsets/my-skillset")) {
         return new Response(
           JSON.stringify({
             unit: {
