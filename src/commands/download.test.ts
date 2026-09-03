@@ -161,8 +161,8 @@ describe("download success", () => {
       "AGENTS.md": "# instructions\n",
     });
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
-      { "/units/skillset/my-skillset/archive": tarball },
+      { "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillsets/my-skillset/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -183,7 +183,7 @@ describe("download success", () => {
     const tarball2 = await makeTarballBuffer("my-skillset", "2.0.0");
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
       },
       {
         "/archive?version=1.0.0": tarball1,
@@ -206,7 +206,7 @@ describe("version caching", () => {
     await writeSkillset(tmp, "my-skillset", { version: "1.0.0" });
 
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
       {},
     );
 
@@ -220,8 +220,8 @@ describe("version caching", () => {
 
     const tarball = await makeTarballBuffer("my-skillset", "2.0.0");
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["2.0.0"]) },
-      { "/units/skillset/my-skillset/archive": tarball },
+      { "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["2.0.0"]) },
+      { "/units/skillsets/my-skillset/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "my-skillset@2.0.0" }, tmp.env, fetcher));
@@ -292,8 +292,8 @@ describe("extraction failure", () => {
     await seedCredentials();
     const corruptTarball = Buffer.from("this is not a valid gzipped tarball");
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
-      { "/units/skillset/my-skillset/archive": corruptTarball },
+      { "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillsets/my-skillset/archive": corruptTarball },
     );
 
     const result = refused(await downloadUnit({ spec: "my-skillset" }, tmp.env, fetcher));
@@ -353,15 +353,15 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skills/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
-        "/units/skill/bar-skill/archive": depTarball,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
+        "/units/skills/bar-skill/archive": depTarball,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "skill", name: "bar-skill", version: "1.0.0" },
         ]),
       },
@@ -400,15 +400,15 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/subagent/bar-sub": unitEnvelope("bar-sub", "subagent", ["1.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/subagents/bar-sub": unitEnvelope("bar-sub", "subagent", ["1.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
-        "/units/subagent/bar-sub/archive": depTarball,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
+        "/units/subagents/bar-sub/archive": depTarball,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "subagent", name: "bar-sub", version: "1.0.0" },
         ]),
       },
@@ -455,17 +455,17 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/skillset-a": unitEnvelope("skillset-a", "skillset", ["1.0.0"]),
-        "/units/skill/skill-b": unitEnvelope("skill-b", "skill", ["1.0.0"]),
-        "/units/skill/skill-c": unitEnvelope("skill-c", "skill", ["1.0.0"]),
+        "/units/skillsets/skillset-a": unitEnvelope("skillset-a", "skillset", ["1.0.0"]),
+        "/units/skills/skill-b": unitEnvelope("skill-b", "skill", ["1.0.0"]),
+        "/units/skills/skill-c": unitEnvelope("skill-c", "skill", ["1.0.0"]),
       },
       {
-        "/units/skillset/skillset-a/archive": aTarball,
-        "/units/skill/skill-b/archive": bTarball,
-        "/units/skill/skill-c/archive": cTarball,
+        "/units/skillsets/skillset-a/archive": aTarball,
+        "/units/skills/skill-b/archive": bTarball,
+        "/units/skills/skill-c/archive": cTarball,
       },
       {
-        "/units/skillset/skillset-a/deps": depsResponse("skillsets/skillset-a", [
+        "/units/skillsets/skillset-a/deps": depsResponse("skillsets/skillset-a", [
           { type: "skill", name: "skill-b", version: "1.0.0" },
           { type: "skill", name: "skill-c", version: "1.0.0", relation: "indirect" },
         ]),
@@ -507,15 +507,15 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0", "1.4.0", "2.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skills/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0", "1.4.0", "2.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
-        "/units/skill/bar-skill/archive": depTarball,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
+        "/units/skills/bar-skill/archive": depTarball,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "skill", name: "bar-skill", version: "1.4.0" },
         ]),
       },
@@ -543,15 +543,15 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/skill/good-skill": unitEnvelope("good-skill", "skill", ["1.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skills/good-skill": unitEnvelope("good-skill", "skill", ["1.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
-        "/units/skill/good-skill/archive": goodTarball,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
+        "/units/skills/good-skill/archive": goodTarball,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "skill", name: "good-skill", version: "1.0.0" },
           { type: "skill", name: "bad-skill", version: "1.0.0" },
         ]),
@@ -603,17 +603,17 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/skill/cycle-a": unitEnvelope("cycle-a", "skill", ["1.0.0"]),
-        "/units/skill/cycle-b": unitEnvelope("cycle-b", "skill", ["1.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skills/cycle-a": unitEnvelope("cycle-a", "skill", ["1.0.0"]),
+        "/units/skills/cycle-b": unitEnvelope("cycle-b", "skill", ["1.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
-        "/units/skill/cycle-a/archive": aTarball,
-        "/units/skill/cycle-b/archive": bTarball,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
+        "/units/skills/cycle-a/archive": aTarball,
+        "/units/skills/cycle-b/archive": bTarball,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "skill", name: "cycle-a", version: "1.0.0" },
           { type: "skill", name: "cycle-b", version: "1.0.0" },
         ]),
@@ -633,8 +633,8 @@ describe("dependency materialization", () => {
       "AGENTS.md": "# simple\n",
     });
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/simple": unitEnvelope("simple", "skillset", ["1.0.0"]) },
-      { "/units/skillset/simple/archive": tarball },
+      { "/units/skillsets/simple": unitEnvelope("simple", "skillset", ["1.0.0"]) },
+      { "/units/skillsets/simple/archive": tarball },
     );
 
     const result = succeeded(await downloadUnit({ spec: "simple" }, tmp.env, fetcher));
@@ -650,7 +650,7 @@ describe("dependency materialization", () => {
     });
 
     const fetcher = makeStubbedFetcher(
-      { "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
+      { "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]) },
       {},
     );
 
@@ -680,7 +680,7 @@ describe("dependency materialization", () => {
     });
 
     const fetcher: Fetcher = async (url: string) => {
-      if (url.includes("/units/skillset/my-skillset/deps")) {
+      if (url.includes("/units/skillsets/my-skillset/deps")) {
         return new Response(
           JSON.stringify({
             unit: "skillsets/my-skillset",
@@ -701,13 +701,13 @@ describe("dependency materialization", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("/units/skillset/my-skillset/archive")) {
+      if (url.includes("/units/skillsets/my-skillset/archive")) {
         return new Response(rootBuffer, { status: 200 });
       }
-      if (url.includes("/units/skill/baz-skill/archive")) {
+      if (url.includes("/units/skills/baz-skill/archive")) {
         return new Response(depTarball, { status: 200 });
       }
-      if (url.includes("/units/skillset/my-skillset")) {
+      if (url.includes("/units/skillsets/my-skillset")) {
         return new Response(
           JSON.stringify({
             unit: {
@@ -721,7 +721,7 @@ describe("dependency materialization", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("/units/skill/baz-skill")) {
+      if (url.includes("/units/skills/baz-skill")) {
         return new Response(
           JSON.stringify({
             unit: {
@@ -755,7 +755,7 @@ describe("dependency materialization", () => {
     });
 
     const fetcher: Fetcher = async (url: string) => {
-      if (url.includes("/units/skillset/my-skillset/deps")) {
+      if (url.includes("/units/skillsets/my-skillset/deps")) {
         return new Response(
           JSON.stringify({
             unit: "skillsets/my-skillset",
@@ -775,10 +775,10 @@ describe("dependency materialization", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("/units/skillset/my-skillset/archive")) {
+      if (url.includes("/units/skillsets/my-skillset/archive")) {
         return new Response(rootBuffer, { status: 200 });
       }
-      if (url.includes("/units/skillset/my-skillset")) {
+      if (url.includes("/units/skillsets/my-skillset")) {
         return new Response(
           JSON.stringify({
             unit: {
@@ -812,10 +812,10 @@ describe("dependency materialization", () => {
       if (url.includes("/deps")) {
         return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
       }
-      if (url.includes("/units/skillset/my-skillset/archive")) {
+      if (url.includes("/units/skillsets/my-skillset/archive")) {
         return new Response(rootBuffer, { status: 200 });
       }
-      if (url.includes("/units/skillset/my-skillset")) {
+      if (url.includes("/units/skillsets/my-skillset")) {
         return new Response(
           JSON.stringify({
             unit: {
@@ -851,14 +851,14 @@ describe("dependency materialization", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-        "/units/skill/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
+        "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+        "/units/skills/bar-skill": unitEnvelope("bar-skill", "skill", ["1.0.0"]),
       },
       {
-        "/units/skillset/my-skillset/archive": rootBuffer,
+        "/units/skillsets/my-skillset/archive": rootBuffer,
       },
       {
-        "/units/skillset/my-skillset/deps": depsResponse("skillsets/my-skillset", [
+        "/units/skillsets/my-skillset/deps": depsResponse("skillsets/my-skillset", [
           { type: "skill", name: "bar-skill", version: "1.0.0" },
         ]),
       },

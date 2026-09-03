@@ -144,51 +144,6 @@ describe("resolveCredentials", () => {
   });
 });
 
-describe("repo field", () => {
-  test("stores and loads a repo URL alongside registrar and token", async () => {
-    await saveCredentials(
-      { registrar: "https://r.example.com", token: "pat_abc", repo: "https://github.com/org/repo" },
-      tmp.env,
-    );
-
-    const load = await loadCredentials(tmp.env);
-    expect(load.ok && load.credentials).toMatchObject({
-      repo: "https://github.com/org/repo",
-    });
-  });
-
-  test("resolves NORI_REPO from env over stored value", async () => {
-    await saveCredentials(
-      { registrar: "https://r.example.com", token: "t", repo: "https://stored.com/repo" },
-      tmp.env,
-    );
-
-    const resolved = await resolveCredentials({
-      ...tmp.env,
-      NORI_REPO: "https://env.com/repo",
-    });
-
-    expect(resolved.repo).toBe("https://env.com/repo");
-  });
-
-  test("falls back to stored repo when NORI_REPO is absent", async () => {
-    await saveCredentials(
-      { registrar: "https://r.example.com", token: "t", repo: "https://stored.com/repo" },
-      tmp.env,
-    );
-
-    const resolved = await resolveCredentials(tmp.env);
-
-    expect(resolved.repo).toBe("https://stored.com/repo");
-  });
-
-  test("returns undefined repo when nothing is configured", async () => {
-    const resolved = await resolveCredentials(tmp.env);
-
-    expect(resolved.repo).toBeUndefined();
-  });
-});
-
 describe("clearCredentials", () => {
   test("removes the file", async () => {
     await saveCredentials({ registrar: "https://r.example.com", token: "pat_x" }, tmp.env);

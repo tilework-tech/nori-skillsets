@@ -1,11 +1,8 @@
-import { clearCredentials, resolveCredentials } from "../core/credentials.js";
+import { clearCredentials } from "../core/credentials.js";
 import { credentialsPath } from "../core/paths.js";
-import { revokeSession as defaultRevokeSession } from "../core/auth.js";
 import { clearFirebase as defaultClearFirebase } from "../core/firebase.js";
-import type { RevokeSessionResult } from "../core/auth.js";
 
 export type LogoutDeps = {
-  revokeSession?: (registrar: string, token: string) => Promise<RevokeSessionResult>;
   clearFirebase?: () => Promise<void>;
 };
 
@@ -16,18 +13,7 @@ export const logout = async (
   deps: LogoutDeps = {},
 ): Promise<LogoutResult> => {
   const file = credentialsPath(env);
-  const revoke = deps.revokeSession ?? defaultRevokeSession;
   const firebaseClear = deps.clearFirebase ?? defaultClearFirebase;
-
-  const { registrar, token } = await resolveCredentials(env);
-
-  if (registrar && token) {
-    try {
-      await revoke(registrar, token);
-    } catch {
-      // Best-effort: server may be unreachable or endpoint may not exist
-    }
-  }
 
   try {
     await firebaseClear();

@@ -1,4 +1,5 @@
 import { saveCredentials } from "../core/credentials.js";
+import { isValidApiToken } from "../core/apiToken.js";
 import { credentialsPath } from "../core/paths.js";
 import { fetchAuthConfig, exchangeSession, type FirebaseConfig } from "../core/auth.js";
 import { firebaseEmailLogin, firebaseGoogleLogin } from "../core/firebase.js";
@@ -20,6 +21,7 @@ export type LoginOptions = {
 export type LoginFailureCode =
   | "MISSING_REGISTRAR"
   | "INVALID_FLAGS"
+  | "INVALID_API_TOKEN"
   | "NON_INTERACTIVE_REFUSED"
   | "AUTH_FAILED"
   | "NETWORK_ERROR"
@@ -67,7 +69,7 @@ const nonInteractiveLogin = async (
   if (flagError) return flagError;
 
   if (options.token) {
-    return storeCredentials(options.registrar, options.token, "token", env);
+    return storeApiToken(options.registrar, options.token, env);
   }
 
   if (options.email && options.password) {
@@ -252,7 +254,7 @@ const interactiveLogin = async (
   }
 
   if (options.token) {
-    const result = await storeCredentials(registrar, options.token, "token", env);
+    const result = await storeApiToken(registrar, options.token, env);
     prompts.outro(result.ok ? `Logged in to ${registrar}` : result.message);
     return result;
   }
@@ -318,7 +320,7 @@ const interactiveLogin = async (
       prompts.cancel("login cancelled");
       return { ok: false, code: "CANCELLED", message: "login cancelled" };
     }
-    const result = await storeCredentials(registrar, token as string, "token", env);
+    const result = await storeApiToken(registrar, token as string, env);
     prompts.outro(result.ok ? `Logged in to ${registrar}` : result.message);
     return result;
   }
@@ -360,6 +362,21 @@ const interactiveLogin = async (
   }
 
   return { ok: false, code: "INVALID_FLAGS", message: "unexpected auth method" };
+};
+
+const storeApiToken = async (
+  registrar: string,
+  token: string,
+  env: NodeJS.ProcessEnv,
+): Promise<LoginResult> => {
+  if (!isValidApiToken(token)) {
+    return {
+      ok: false,
+      code: "INVALID_API_TOKEN",
+      message: "--token must be a nori_ API key (format: nori_<org>_<64 hex chars>)",
+    };
+  }
+  return storeCredentials(registrar, token, "token", env);
 };
 
 const storeCredentials = async (

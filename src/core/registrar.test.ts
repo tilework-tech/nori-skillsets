@@ -17,19 +17,13 @@ import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-const unitEnvelope = (
-  name: string,
-  type: string,
-  versions: string[],
-  extra: Record<string, unknown> = {},
-) => ({
+const unitEnvelope = (name: string, type: string, versions: string[]) => ({
   unit: {
     path: `${type}s/${name}`,
     type,
     name,
     state: "published",
     versions,
-    ...extra,
   },
 });
 
@@ -118,10 +112,10 @@ describe("resolveUnit", () => {
     }
   });
 
-  test("resolves a skillset from GET /units/skillset/<name>", async () => {
+  test("resolves a skillset from GET /units/skillsets/<name>", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -133,10 +127,25 @@ describe("resolveUnit", () => {
     }
   });
 
+  test("requests the plural skillsets directory, not the singular type", async () => {
+    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
+    let firstUrl = "";
+    const fetcher: Fetcher = async (url) => {
+      if (!firstUrl) firstUrl = url;
+      return new Response(JSON.stringify(unitEnvelope("my-skillset", "skillset", ["1.0.0"])), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
+    expect(firstUrl).toBe("https://noriskillsets.dev/units/skillsets/my-skillset");
+  });
+
   test("tries skill endpoint when skillset returns 404", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skill/my-skill": unitEnvelope("my-skill", "skill", ["2.0.0"]),
+      "/units/skills/my-skill": unitEnvelope("my-skill", "skill", ["2.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skill", version: undefined }, tmp.env, fetcher);
@@ -149,7 +158,7 @@ describe("resolveUnit", () => {
   test("tries subagent endpoint when skillset and skill return 404", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/subagent/my-agent": unitEnvelope("my-agent", "subagent", ["1.0.0"]),
+      "/units/subagents/my-agent": unitEnvelope("my-agent", "subagent", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-agent", version: undefined }, tmp.env, fetcher);
@@ -173,7 +182,7 @@ describe("resolveUnit", () => {
   test("resolves a specific version when requested", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: "1.0.0" }, tmp.env, fetcher);
@@ -186,7 +195,7 @@ describe("resolveUnit", () => {
   test("resolves latest version when no version specified", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -199,7 +208,7 @@ describe("resolveUnit", () => {
   test("returns VERSION_NOT_FOUND when the requested version does not exist", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: "9.9.9" }, tmp.env, fetcher);
@@ -261,9 +270,9 @@ describe("resolveUnit", () => {
   test("returns NETWORK_ERROR when all endpoints return non-404 errors", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": 500,
-      "/units/skill/my-skillset": 500,
-      "/units/subagent/my-skillset": 500,
+      "/units/skillsets/my-skillset": 500,
+      "/units/skills/my-skillset": 500,
+      "/units/subagents/my-skillset": 500,
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -283,37 +292,6 @@ describe("resolveUnit", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe("NETWORK_ERROR");
-    }
-  });
-
-  test("returns clone info when unit detail includes a clone field", async () => {
-    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"], {
-        clone: { url: "https://github.com/org/repo.git", paths: ["skillsets/my-skillset"] },
-      }),
-    });
-
-    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.clone).toEqual({
-        url: "https://github.com/org/repo.git",
-        paths: ["skillsets/my-skillset"],
-      });
-    }
-  });
-
-  test("clone is undefined when unit detail has no clone field", async () => {
-    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    const fetcher = stubFetcher({
-      "/units/skillset/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-    });
-
-    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.clone).toBeUndefined();
     }
   });
 });
@@ -846,7 +824,7 @@ describe("fetchArchive", () => {
     };
 
     await fetchArchive("skill", "my-skill", "2.0.0", tmp.env, fetcher);
-    expect(capturedUrl).toContain("/units/skill/my-skill/archive");
+    expect(capturedUrl).toContain("/units/skills/my-skill/archive");
     expect(capturedUrl).toContain("version=2.0.0");
   });
 
@@ -921,7 +899,7 @@ describe("fetchUnitDeps", () => {
   test("returns dependency list on success", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillset/my-skillset/deps": {
+      "/units/skillsets/my-skillset/deps": {
         unit: "skillsets/my-skillset",
         commit: "abc123",
         dependencies: [
@@ -982,7 +960,7 @@ describe("fetchUnitDeps", () => {
     };
 
     await fetchUnitDeps("skillset", "my-skillset", tmp.env, fetcher);
-    expect(capturedUrl).toContain("/units/skillset/my-skillset/deps");
+    expect(capturedUrl).toContain("/units/skillsets/my-skillset/deps");
   });
 
   test("sends Authorization header", async () => {
