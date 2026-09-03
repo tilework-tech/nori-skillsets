@@ -135,22 +135,68 @@ the removed symbol names. Sources: Commander.js README + `lib/help.js` `visibleC
 (https://github.com/tj/commander.js), typescript-eslint `no-unused-vars`
 (https://typescript-eslint.io/rules/no-unused-vars/).
 
-## P1-4 — `nori_` API key credential + logout (follow-up, NOT this commit)
+## P1-4 — `nori_` API key credential + logout (this commit)
 
-Current state:
+Current state (verified in-repo):
 
 - `login.ts` stores the **Firebase ID token** (email/google flows) or a raw pass-through `--token`
-  string (unvalidated) via `saveCredentials` (`credentials.json`, `chmod 0600`). No refresh anywhere.
+  string (**unvalidated** — accepts any string, including a forge PAT) via `saveCredentials`
+  (`credentials.json`, `chmod 0600`). No refresh anywhere.
 - Firebase ID tokens live ~1h and are not refreshed (`firebase.ts` calls `getIdToken()` once; no
   `onIdTokenChanged`/`getIdToken(true)`). Standard keep-alive is a refresh-token exchange at
   `securetoken.googleapis.com/v1/token`.
-- `apiToken.ts` has `isValidApiToken` / `extractOrgIdFromApiToken` for the
-  `nori_<org>_<64-hex>` format, but they are wired into nothing (dead until this item).
-- `logout.ts` best-effort POSTs `revokeSession` → `${registrar}/api/auth/logout` (a route the spec
-  says the registrar does not expose) inside a swallowing try/catch, then clears local state.
+- `apiToken.ts` has `isValidApiToken` / `extractOrgIdFromApiToken` for the `nori_<org>_<64-hex>`
+  format (`/^nori_([a-z0-9]+(?:-[a-z0-9]+)*)_([a-f0-9]{64})$/`), but they are wired into nothing —
+  the only importer is `apiToken.test.ts`.
+- `logout.ts` best-effort POSTs `revokeSession` → `${registrar}/api/auth/logout` (a route the
+  registrar does **not** expose) inside a swallowing `try/catch`, then clears local state.
 
-Rationale for the target (`nori_` API key over stored ID token), for the follow-up commit: a
-server-issued opaque, prefixed, scoped, revocable key needs no client refresh loop, is instantly
-revocable server-side, and is a narrower/scannable secret. Store with `0600` (or OS keychain).
-Sources: Firebase "Manage User Sessions" (1h ID token; refresh-token exchange), WorkOS/Logto CLI-auth
-guides, Duende token-revocation guidance.
+### Canonical contract (verified against v1 `nori-skillsets` + `nori-registrar`)
+
+- v1 registrar `authenticate` (`server/src/middleware/auth.ts:64-219`) accepts **two** identities:
+  a `nori_` API key (`token.startsWith('nori_')` → sha256 hash → server-side `api_keys` lookup) or,
+  in the else branch, a **Firebase ID token** (`verifyIdToken`). So a Firebase ID token **and** a
+  `nori_` key are both valid client credentials — this matches the v2 target design
+  ("Identity = a Firebase ID token **or** a `nori_` API key, on both sides").
+- v1 client `loginWithApiToken` validates the pasted key with `isValidApiToken` and **rejects**
+  malformed keys before storing (`src/cli/commands/login/login.ts:341`). This is the pattern to
+  mirror on v2's `--token` path.
+- v1 `logout` is **local-only**: `updateConfig({ auth: null })`, **no** network call, **no** server
+  route. A tree-wide search of the v1 registrar found **no** logout/session/revoke route; the only
+  revocation is admin `DELETE /api-keys/:id`. So "clear local credential" is the correct, complete
+  logout. Confirmed by external practice: `gh auth logout` and `cargo logout` are local-only and
+  explicitly do **not** revoke server-side (cargo prints a "visit the website to revoke" note).
+- An opaque long-lived API key needs **no** client refresh loop (nothing to refresh; server
+  revokes/rotates). Building refresh-token exchange would be re-implementing the v1 mechanism the
+  spec deprecates in favor of the key → **out of scope / YAGNI**.
+
+### Settled implementation decisions (this commit, client only)
+
+1. **Validate `--token` as a `nori_` API key.** Wire `isValidApiToken` into the login token path
+   (all three entry points: non-interactive `--token`, interactive `--token`, interactive "API
+   Token" prompt) via one helper `storeApiToken(registrar, token, env)` that rejects a malformed key
+   with a new `INVALID_API_TOKEN` failure code (mapped to `EXIT_USAGE`, like `INVALID_FLAGS`) and
+   does **not** write credentials. The Firebase email/google paths keep `storeCredentials(..., idToken,
+"email"/"google")` unchanged — a Firebase ID token stays a valid alternative identity. Flag
+   validation (`validateFlags`) already runs **before** the token store, so combined-flag tests
+   (`--token`+`--google`, etc.) keep returning `INVALID_FLAGS`.
+2. **Drop the dead logout route.** Delete `revokeSession` + `RevokeSessionResult` from `auth.ts`.
+   `logout.ts` no longer resolves credentials or calls any server route: it calls `clearFirebase`
+   (best-effort, local SDK teardown — a genuine system boundary, kept) then `clearCredentials`.
+   `LogoutDeps` narrows to `{ clearFirebase? }`. This also removes a `try/catch` that swallowed a
+   guaranteed-to-fail call, honoring the repo rule "only try/catch on system boundaries."
+
+### Scope boundary (explicit)
+
+The full target — SSO login **issuing** a `nori_` key — requires a registrar key-mint endpoint
+(post-P0-1) and is **out of scope** for this client repo. This commit makes the client's durable
+`--token` credential a validated `nori_` key and removes the dead logout route; the Firebase SSO
+path continues to store a (short-lived, un-refreshed) ID token as a valid alternative identity. Its
+~1h expiry is a documented known limitation whose resolution is either registrar-side key issuance
+or the deprecated v1 refresh-token exchange — neither built here.
+
+Sources: v1 `nori-skillsets` / `nori-registrar` (canonical, read-only); Firebase "Manage User
+Sessions" (1h ID token, revocation is a server-side admin action); `gh auth logout` /
+`cargo logout` (local-only logout); apikeys.guide + GitHub token-format blog (client-side format
+validation is an accepted fast-fail guard, not a security control); RFC 7009 (revocation endpoints
+are optional; local-only logout is standards-compliant when none exists).

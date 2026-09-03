@@ -17,6 +17,8 @@ afterEach(async () => {
 });
 
 const REGISTRAR = "https://r.example.com";
+const API_KEY = `nori_testorg_${"a".repeat(64)}`;
+const OTHER_API_KEY = `nori_testorg_${"b".repeat(64)}`;
 
 const makeAuthConfigFetcher = (
   firebaseConfig = { apiKey: "k", authDomain: "d", projectId: "p", appId: "a" },
@@ -49,9 +51,9 @@ const makeAuthConfigFetcher = (
 };
 
 describe("login — non-interactive with --token", () => {
-  test("stores registrar and token in credentials", async () => {
+  test("stores registrar and a valid nori_ API key in credentials", async () => {
     const result = await login(
-      { registrar: REGISTRAR, token: "pat_abc", interactive: false },
+      { registrar: REGISTRAR, token: API_KEY, interactive: false },
       tmp.env,
     );
 
@@ -61,13 +63,13 @@ describe("login — non-interactive with --token", () => {
     const load = await loadCredentials(tmp.env);
     expect(load.ok && load.credentials).toMatchObject({
       registrar: REGISTRAR,
-      token: "pat_abc",
+      token: API_KEY,
     });
   });
 
   test("reports the credentials path on success", async () => {
     const result = await login(
-      { registrar: REGISTRAR, token: "pat_abc", interactive: false },
+      { registrar: REGISTRAR, token: API_KEY, interactive: false },
       tmp.env,
     );
 
@@ -83,7 +85,7 @@ describe("login — non-interactive with --token", () => {
     await saveCredentials({ registrar: "https://old.com", token: "old" }, tmp.env);
 
     const result = await login(
-      { registrar: REGISTRAR, token: "new_token", interactive: false },
+      { registrar: REGISTRAR, token: OTHER_API_KEY, interactive: false },
       tmp.env,
     );
 
@@ -91,7 +93,58 @@ describe("login — non-interactive with --token", () => {
     const load = await loadCredentials(tmp.env);
     expect(load.ok && load.credentials).toMatchObject({
       registrar: REGISTRAR,
-      token: "new_token",
+      token: OTHER_API_KEY,
+    });
+  });
+
+  test("rejects a token that is not a nori_ API key and stores nothing", async () => {
+    const result = await login(
+      { registrar: REGISTRAR, token: "pat_abc", interactive: false },
+      tmp.env,
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("INVALID_API_TOKEN");
+    }
+
+    const load = await loadCredentials(tmp.env);
+    expect(load.ok && load.credentials).toEqual({});
+  });
+
+  test("rejects a nori_ token whose secret is the wrong length", async () => {
+    const nearMiss = `nori_testorg_${"a".repeat(63)}`;
+
+    const result = await login(
+      { registrar: REGISTRAR, token: nearMiss, interactive: false },
+      tmp.env,
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("INVALID_API_TOKEN");
+    }
+
+    const load = await loadCredentials(tmp.env);
+    expect(load.ok && load.credentials).toEqual({});
+  });
+
+  test("does not overwrite existing credentials when the new token is malformed", async () => {
+    await saveCredentials({ registrar: "https://old.com", token: OTHER_API_KEY }, tmp.env);
+
+    const result = await login(
+      { registrar: REGISTRAR, token: "not-a-key", interactive: false },
+      tmp.env,
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("INVALID_API_TOKEN");
+    }
+    const load = await loadCredentials(tmp.env);
+    expect(load.ok && load.credentials).toMatchObject({
+      registrar: "https://old.com",
+      token: OTHER_API_KEY,
     });
   });
 });

@@ -1570,9 +1570,11 @@ describe("completion", () => {
 });
 
 describe("login", () => {
+  const API_KEY = `nori_testorg_${"a".repeat(64)}`;
+
   test("stores credentials with --registrar and --token and exits 0", async () => {
     const result = await runCli(
-      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      ["login", "--registrar", "https://r.example.com", "--token", API_KEY, "--json"],
       tmp.env,
     );
 
@@ -1583,7 +1585,7 @@ describe("login", () => {
 
   test("reports the registrar and method in the success output", async () => {
     const result = await runCli(
-      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      ["login", "--registrar", "https://r.example.com", "--token", API_KEY, "--json"],
       tmp.env,
     );
 
@@ -1591,6 +1593,18 @@ describe("login", () => {
     const data = payload.data as Record<string, unknown>;
     expect(data.registrar).toBe("https://r.example.com");
     expect(data.method).toBe("token");
+  });
+
+  test("a --token that is not a nori_ API key is a usage error", async () => {
+    const result = await runCli(
+      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      tmp.env,
+    );
+
+    expect(result.exitCode).toBe(2);
+    const payload = soleJsonDocument(result);
+    expect(payload.ok).toBe(false);
+    expect((payload.error as Record<string, unknown>).code).toBe("INVALID_API_TOKEN");
   });
 
   test("missing --registrar in non-interactive mode is a usage error", async () => {
@@ -1634,7 +1648,14 @@ describe("logout", () => {
 
   test("clears previously stored credentials", async () => {
     await runCli(
-      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      [
+        "login",
+        "--registrar",
+        "https://r.example.com",
+        "--token",
+        `nori_testorg_${"a".repeat(64)}`,
+        "--json",
+      ],
       tmp.env,
     );
 
@@ -1793,8 +1814,9 @@ describe("sync", () => {
 
 describe("login backward compatibility", () => {
   test("--registrar and --token still stores credentials (backward compat)", async () => {
+    const apiKey = `nori_testorg_${"a".repeat(64)}`;
     const result = await runCli(
-      ["login", "--registrar", "https://r.example.com", "--token", "pat_abc", "--json"],
+      ["login", "--registrar", "https://r.example.com", "--token", apiKey, "--json"],
       tmp.env,
     );
 
@@ -1803,7 +1825,7 @@ describe("login backward compatibility", () => {
     const creds = await loadCredentials(tmp.env);
     expect(creds.ok && creds.credentials).toMatchObject({
       registrar: "https://r.example.com",
-      token: "pat_abc",
+      token: apiKey,
     });
   });
 });

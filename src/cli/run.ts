@@ -240,7 +240,10 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .command("login")
     .description("Authenticate with a registrar")
     .option("--registrar <url>", "registrar URL to authenticate against")
-    .option("--token <token>", "API token for direct authentication")
+    .option(
+      "--token <token>",
+      "nori_ API key for direct authentication (nori_<org>_<64 hex chars>)",
+    )
     .option("--email <email>", "email for Firebase email/password authentication")
     .option("--password <password>", "password for Firebase email/password authentication")
     .option("--google", "use Google SSO authentication")
@@ -527,7 +530,9 @@ const loginOutcome = (result: LoginResult): Outcome => {
       code: result.code,
       message: result.message,
       exit:
-        result.code === "INVALID_FLAGS" || result.code === "MISSING_REGISTRAR"
+        result.code === "INVALID_FLAGS" ||
+        result.code === "MISSING_REGISTRAR" ||
+        result.code === "INVALID_API_TOKEN"
           ? EXIT_USAGE
           : EXIT_FAILED,
       source: sourceFile("commands/login"),

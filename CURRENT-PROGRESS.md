@@ -68,14 +68,51 @@ Docs: `docs.md`, `src/docs.md`, `src/core/docs.md`, `src/commands/docs.md`, `src
 to remove clone / promote / `git.ts` / `NORI_REPO` / `CloneInfo` and state that all git is
 server-side.
 
-## Remaining client-side work (follow-up commits, not started)
+### P1-4 — `nori_` API key credential + dead-logout removal (this branch)
 
-### P1-4 — `nori_` API key credential + logout
+Two client-side auth defects closed:
 
-Switch the stored CLI credential to a long-lived `nori_` API key (the `nori_<org>_<64-hex>`
-validators already exist in `src/core/apiToken.ts` but are wired into nothing). Today `login.ts`
-stores a raw ~1h Firebase ID token with no refresh. Fix or drop the dead `logout` call to
-`/api/auth/logout` (a route the registrar does not expose; the client currently swallows the error).
+1. **`--token` now stores a validated `nori_` API key.** `apiToken.ts`'s `isValidApiToken`
+   (`nori_<org>_<64-hex>`) was dead code — no production caller. A new `storeApiToken()` helper in
+   `src/commands/login.ts` runs every `--token` entry point (non-interactive, interactive flag,
+   interactive prompt) through `isValidApiToken`; a malformed token is rejected with a new
+   `INVALID_API_TOKEN` failure code (mapped to `EXIT_USAGE`/exit 2 in `loginOutcome`) and **nothing**
+   is written to the credentials file. The Firebase email/Google SSO paths are unchanged — a Firebase
+   ID token stays a valid alternative identity per the target design (registrar accepts either a
+   Firebase ID token or a `nori_` key). Flag validation still runs before the token store, so
+   combined-flag errors keep returning `INVALID_FLAGS`.
+2. **Dropped the dead logout route.** `logout` used to POST `${registrar}/api/auth/logout` — a route
+   the registrar does not expose — via `revokeSession`, swallowing the guaranteed failure. Deleted
+   `revokeSession` + `RevokeSessionResult` from `src/core/auth.ts`. `src/commands/logout.ts` is now
+   local-only: `clearFirebase` (best-effort local SDK teardown) then `clearCredentials`, no network
+   call, no credential resolution. `LogoutDeps` narrowed to `{ clearFirebase? }`. This mirrors the
+   canonical v1 client (logout is a pure local clear) and removes a try/catch that violated the
+   "try/catch only at system boundaries" rule.
+
+TDD: drove (1) through new RED tests in `login.test.ts` (malformed `--token` → `INVALID_API_TOKEN`,
+nothing written; a `nori_`-prefixed wrong-length near-miss is also rejected, forcing delegation to
+the strict validator) and `run.test.ts` (CLI exit 2 + `INVALID_API_TOKEN`); flipped the happy-path
+`--token` tests from raw `pat_abc` strings to a valid `nori_` key (they encoded the old "any string"
+contract). For (2), deleted the obsolete `revokeSession` behavior tests in `auth.test.ts` /
+`logout.test.ts` rather than inverting them (they exercised removed, incorrect behavior); the
+"still clears credentials when clearFirebase throws" test preserves the resilience intent. Full
+suite: 1286 passing. Lint (types + eslint + prettier) clean.
+
+Docs: `src/core/docs.md`, `src/commands/docs.md`, `src/docs.md`, and root `docs.md` updated —
+"PAT token" mislabel → identity token (`nori_` key or SSO ID token), `revokeSession`/`/api/auth/logout`
+removed, `apiToken` validators noted as wired in, logout described as local-only.
+
+**Scope boundary:** the full target — SSO login **issuing** a `nori_` key — needs a registrar
+key-mint endpoint (post-P0-1) and is out of scope for this repo. This branch makes the durable
+`--token` credential a validated `nori_` key and kills the dead logout route; the SSO path keeps
+storing a short-lived (un-refreshed) Firebase ID token as a valid alternative identity. Its ~1h
+expiry is a known limitation whose resolution is registrar-side key issuance or the deprecated v1
+refresh-token exchange — neither built here (YAGNI: an opaque key has nothing to refresh).
+
+## Remaining client-side work
+
+None currently in scope. The SSO→`nori_`-key exchange depends on registrar work (see scope boundary
+above).
 
 ## Out of scope (this repo)
 
