@@ -56,11 +56,6 @@ export const parseDownloadSpec = (input: string): ParseSpecResult => {
 // resolveUnit — GET /units/<dir>/<name>
 // ---------------------------------------------------------------------------
 
-export type CloneInfo = {
-  url: string;
-  paths?: string[];
-};
-
 export type UnitDetail = {
   path: string;
   type: UnitType;
@@ -68,7 +63,6 @@ export type UnitDetail = {
   state: string;
   versions: string[];
   description?: string;
-  clone?: CloneInfo;
 };
 
 export type ResolveFailureCode =
@@ -81,7 +75,6 @@ export type ResolveResult =
       type: UnitType;
       version: string;
       versions: string[];
-      clone?: CloneInfo;
     }
   | { ok: false; code: ResolveFailureCode; message: string; suggestions: string[] };
 
@@ -134,7 +127,6 @@ export const resolveUnit = async (
         state: string;
         versions: string[];
         description?: string;
-        clone?: { url: string; paths?: string[] };
       }
     | undefined;
   let firstHttpError: { status: number; url: string } | undefined;
@@ -174,7 +166,6 @@ export const resolveUnit = async (
         state: string;
         versions: string[];
         description?: string;
-        clone?: { url: string; paths?: string[] };
       };
     };
     if (envelope.unit) {
@@ -220,7 +211,6 @@ export const resolveUnit = async (
     type: unitData.type as UnitType,
     version: resolvedVersion,
     versions: allVersions,
-    clone: unitData.clone,
   };
 };
 

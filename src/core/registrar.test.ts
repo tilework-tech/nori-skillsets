@@ -17,19 +17,13 @@ import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-const unitEnvelope = (
-  name: string,
-  type: string,
-  versions: string[],
-  extra: Record<string, unknown> = {},
-) => ({
+const unitEnvelope = (name: string, type: string, versions: string[]) => ({
   unit: {
     path: `${type}s/${name}`,
     type,
     name,
     state: "published",
     versions,
-    ...extra,
   },
 });
 
@@ -298,37 +292,6 @@ describe("resolveUnit", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe("NETWORK_ERROR");
-    }
-  });
-
-  test("returns clone info when unit detail includes a clone field", async () => {
-    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"], {
-        clone: { url: "https://github.com/org/repo.git", paths: ["skillsets/my-skillset"] },
-      }),
-    });
-
-    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.clone).toEqual({
-        url: "https://github.com/org/repo.git",
-        paths: ["skillsets/my-skillset"],
-      });
-    }
-  });
-
-  test("clone is undefined when unit detail has no clone field", async () => {
-    await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
-    const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
-    });
-
-    const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.clone).toBeUndefined();
     }
   });
 });

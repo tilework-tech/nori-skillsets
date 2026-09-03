@@ -20,8 +20,6 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cacheDir } from "../commands/dir.js";
-import { cloneUnit, type CloneResult } from "../commands/clone.js";
-import { promoteUnit, type PromoteResult } from "../commands/promote.js";
 import { publishUnit, type PublishResult } from "../commands/publish.js";
 import { submitUnit, type SubmitResult } from "../commands/submit.js";
 import { downloadUnit, type DownloadResult } from "../commands/download.js";
@@ -304,16 +302,6 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
-    .command("clone")
-    .description("Clone a unit from the org repo via dep-aware sparse checkout")
-    .argument("<name>", "unit to clone")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/clone")}`)
-    .action(async (name: string) => {
-      collect(cloneOutcome(await cloneUnit({ name }, io.env)));
-    });
-
-  program
     .command("submit")
     .description("Submit a skillset from the local cache to the org repo for review")
     .argument("<name>", "skillset to submit")
@@ -331,17 +319,6 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .addHelpText("after", `\nSource: ${sourceFile("commands/publish")}`)
     .action(async (name: string) => {
       collect(publishOutcome(await publishUnit({ name }, io.env)));
-    });
-
-  program
-    .command("promote")
-    .description("Promote an inlined skill or subagent to a top-level unit in the org repo")
-    .argument("<skillset>", "skillset containing the inlined unit")
-    .argument("<unit>", "inlined skill or subagent to promote")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/promote")}`)
-    .action(async (skillset: string, unit: string) => {
-      collect(promoteOutcome(await promoteUnit({ skillset, unit }, io.env)));
     });
 
   program
@@ -384,33 +361,6 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
   addInspectCommands(program, io, collect);
 
   return program;
-};
-
-const cloneOutcome = (result: CloneResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/clone"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.dest],
-    data: {
-      name: result.name,
-      type: result.type,
-      dest: result.dest,
-      deps: result.deps,
-    },
-    notes:
-      result.deps.length > 0
-        ? [`cloned ${result.name} with ${result.deps.length} dep(s): ${result.deps.join(", ")}`]
-        : [`cloned ${result.name}`],
-  };
 };
 
 const submitOutcome = (result: SubmitResult): Outcome => {
@@ -458,32 +408,6 @@ const publishOutcome = (result: PublishResult): Outcome => {
       tag: result.tag,
     },
     notes: [`published ${result.name}@${result.version} as ${result.tag}`],
-  };
-};
-
-const promoteOutcome = (result: PromoteResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/promote"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.branch],
-    data: {
-      name: result.name,
-      skillset: result.skillset,
-      type: result.type,
-      branch: result.branch,
-    },
-    notes: [
-      `promoted ${result.name} (${result.type}) from ${result.skillset} on branch ${result.branch}`,
-    ],
   };
 };
 

@@ -9,7 +9,6 @@ import { credentialsPath } from "./paths.js";
 const credentialsSchema = z.looseObject({
   registrar: z.string().optional(),
   token: z.string().optional(),
-  repo: z.string().optional(),
 });
 
 export type Credentials = z.infer<typeof credentialsSchema>;
@@ -73,7 +72,6 @@ export const saveCredentials = async (
 export type ResolvedCredentials = {
   registrar: string | undefined;
   token: string | undefined;
-  repo: string | undefined;
 };
 
 export const resolveCredentials = async (
@@ -81,7 +79,6 @@ export const resolveCredentials = async (
 ): Promise<ResolvedCredentials> => {
   const envRegistrar = env.NORI_REGISTRAR?.trim();
   const envToken = env.NORI_TOKEN?.trim();
-  const envRepo = env.NORI_REPO?.trim();
 
   const load = await loadCredentials(env);
   const stored = load.ok ? load.credentials : {};
@@ -90,7 +87,6 @@ export const resolveCredentials = async (
     registrar:
       (envRegistrar && envRegistrar.length > 0 ? envRegistrar : stored.registrar) ?? undefined,
     token: (envToken && envToken.length > 0 ? envToken : stored.token) ?? undefined,
-    repo: (envRepo && envRepo.length > 0 ? envRepo : stored.repo) ?? undefined,
   };
 };
 

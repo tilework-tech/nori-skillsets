@@ -6,8 +6,8 @@ The registrar-side defect **P0-1** (forge-PAT-as-identity) is out of scope for t
 
 Client-side defects to close, in the spec's suggested order:
 
-- **P0-3** — unit-path type segment: client sends singular, server matches plural. **(this commit)**
-- **P0-2** — remove client-side git (`clone`, `promote`, `git.ts`, `NORI_REPO`, `clone.url`). _(follow-up)_
+- **P0-3** — unit-path type segment: client sends singular, server matches plural. _(done)_
+- **P0-2** — remove client-side git (`clone`, `promote`, `git.ts`, `NORI_REPO`, `clone.url`). **(this commit)**
 - **P1-4** — CLI credential should be a `nori_` API key; fix/drop the dead logout route. _(follow-up)_
 
 ---
@@ -70,21 +70,70 @@ Azure REST API Guidelines (collection segment "unabbreviated, pluralized").
 
 ---
 
-## P0-2 — remove client-side git (follow-up, NOT this commit)
+## P0-2 — remove client-side git (this commit)
 
-Current state (for the next commit; nothing changed here):
+Settled by spec Q5 / P0-2: delete `clone` + `promote`, `src/core/git.ts`, the `NORI_REPO`
+credential/env consumption, and the `clone.url` (`CloneInfo` / `UnitDetail.clone`) plumbing. The
+client must never hold a forge credential and never run data-plane git. Publishing stays as a plain
+identity-authenticated HTTP POST (`submit` / `publish`, unchanged). Power users run `git clone`
+themselves.
 
-- `src/core/git.ts` (~207 lines): `systemGit` runner plus `cloneSparse` / `sparseCheckoutAdd` /
-  `commitAll` / `checkoutBranch` / `pushBranch`. Injects the stored token as the HTTPS password via a
-  temp `GIT_ASKPASS` script (`buildAuthEnv`). Imported **only** by `clone.ts` and `promote.ts`.
-- `src/commands/clone.ts` (`cloneUnit`) and `src/commands/promote.ts` (`promoteUnit`) are the two
-  consumers; both resolve a repo URL from `NORI_REPO` (`credentials.repo`) or the registrar
-  `clone.url` (`resolveUnit(...).clone?.url`), then shell out to git with the token.
-- `NORI_REPO` is read in `src/core/credentials.ts` (`resolveCredentials`). `CloneInfo` /
-  `UnitDetail.clone` live in `src/core/registrar.ts`.
-- CLI help/completion are generated dynamically from Commander (`src/cli/help.ts`,
-  `src/cli/commandTree.ts`) — removing the commands from `src/cli/run.ts` (registered ~306-314 and
-  ~336-345) updates them automatically; no static entries to edit.
+### Verified blast radius (code research, exact)
+
+**Delete entire files** (source): `src/core/git.ts`, `src/commands/clone.ts`,
+`src/commands/promote.ts`. **Delete entire test files** (they test removed behavior):
+`src/core/git.test.ts`, `src/commands/clone.test.ts`, `src/commands/promote.test.ts`.
+
+`src/core/git.ts` exports (all consumed only by clone.ts/promote.ts/git.test.ts): `systemGit`,
+`cloneSparse`, `sparseCheckoutAdd`, `commitAll`, `checkoutBranch`, `pushBranch`, plus their option/
+result types and `GitRunner`. `buildAuthEnv` (the `GIT_ASKPASS` token injector) is module-internal.
+
+**Edit source:**
+
+- `src/cli/run.ts` — remove the two imports (`cloneUnit`/`CloneResult`, `promoteUnit`/`PromoteResult`,
+  ~L23-24), the `clone` command registration (~L306-314), the `promote` registration (~L336-345), and
+  the `cloneOutcome` (~L389-414) and `promoteOutcome` (~L464-488) mapping functions.
+- `src/testing/verbs.ts` — remove `"clone"` and `"promote"` from `VERBS` (the canonical verb list).
+- `src/commands/completion.ts` — remove the `clone` and `promote` entries from `ARGUMENT_VALUES`
+  (dead once the tree no longer has them; `unmappedValues` is tree→table so it would not flag them,
+  but they must go for consistency).
+- `src/core/credentials.ts` — remove `repo` from `credentialsSchema`, from `ResolvedCredentials`,
+  the `envRepo`/`NORI_REPO` read, and the `repo:` clause of the `resolveCredentials` return.
+- `src/core/registrar.ts` — delete the `CloneInfo` type and every `clone?` field: on `UnitDetail`,
+  on the `ResolveResult` success arm, on the two inline `unitData`/`envelope` literal types, and the
+  `clone: unitData.clone` line in the `resolveUnit` return. `resolveUnit` keeps `name`/`type`/
+  `version`/`versions`. `CloneInfo` is not imported anywhere else.
+
+**Edit tests (trim blocks that exercise removed behavior):**
+
+- `src/core/credentials.test.ts` — remove the `describe("repo field", …)` block.
+- `src/core/registrar.test.ts` — remove the two `clone`-field tests.
+- `src/cli/run.test.ts` — remove the `describe("clone")` and `describe("promote")` blocks; drop the
+  now-meaningless `repo:` key from the `saveCredentials(...)` literals in the `submit` and `publish`
+  blocks.
+
+### TDD lever (real invariant, not a "confirms-removal" test)
+
+`src/cli/completionShell.test.ts` ("offers exactly the verbs the CLI has") generates the shell
+completion script from the **real** CLI command tree, runs it under bash and zsh, and asserts the
+offered top-level candidates equal `[...VERBS, HELP_COMMAND]` **exactly** (`toEqual`, sorted — the
+test comment insists on exact, not contains, in **both** directions). So editing `VERBS` to drop
+`clone`/`promote` while the commands are still registered makes this test RED (the live tree still
+offers them); removing the registrations makes it GREEN. This is a positive command-surface
+invariant already in the suite — the TDD skill's "do not add a test that merely confirms removed
+behavior" is honored by driving the change through this existing invariant and by _deleting_ the
+obsolete behavior tests rather than inverting them. (Requires bash + zsh installed; both are present
+— the full baseline of 1375 tests passes.)
+
+### Commander v14 note (web research)
+
+Commander has no `removeCommand()` and needs none: the command tree, help output, and the
+dynamically generated completion all read the live `program.commands` array, so not registering a
+subcommand removes it everywhere with no leftover artifact. Verify completeness with `tsc --noEmit`
+(catches broken/unused imports), `eslint --max-warnings=0` (no-unused-vars), and a final `grep` for
+the removed symbol names. Sources: Commander.js README + `lib/help.js` `visibleCommands`
+(https://github.com/tj/commander.js), typescript-eslint `no-unused-vars`
+(https://typescript-eslint.io/rules/no-unused-vars/).
 
 ## P1-4 — `nori_` API key credential + logout (follow-up, NOT this commit)
 

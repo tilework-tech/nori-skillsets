@@ -33,15 +33,42 @@ URL test that locks `resolveUnit` to `/units/skillsets/<name>`. Full suite: 1375
 Docs: `src/core/docs.md` and `src/commands/docs.md` updated to describe the plural directory scheme
 and the `unitTypeDir()` mapping.
 
+### P0-2 — remove client-side git (this branch)
+
+The client shelled out to `git` for `clone` / `promote`, injecting the stored token as the HTTPS
+password via a temp `GIT_ASKPASS` script — which only works if the client holds a forge credential,
+exactly the thing the spec (Q5 / P0-2) forbids. Removed the whole path:
+
+- Deleted `src/core/git.ts`, `src/commands/clone.ts`, `src/commands/promote.ts` (and their tests).
+- `src/cli/run.ts`: removed the `clone` / `promote` command registrations, imports, and `*Outcome`
+  mappers. CLI help + shell completion regenerate from the live Commander tree, so both dropped the
+  verbs automatically.
+- `src/testing/verbs.ts`: removed `clone` / `promote` from the canonical `VERBS` list.
+- `src/commands/completion.ts`: removed the `clone` / `promote` `ARGUMENT_VALUES` entries.
+- `src/core/credentials.ts`: removed the `repo` field entirely (schema, `ResolvedCredentials`, and the
+  `NORI_REPO` env read). `NORI_REPO` was consumed only by clone / promote and is now a no-op. Stored
+  `credentials.json` files carrying a legacy `repo` key still load — `credentialsSchema` is
+  `z.looseObject`, so the key is ignored rather than rejected.
+- `src/core/registrar.ts`: deleted the `CloneInfo` type and every `clone?` field. `resolveUnit` now
+  returns `name` / `type` / `version` / `versions` only; the client no longer consumes the
+  registrar's `clone.url`. Publishing to the org repo stays as the identity-authenticated HTTP
+  `submit` / `publish` POSTs — the server performs the git.
+
+Behavior after removal: invoking `clone` or `promote` yields the standard `UNKNOWN_COMMAND` usage
+error (exit 2), verified end to end against the built CLI.
+
+TDD: drove the change through the existing command-surface invariant in
+`src/cli/completionShell.test.ts` ("offers exactly the verbs the CLI has" — a real bash/zsh execution
+asserting the offered verbs equal `VERBS` exactly). Editing `VERBS` first turned it RED while the
+commands were still registered; removing the registrations turned it GREEN. Deleted the obsolete
+clone / promote / git behavior tests and the `repo`-field / `clone`-field tests rather than inverting
+them. Full suite: 1291 passing. Lint (types + eslint + prettier) clean; fresh `dist` build clean.
+
+Docs: `docs.md`, `src/docs.md`, `src/core/docs.md`, `src/commands/docs.md`, `src/cli/docs.md` updated
+to remove clone / promote / `git.ts` / `NORI_REPO` / `CloneInfo` and state that all git is
+server-side.
+
 ## Remaining client-side work (follow-up commits, not started)
-
-### P0-2 — remove client-side git
-
-Delete `src/core/git.ts`, `src/commands/clone.ts`, `src/commands/promote.ts`, the `NORI_REPO`
-credential/env consumption, and the `clone.url` (`CloneInfo` / `resolveUnit(...).clone`) plumbing.
-`git.ts` is imported only by `clone.ts` and `promote.ts`; the CLI help/completion are generated
-dynamically from Commander, so removing the command registrations in `src/cli/run.ts` updates them
-automatically. Power users run `git clone` themselves; publishing stays as a plain HTTP call.
 
 ### P1-4 — `nori_` API key credential + logout
 
