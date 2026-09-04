@@ -53,7 +53,7 @@ export const parseDownloadSpec = (input: string): ParseSpecResult => {
 };
 
 // ---------------------------------------------------------------------------
-// resolveUnit — GET /units/<dir>/<name>
+// resolveUnit — GET /api/units/<dir>/<name>
 // ---------------------------------------------------------------------------
 
 export type UnitDetail = {
@@ -81,7 +81,7 @@ export type ResolveResult =
 const UNIT_TYPE_PATHS: UnitType[] = ["skillset", "skill", "subagent"];
 
 // The registrar routes on the plural top-level directory name; the client's
-// UnitType is singular. Map singular -> plural when building a /units/… URL.
+// UnitType is singular. Map singular -> plural when building a /api/units/… URL.
 const UNIT_TYPE_DIRS: Record<UnitType, string> = {
   skillset: "skillsets",
   skill: "skills",
@@ -132,7 +132,7 @@ export const resolveUnit = async (
   let firstHttpError: { status: number; url: string } | undefined;
 
   for (const unitType of UNIT_TYPE_PATHS) {
-    const url = `${credentials.registrar}/units/${unitTypeDir(unitType)}/${spec.name}`;
+    const url = `${credentials.registrar}/api/units/${unitTypeDir(unitType)}/${spec.name}`;
     let response: Response;
     try {
       response = await fetcher(url, { headers });
@@ -215,7 +215,7 @@ export const resolveUnit = async (
 };
 
 // ---------------------------------------------------------------------------
-// searchUnits — GET /search?q=<query>&state=<state>
+// searchUnits — GET /api/search?q=<query>&state=<state>
 // ---------------------------------------------------------------------------
 
 export type SearchHit = {
@@ -271,7 +271,7 @@ export const searchUnits = async (
   }
   params.set("state", options.state ?? "published");
 
-  const url = `${credentials.registrar}/search?${params}`;
+  const url = `${credentials.registrar}/api/search?${params}`;
   let response: Response;
   try {
     response = await fetcher(url, { headers });
@@ -345,7 +345,7 @@ export const searchUnits = async (
 };
 
 // ---------------------------------------------------------------------------
-// publishToRegistrar — POST /publish
+// publishToRegistrar — POST /api/publish
 // ---------------------------------------------------------------------------
 
 export type PublishRegistrarFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR" | "PUBLISH_ERROR";
@@ -372,7 +372,7 @@ export const publishToRegistrar = async (
     };
   }
 
-  const url = `${credentials.registrar}/publish`;
+  const url = `${credentials.registrar}/api/publish`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
     "content-type": "application/json",
@@ -440,7 +440,7 @@ export const publishToRegistrar = async (
 };
 
 // ---------------------------------------------------------------------------
-// submitToRegistrar — POST /submit
+// submitToRegistrar — POST /api/submit
 // ---------------------------------------------------------------------------
 
 export type SubmitRegistrarFailureCode = "NOT_LOGGED_IN" | "NETWORK_ERROR" | "SUBMIT_ERROR";
@@ -475,7 +475,7 @@ export const submitToRegistrar = async (
     };
   }
 
-  const url = `${credentials.registrar}/submit`;
+  const url = `${credentials.registrar}/api/submit`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
     "content-type": "application/json",
@@ -543,7 +543,7 @@ export const submitToRegistrar = async (
 };
 
 // ---------------------------------------------------------------------------
-// fetchArchive — GET /units/<dir>/<name>/archive?version=X
+// fetchArchive — GET /api/units/<dir>/<name>/archive?version=X
 // ---------------------------------------------------------------------------
 
 export type FetchArchiveResult =
@@ -567,7 +567,7 @@ export const fetchArchive = async (
   }
 
   const params = new URLSearchParams({ version });
-  const url = `${credentials.registrar}/units/${unitTypeDir(type)}/${name}/archive?${params}`;
+  const url = `${credentials.registrar}/api/units/${unitTypeDir(type)}/${name}/archive?${params}`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
   };
@@ -609,7 +609,7 @@ export const fetchArchive = async (
 };
 
 // ---------------------------------------------------------------------------
-// fetchUnitDeps — GET /units/<dir>/<name>/deps
+// fetchUnitDeps — GET /api/units/<dir>/<name>/deps
 // ---------------------------------------------------------------------------
 
 export type DepsEntry = {
@@ -644,7 +644,7 @@ export const fetchUnitDeps = async (
     };
   }
 
-  const url = `${credentials.registrar}/units/${unitTypeDir(type)}/${name}/deps`;
+  const url = `${credentials.registrar}/api/units/${unitTypeDir(type)}/${name}/deps`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.token}`,
   };

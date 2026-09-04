@@ -135,8 +135,8 @@ describe("sync with updates", () => {
 
     const tarball = await makeTarballBuffer("alpha", "2.0.0");
     const fetcher = makeStubbedFetcher(
-      { "/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]) },
-      { "/units/skillsets/alpha/archive": tarball },
+      { "/api/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]) },
+      { "/api/units/skillsets/alpha/archive": tarball },
     );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
@@ -157,7 +157,7 @@ describe("sync with updates", () => {
     await writeSkillset(tmp, "alpha", { version: "1.0.0" });
 
     const fetcher = makeStubbedFetcher(
-      { "/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0"]) },
+      { "/api/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0"]) },
       {},
     );
 
@@ -176,10 +176,10 @@ describe("sync with updates", () => {
     const alphaV2 = await makeTarballBuffer("alpha", "2.0.0");
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]),
-        "/units/skillsets/beta": unitEnvelope("beta", "skillset", ["2.0.0"]),
+        "/api/units/skillsets/alpha": unitEnvelope("alpha", "skillset", ["1.0.0", "2.0.0"]),
+        "/api/units/skillsets/beta": unitEnvelope("beta", "skillset", ["2.0.0"]),
       },
-      { "/units/skillsets/alpha/archive": alphaV2 },
+      { "/api/units/skillsets/alpha/archive": alphaV2 },
     );
 
     const result = succeeded(await syncCache(tmp.env, fetcher));
@@ -230,8 +230,8 @@ describe("failures", () => {
 
     const fetcher = makeStubbedFetcher(
       {
-        "/units/skillsets/alpha": 500,
-        "/units/skillsets/beta": unitEnvelope("beta", "skillset", ["1.0.0"]),
+        "/api/units/skillsets/alpha": 500,
+        "/api/units/skillsets/beta": unitEnvelope("beta", "skillset", ["1.0.0"]),
       },
       {},
     );
@@ -255,7 +255,7 @@ describe("broken manifests", () => {
     await writeSkillset(tmp, "broken", { rawManifest: "not json at all" });
 
     const fetcher = makeStubbedFetcher(
-      { "/units/skillsets/good": unitEnvelope("good", "skillset", ["1.0.0"]) },
+      { "/api/units/skillsets/good": unitEnvelope("good", "skillset", ["1.0.0"]) },
       {},
     );
 

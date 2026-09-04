@@ -81,14 +81,14 @@ describe("publish success", () => {
     expect(result.tag).toBe("skillsets/my-skillset@1.2.0");
   });
 
-  test("sends POST /publish with correct body", async () => {
+  test("sends POST /api/publish with correct body", async () => {
     await seedCredentials();
     const { fetcher, requests } = makePublishFetcher();
 
     succeeded(await publishUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.url).toContain("/publish");
+    expect(requests[0]!.url).toContain("/api/publish");
     expect(requests[0]!.method).toBe("POST");
     expect(requests[0]!.body).toEqual({ unit: "skillsets/my-skillset" });
   });

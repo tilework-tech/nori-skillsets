@@ -90,7 +90,7 @@ describe("parseDownloadSpec", () => {
 });
 
 // ---------------------------------------------------------------------------
-// resolveUnit — GET /units/<type>/<name>
+// resolveUnit — GET /api/units/<type>/<name>
 // ---------------------------------------------------------------------------
 
 describe("resolveUnit", () => {
@@ -112,10 +112,10 @@ describe("resolveUnit", () => {
     }
   });
 
-  test("resolves a skillset from GET /units/skillsets/<name>", async () => {
+  test("resolves a skillset from GET /api/units/skillsets/<name>", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+      "/api/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -139,13 +139,13 @@ describe("resolveUnit", () => {
     };
 
     await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
-    expect(firstUrl).toBe("https://noriskillsets.dev/units/skillsets/my-skillset");
+    expect(firstUrl).toBe("https://noriskillsets.dev/api/units/skillsets/my-skillset");
   });
 
   test("tries skill endpoint when skillset returns 404", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skills/my-skill": unitEnvelope("my-skill", "skill", ["2.0.0"]),
+      "/api/units/skills/my-skill": unitEnvelope("my-skill", "skill", ["2.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skill", version: undefined }, tmp.env, fetcher);
@@ -158,7 +158,7 @@ describe("resolveUnit", () => {
   test("tries subagent endpoint when skillset and skill return 404", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/subagents/my-agent": unitEnvelope("my-agent", "subagent", ["1.0.0"]),
+      "/api/units/subagents/my-agent": unitEnvelope("my-agent", "subagent", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-agent", version: undefined }, tmp.env, fetcher);
@@ -182,7 +182,10 @@ describe("resolveUnit", () => {
   test("resolves a specific version when requested", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+      "/api/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", [
+        "1.0.0",
+        "2.0.0",
+      ]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: "1.0.0" }, tmp.env, fetcher);
@@ -195,7 +198,10 @@ describe("resolveUnit", () => {
   test("resolves latest version when no version specified", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0", "2.0.0"]),
+      "/api/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", [
+        "1.0.0",
+        "2.0.0",
+      ]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -208,7 +214,7 @@ describe("resolveUnit", () => {
   test("returns VERSION_NOT_FOUND when the requested version does not exist", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
+      "/api/units/skillsets/my-skillset": unitEnvelope("my-skillset", "skillset", ["1.0.0"]),
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: "9.9.9" }, tmp.env, fetcher);
@@ -270,9 +276,9 @@ describe("resolveUnit", () => {
   test("returns NETWORK_ERROR when all endpoints return non-404 errors", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset": 500,
-      "/units/skills/my-skillset": 500,
-      "/units/subagents/my-skillset": 500,
+      "/api/units/skillsets/my-skillset": 500,
+      "/api/units/skills/my-skillset": 500,
+      "/api/units/subagents/my-skillset": 500,
     });
 
     const result = await resolveUnit({ name: "my-skillset", version: undefined }, tmp.env, fetcher);
@@ -297,7 +303,7 @@ describe("resolveUnit", () => {
 });
 
 // ---------------------------------------------------------------------------
-// searchUnits — GET /search
+// searchUnits — GET /api/search
 // ---------------------------------------------------------------------------
 
 describe("searchUnits", () => {
@@ -336,10 +342,10 @@ describe("searchUnits", () => {
     }
   });
 
-  test("calls unified GET /search endpoint and returns results", async () => {
+  test("calls unified GET /api/search endpoint and returns results", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": searchResponse([
+      "/api/search": searchResponse([
         { name: "alpha", type: "skillset", description: "a skillset" },
         { name: "beta", type: "skill", description: "a skill" },
         { name: "gamma", type: "subagent", description: "a subagent" },
@@ -359,7 +365,7 @@ describe("searchUnits", () => {
   test("filters results client-side when type is specified", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": searchResponse([
+      "/api/search": searchResponse([
         { name: "alpha", type: "skillset", description: "a skillset" },
         { name: "beta", type: "skill", description: "a skill" },
       ]),
@@ -412,7 +418,7 @@ describe("searchUnits", () => {
   test("returns empty hits when no results match", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": searchResponse([]),
+      "/api/search": searchResponse([]),
     });
 
     const result = await searchUnits({ query: "nonexistent" }, tmp.env, fetcher);
@@ -439,7 +445,7 @@ describe("searchUnits", () => {
   test("returns NETWORK_ERROR on non-200 response", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": 500,
+      "/api/search": 500,
     });
 
     const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
@@ -452,7 +458,7 @@ describe("searchUnits", () => {
   test("returns truncated flag from server response", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": searchResponse([{ name: "alpha", type: "skillset", description: "a" }], true),
+      "/api/search": searchResponse([{ name: "alpha", type: "skillset", description: "a" }], true),
     });
 
     const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
@@ -477,7 +483,7 @@ describe("searchUnits", () => {
   test("returns commit from server response", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": {
+      "/api/search": {
         commit: "def456",
         results: [
           {
@@ -503,7 +509,7 @@ describe("searchUnits", () => {
   test("returns highlight from server response", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": {
+      "/api/search": {
         commit: "abc123",
         results: [],
         truncated: false,
@@ -521,7 +527,7 @@ describe("searchUnits", () => {
   test("commit and highlight are undefined when server omits them", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/search": { results: [], truncated: false },
+      "/api/search": { results: [], truncated: false },
     });
 
     const result = await searchUnits({ query: "test" }, tmp.env, fetcher);
@@ -534,7 +540,7 @@ describe("searchUnits", () => {
 });
 
 // ---------------------------------------------------------------------------
-// publishToRegistrar — POST /publish
+// publishToRegistrar — POST /api/publish
 // ---------------------------------------------------------------------------
 
 describe("publishToRegistrar", () => {
@@ -556,7 +562,7 @@ describe("publishToRegistrar", () => {
     }
   });
 
-  test("sends POST to /publish and returns success", async () => {
+  test("sends POST to /api/publish and returns success", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher: Fetcher = async () =>
       new Response(
@@ -644,7 +650,7 @@ describe("publishToRegistrar", () => {
     }
   });
 
-  test("calls /publish endpoint", async () => {
+  test("calls /api/publish endpoint", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     let capturedUrl = "";
     let capturedMethod = "";
@@ -658,13 +664,13 @@ describe("publishToRegistrar", () => {
     };
 
     await publishToRegistrar({ unit: "skillsets/foo" }, tmp.env, fetcher);
-    expect(capturedUrl).toContain("/publish");
+    expect(capturedUrl).toContain("/api/publish");
     expect(capturedMethod).toBe("POST");
   });
 });
 
 // ---------------------------------------------------------------------------
-// submitToRegistrar — POST /submit
+// submitToRegistrar — POST /api/submit
 // ---------------------------------------------------------------------------
 
 describe("submitToRegistrar", () => {
@@ -686,7 +692,7 @@ describe("submitToRegistrar", () => {
     }
   });
 
-  test("sends POST to /submit and returns success with PR info", async () => {
+  test("sends POST to /api/submit and returns success with PR info", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher: Fetcher = async () =>
       new Response(
@@ -763,7 +769,7 @@ describe("submitToRegistrar", () => {
     }
   });
 
-  test("calls /submit endpoint with POST method", async () => {
+  test("calls /api/submit endpoint with POST method", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     let capturedUrl = "";
     let capturedMethod = "";
@@ -783,13 +789,13 @@ describe("submitToRegistrar", () => {
     };
 
     await submitToRegistrar({ unit: "skillsets/foo", files: {} }, tmp.env, fetcher);
-    expect(capturedUrl).toContain("/submit");
+    expect(capturedUrl).toContain("/api/submit");
     expect(capturedMethod).toBe("POST");
   });
 });
 
 // ---------------------------------------------------------------------------
-// fetchArchive — GET /units/<type>/<name>/archive?version=X
+// fetchArchive — GET /api/units/<type>/<name>/archive?version=X
 // ---------------------------------------------------------------------------
 
 describe("fetchArchive", () => {
@@ -815,7 +821,7 @@ describe("fetchArchive", () => {
     }
   });
 
-  test("calls /units/<type>/<name>/archive with version query param", async () => {
+  test("calls /api/units/<type>/<name>/archive with version query param", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     let capturedUrl = "";
     const fetcher: Fetcher = async (url) => {
@@ -824,7 +830,7 @@ describe("fetchArchive", () => {
     };
 
     await fetchArchive("skill", "my-skill", "2.0.0", tmp.env, fetcher);
-    expect(capturedUrl).toContain("/units/skills/my-skill/archive");
+    expect(capturedUrl).toContain("/api/units/skills/my-skill/archive");
     expect(capturedUrl).toContain("version=2.0.0");
   });
 
@@ -874,7 +880,7 @@ describe("fetchArchive", () => {
 });
 
 // ---------------------------------------------------------------------------
-// fetchUnitDeps — GET /units/<type>/<name>/deps
+// fetchUnitDeps — GET /api/units/<type>/<name>/deps
 // ---------------------------------------------------------------------------
 
 describe("fetchUnitDeps", () => {
@@ -899,7 +905,7 @@ describe("fetchUnitDeps", () => {
   test("returns dependency list on success", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     const fetcher = stubFetcher({
-      "/units/skillsets/my-skillset/deps": {
+      "/api/units/skillsets/my-skillset/deps": {
         unit: "skillsets/my-skillset",
         commit: "abc123",
         dependencies: [
@@ -949,7 +955,7 @@ describe("fetchUnitDeps", () => {
     }
   });
 
-  test("calls /units/<type>/<name>/deps endpoint", async () => {
+  test("calls /api/units/<type>/<name>/deps endpoint", async () => {
     await saveCredentials({ registrar: "https://noriskillsets.dev", token: "tok" }, tmp.env);
     let capturedUrl = "";
     const fetcher: Fetcher = async (url) => {
@@ -960,7 +966,7 @@ describe("fetchUnitDeps", () => {
     };
 
     await fetchUnitDeps("skillset", "my-skillset", tmp.env, fetcher);
-    expect(capturedUrl).toContain("/units/skillsets/my-skillset/deps");
+    expect(capturedUrl).toContain("/api/units/skillsets/my-skillset/deps");
   });
 
   test("sends Authorization header", async () => {
