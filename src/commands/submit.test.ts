@@ -86,7 +86,7 @@ describe("submit success", () => {
     });
   });
 
-  test("sends POST /submit with unit and files", async () => {
+  test("sends POST /api/submit with unit and files", async () => {
     await seedCredentials();
     await writeSkillset(tmp, "my-skillset", { instructions: "hello\n" });
     const { fetcher, requests } = makeSubmitFetcher();
@@ -94,7 +94,7 @@ describe("submit success", () => {
     succeeded(await submitUnit({ name: "my-skillset" }, tmp.env, fetcher));
 
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.url).toContain("/submit");
+    expect(requests[0]!.url).toContain("/api/submit");
     expect(requests[0]!.method).toBe("POST");
     const body = requests[0]!.body as { unit: string; files: Record<string, string> };
     expect(body.unit).toBe("skillsets/my-skillset");
