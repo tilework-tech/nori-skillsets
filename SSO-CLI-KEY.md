@@ -1,8 +1,8 @@
 # Change spec: SSO login stores a minted `nori_` key
 
-**Repo:** `nori-skillsets-v2` (client) — the *consuming* half.
+**Repo:** `nori-skillsets-v2` (client) — the _consuming_ half.
 **Paired change:** `nori-registrar-v2/SSO-CLI-KEY.md` (registrar — the new
-`POST /api/auth/cli-key` mint, the *enabling* half).
+`POST /api/auth/cli-key` mint, the _enabling_ half).
 **Cross-repo context:** `../INTEGRATION-GAPS.md`.
 
 ## Intent
@@ -15,7 +15,7 @@ Today the SSO paths store the **raw Firebase ID token** as the credential
 `Authorization: Bearer` on every route (`src/core/registrar.ts:119,265,377,480,571,648`). The
 registrar accepts that token on writes but its read gate rejects it, so `search`/`download`/
 `sync` fail. Fix: after SSO, **exchange the Firebase token for a durable `nori_` key** (new
-registrar endpoint) and store *that*. `credentials.token` then becomes a `nori_` key for all
+registrar endpoint) and store _that_. `credentials.token` then becomes a `nori_` key for all
 three login methods, and every route accepts it.
 
 ## Depends on
@@ -36,6 +36,7 @@ POST /api/auth/cli-key
 
 Add `mintApiKey(registrar, idToken, name, fetcher = fetch)`, following the same
 discriminated-union + `Fetcher`-DI pattern as `exchangeSession` (`auth.ts:50-89`):
+
 - `POST ${registrar}/api/auth/cli-key` with JSON `{ idToken, name }`.
 - `201` → `{ ok: true, token: body.token }`.
 - `401`/`403` → `{ ok: false, code: "AUTH_FAILED", message }`; otherwise

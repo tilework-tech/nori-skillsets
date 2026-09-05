@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import { checkAccess, exchangeSession, fetchAuthConfig } from "./auth.js";
+import { checkAccess, mintApiKey, fetchAuthConfig } from "./auth.js";
 import type { Fetcher } from "./registrar.js";
 
 const REGISTRAR = "https://r.example.com";
+const MINTED_KEY = `nori_testorg_${"a".repeat(64)}`;
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -70,28 +71,41 @@ describe("fetchAuthConfig", () => {
   });
 });
 
-describe("exchangeSession", () => {
-  test("sends the idToken and returns the user on success", async () => {
+describe("mintApiKey", () => {
+  test("sends the idToken and name, and returns the minted key on success", async () => {
+    let capturedUrl: string | undefined;
     let capturedBody: unknown;
     const fetcher: Fetcher = async (url, init) => {
-      expect(url).toBe(`${REGISTRAR}/api/auth/session`);
+      capturedUrl = url;
       capturedBody = JSON.parse(init?.body as string);
-      return jsonResponse({ user: "alice@example.com", session: true });
+      return jsonResponse({ token: MINTED_KEY, keyPrefix: "nori_testorg", name: "cli:host" }, 201);
     };
 
-    const result = await exchangeSession(REGISTRAR, "firebase-id-token", fetcher);
+    const result = await mintApiKey(REGISTRAR, "firebase-id-token", "cli:host", fetcher);
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.user).toBe("alice@example.com");
+      expect(result.token).toBe(MINTED_KEY);
     }
-    expect(capturedBody).toEqual({ idToken: "firebase-id-token" });
+    expect(capturedUrl).toBe(`${REGISTRAR}/api/auth/cli-key`);
+    expect(capturedBody).toEqual({ idToken: "firebase-id-token", name: "cli:host" });
   });
 
   test("returns AUTH_FAILED on 401", async () => {
-    const fetcher: Fetcher = async () => jsonResponse({ error: "unauthorized" }, 401);
+    const fetcher: Fetcher = async () => jsonResponse({ error: "unverifiable" }, 401);
 
-    const result = await exchangeSession(REGISTRAR, "bad-token", fetcher);
+    const result = await mintApiKey(REGISTRAR, "bad-token", "cli:host", fetcher);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("AUTH_FAILED");
+    }
+  });
+
+  test("returns AUTH_FAILED on 403", async () => {
+    const fetcher: Fetcher = async () => jsonResponse({ error: "not a member" }, 403);
+
+    const result = await mintApiKey(REGISTRAR, "tok", "cli:host", fetcher);
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -100,7 +114,18 @@ describe("exchangeSession", () => {
   });
 
   test("returns NETWORK_ERROR on fetch failure", async () => {
-    const result = await exchangeSession(REGISTRAR, "tok", networkError());
+    const result = await mintApiKey(REGISTRAR, "tok", "cli:host", networkError());
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+  });
+
+  test("returns NETWORK_ERROR on a non-2xx server error", async () => {
+    const fetcher: Fetcher = async () => jsonResponse({ error: "boom" }, 500);
+
+    const result = await mintApiKey(REGISTRAR, "tok", "cli:host", fetcher);
 
     expect(result.ok).toBe(false);
     if (!result.ok) {

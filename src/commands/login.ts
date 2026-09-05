@@ -1,7 +1,9 @@
+import os from "node:os";
+
 import { saveCredentials } from "../core/credentials.js";
 import { isValidApiToken } from "../core/apiToken.js";
 import { credentialsPath } from "../core/paths.js";
-import { fetchAuthConfig, exchangeSession, type FirebaseConfig } from "../core/auth.js";
+import { fetchAuthConfig, mintApiKey, type FirebaseConfig } from "../core/auth.js";
 import { firebaseEmailLogin, firebaseGoogleLogin } from "../core/firebase.js";
 import { googleAuthLocalhost, googleAuthHeadless } from "../core/googleAuth.js";
 import { isHeadlessEnvironment } from "../core/interactivity.js";
@@ -159,16 +161,12 @@ const emailPasswordLogin = async (
     };
   }
 
-  const session = await exchangeSession(registrar, idToken, fetcher);
-  if (!session.ok) {
-    return {
-      ok: false,
-      code: session.code === "AUTH_FAILED" ? "AUTH_FAILED" : "NETWORK_ERROR",
-      message: session.message,
-    };
+  const minted = await mintApiKey(registrar, idToken, `cli:${os.hostname()}`, fetcher);
+  if (!minted.ok) {
+    return { ok: false, code: minted.code, message: minted.message };
   }
 
-  return storeCredentials(registrar, idToken, "email", env);
+  return storeCredentials(registrar, minted.token, "email", env);
 };
 
 const googleLogin = async (
@@ -208,16 +206,12 @@ const googleLogin = async (
     };
   }
 
-  const session = await exchangeSession(registrar, idToken, fetcher);
-  if (!session.ok) {
-    return {
-      ok: false,
-      code: session.code === "AUTH_FAILED" ? "AUTH_FAILED" : "NETWORK_ERROR",
-      message: session.message,
-    };
+  const minted = await mintApiKey(registrar, idToken, `cli:${os.hostname()}`, fetcher);
+  if (!minted.ok) {
+    return { ok: false, code: minted.code, message: minted.message };
   }
 
-  return storeCredentials(registrar, idToken, "google", env);
+  return storeCredentials(registrar, minted.token, "google", env);
 };
 
 const interactiveLogin = async (
