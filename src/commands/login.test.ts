@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { login } from "./login.js";
+import { searchRegistrar } from "./search.js";
 import { loadCredentials, saveCredentials } from "../core/credentials.js";
+import { isValidApiToken } from "../core/apiToken.js";
 import { credentialsPath } from "../core/paths.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 import type { Fetcher } from "../core/registrar.js";
@@ -21,6 +23,11 @@ const API_KEY = `nori_testorg_${"a".repeat(64)}`;
 const OTHER_API_KEY = `nori_testorg_${"b".repeat(64)}`;
 
 const makeAuthConfigFetcher = (
+  cliKey: () => Response = () =>
+    new Response(JSON.stringify({ token: API_KEY, keyPrefix: "nori_testorg", name: "cli" }), {
+      status: 201,
+      headers: { "content-type": "application/json" },
+    }),
   firebaseConfig = { apiKey: "k", authDomain: "d", projectId: "p", appId: "a" },
 ): { fetcher: Fetcher; requests: Array<{ url: string; method: string }> } => {
   const requests: Array<{ url: string; method: string }> = [];
@@ -33,17 +40,8 @@ const makeAuthConfigFetcher = (
         headers: { "content-type": "application/json" },
       });
     }
-    if (url.endsWith("/api/auth/session")) {
-      return new Response(JSON.stringify({ user: "alice@example.com", session: true }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (url.endsWith("/api/auth/check-access")) {
-      return new Response(JSON.stringify({ organizations: ["org1"], isAdmin: false }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+    if (url.endsWith("/api/auth/cli-key")) {
+      return cliKey();
     }
     return new Response("not found", { status: 404 });
   };
@@ -150,8 +148,8 @@ describe("login — non-interactive with --token", () => {
 });
 
 describe("login — non-interactive with --email and --password", () => {
-  test("authenticates via Firebase and stores the resulting token", async () => {
-    const { fetcher } = makeAuthConfigFetcher();
+  test("mints and stores a nori_ API key, not the Firebase idToken", async () => {
+    const { fetcher, requests } = makeAuthConfigFetcher();
 
     const result = await login(
       { registrar: REGISTRAR, email: "alice@example.com", password: "pass123", interactive: false },
@@ -167,11 +165,12 @@ describe("login — non-interactive with --email and --password", () => {
       expect(result.method).toBe("email");
     }
 
+    expect(requests).toContainEqual({ url: `${REGISTRAR}/api/auth/cli-key`, method: "POST" });
+
     const load = await loadCredentials(tmp.env);
-    expect(load.ok && load.credentials).toMatchObject({ registrar: REGISTRAR });
-    expect(
-      load.ok && typeof load.credentials.token === "string" && load.credentials.token.length > 0,
-    ).toBe(true);
+    expect(load.ok && load.credentials).toMatchObject({ registrar: REGISTRAR, token: API_KEY });
+    expect(load.ok && isValidApiToken(String(load.credentials.token))).toBe(true);
+    expect(load.ok && load.credentials.token).not.toBe("id-token-for-alice@example.com");
   });
 
   test("returns AUTH_FAILED when Firebase sign-in throws", async () => {
@@ -192,6 +191,90 @@ describe("login — non-interactive with --email and --password", () => {
     if (!result.ok) {
       expect(result.code).toBe("AUTH_FAILED");
     }
+  });
+
+  test("returns AUTH_FAILED and stores nothing when minting is rejected", async () => {
+    const { fetcher } = makeAuthConfigFetcher(
+      () => new Response(JSON.stringify({ error: "not a member" }), { status: 403 }),
+    );
+
+    const result = await login(
+      { registrar: REGISTRAR, email: "alice@example.com", password: "pass123", interactive: false },
+      tmp.env,
+      { fetcher, emailSignIn: async (_config, email) => `id-token-for-${email}` },
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("AUTH_FAILED");
+    }
+
+    const load = await loadCredentials(tmp.env);
+    expect(load.ok && load.credentials).toEqual({});
+  });
+
+  test("returns NETWORK_ERROR and stores nothing when minting fails to connect", async () => {
+    const { fetcher } = makeAuthConfigFetcher(() => {
+      throw new Error("connection refused");
+    });
+
+    const result = await login(
+      { registrar: REGISTRAR, email: "alice@example.com", password: "pass123", interactive: false },
+      tmp.env,
+      { fetcher, emailSignIn: async (_config, email) => `id-token-for-${email}` },
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NETWORK_ERROR");
+    }
+
+    const load = await loadCredentials(tmp.env);
+    expect(load.ok && load.credentials).toEqual({});
+  });
+});
+
+describe("login — end-to-end: the minted key authorizes reads", () => {
+  test("after --email login, search sends the minted nori_ key as the Bearer token", async () => {
+    const { fetcher } = makeAuthConfigFetcher();
+
+    const loginResult = await login(
+      { registrar: REGISTRAR, email: "alice@example.com", password: "pass123", interactive: false },
+      tmp.env,
+      { fetcher, emailSignIn: async (_config, email) => `id-token-for-${email}` },
+    );
+    expect(loginResult.ok).toBe(true);
+
+    let capturedAuth: string | undefined;
+    const searchFetcher: Fetcher = async (_url, init) => {
+      capturedAuth = (init?.headers as Record<string, string>)?.authorization;
+      if (capturedAuth !== `Bearer ${API_KEY}`) {
+        return new Response("forbidden", { status: 403 });
+      }
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              path: "skillsets/alpha",
+              type: "skillset",
+              name: "alpha",
+              state: "published",
+              versions: ["1.0.0"],
+            },
+          ],
+          truncated: false,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const searchResult = await searchRegistrar({ query: "alpha" }, tmp.env, searchFetcher);
+
+    expect(searchResult.ok).toBe(true);
+    if (searchResult.ok) {
+      expect(searchResult.hits).toHaveLength(1);
+    }
+    expect(capturedAuth).toBe(`Bearer ${API_KEY}`);
   });
 });
 

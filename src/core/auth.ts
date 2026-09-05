@@ -43,22 +43,23 @@ export const fetchAuthConfig = async (
   };
 };
 
-export type SessionResult =
-  | { ok: true; user: string }
+export type MintResult =
+  | { ok: true; token: string }
   | { ok: false; code: "NETWORK_ERROR" | "AUTH_FAILED"; message: string };
 
-export const exchangeSession = async (
+export const mintApiKey = async (
   registrar: string,
   idToken: string,
+  name: string,
   fetcher: Fetcher = fetch,
-): Promise<SessionResult> => {
-  const url = `${registrar}/api/auth/session`;
+): Promise<MintResult> => {
+  const url = `${registrar}/api/auth/cli-key`;
   let response: Response;
   try {
     response = await fetcher(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ idToken }),
+      body: JSON.stringify({ idToken, name }),
     });
   } catch (err) {
     return {
@@ -84,8 +85,8 @@ export const exchangeSession = async (
     };
   }
 
-  const body = (await response.json()) as { user: string };
-  return { ok: true, user: body.user };
+  const body = (await response.json()) as { token: string };
+  return { ok: true, token: body.token };
 };
 
 export type AccessInfo = {
