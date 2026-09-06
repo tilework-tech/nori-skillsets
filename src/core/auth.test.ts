@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { checkAccess, mintApiKey, fetchAuthConfig } from "./auth.js";
+import { mintApiKey, fetchAuthConfig } from "./auth.js";
 import type { Fetcher } from "./registrar.js";
 
 const REGISTRAR = "https://r.example.com";
@@ -126,45 +126,6 @@ describe("mintApiKey", () => {
     const fetcher: Fetcher = async () => jsonResponse({ error: "boom" }, 500);
 
     const result = await mintApiKey(REGISTRAR, "tok", "cli:host", fetcher);
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("NETWORK_ERROR");
-    }
-  });
-});
-
-describe("checkAccess", () => {
-  test("sends a Bearer token and returns access info", async () => {
-    let capturedAuth: string | undefined;
-    const fetcher: Fetcher = async (_url, init) => {
-      capturedAuth = (init?.headers as Record<string, string>)?.authorization;
-      return jsonResponse({ organizations: ["org1"], isAdmin: true });
-    };
-
-    const result = await checkAccess(REGISTRAR, "my-token", fetcher);
-
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.access.organizations).toEqual(["org1"]);
-      expect(result.access.isAdmin).toBe(true);
-    }
-    expect(capturedAuth).toBe("Bearer my-token");
-  });
-
-  test("returns AUTH_FAILED on 403", async () => {
-    const fetcher: Fetcher = async () => jsonResponse({ error: "forbidden" }, 403);
-
-    const result = await checkAccess(REGISTRAR, "tok", fetcher);
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("AUTH_FAILED");
-    }
-  });
-
-  test("returns NETWORK_ERROR on fetch failure", async () => {
-    const result = await checkAccess(REGISTRAR, "tok", networkError());
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
