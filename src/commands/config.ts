@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import {
   CONFIG_KEYS,
   CONFIG_KEY_INFO,
@@ -202,6 +204,10 @@ export const configSet = async (
     };
   }
 
+  if (args.key === "repository") {
+    if (args.values.length !== 1) return rejectedValues("repository", args.values);
+    return commit("repository", () => [path.resolve(args.values[0] as string)], "stored", env);
+  }
   const allowed = CONFIG_KEY_INFO[args.key].allowed;
   const rejected = args.values.filter((value) => !allowed.includes(value));
   if (rejected.length > 0) {
@@ -219,6 +225,7 @@ export const configAdd = async (
   if (!isConfigKey(args.key)) {
     return unknownKey(args.key);
   }
+  if (args.key === "repository") return configSet({ key: args.key, values: [args.value] }, env);
   if (!CONFIG_KEY_INFO[args.key].allowed.includes(args.value)) {
     return rejectedValues(args.key, [args.value]);
   }

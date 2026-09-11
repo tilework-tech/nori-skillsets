@@ -258,8 +258,9 @@ export const cachedNames = async (env: NodeJS.ProcessEnv): Promise<Array<string>
  * version it is has nothing to record. This is the case increment 1 deferred as "client behaviour
  * when a directly-addressed unit has a malformed manifest".
  */
-export const readSkillset = async (
+export const readSkillsetAt = async (
   name: string,
+  dir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ReadSkillsetResult> => {
   const nameProblems = validateUnitName(name);
@@ -272,7 +273,6 @@ export const readSkillset = async (
     };
   }
 
-  const dir = skillsetDir(name, env);
   const read = await readJsonFile(path.join(dir, MANIFEST_FILE));
 
   if (read.status === "absent") {
@@ -342,4 +342,20 @@ export const readSkillset = async (
       problems,
     },
   };
+};
+
+/** Reads a legacy cache entry without changing its contents. */
+export const readSkillset = (
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ReadSkillsetResult> => {
+  const problems = validateUnitName(name);
+  if (problems.length)
+    return Promise.resolve({
+      ok: false,
+      code: "INVALID_NAME",
+      message: `${JSON.stringify(name)} does not name a skillset: ${problems.join("; ")}`,
+      suggestions: [],
+    });
+  return readSkillsetAt(name, skillsetDir(name, env), env);
 };

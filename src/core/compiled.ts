@@ -3,8 +3,11 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { parseManifest } from "./manifest.js";
+import type { Skillset } from "./skillset.js";
+
 import { readJsonFile, writeJsonAtomic } from "./fsutil.js";
-import { compiledManifestPath, compiledStateDir } from "./paths.js";
+import { compiledManifestPath, compiledStateDir, staysInsideProject } from "./paths.js";
 
 /**
  * The manifest schema this version writes and is the highest it will read.
@@ -13,13 +16,14 @@ import { compiledManifestPath, compiledStateDir } from "./paths.js";
  * version outright, read an older one, and ignore unknown fields within a supported version. npm
  * bumped `lockfileVersion` to 4 specifically so older clients would abort rather than guess.
  */
-export const COMPILED_MANIFEST_VERSION = 1;
+export const COMPILED_MANIFEST_VERSION = 2;
 
 const layerSchema = z.strictObject({
   name: z.string().min(1),
   version: z.string().min(1),
   /** The commit the layer was resolved at. A tag can be force-moved; a commit cannot. */
   sha: z.string().min(1).optional(),
+  mode: z.enum(["local", "published"]).optional(),
 });
 
 /**
@@ -59,8 +63,34 @@ const selectionSchema = z.looseObject({
  * silently destructive. The records themselves are machine-written from a fixed shape, so an
  * unexpected key there is a bug rather than a version difference.
  */
+const sourceFileSchema = z.object({ relative: z.string(), contents: z.string() });
+const sourceUnitSchema = z.object({
+  name: z.string(),
+  version: z.string().optional(),
+  origin: z.enum(["inlined", "dependency"]),
+  files: z.array(sourceFileSchema),
+});
+const sourceShape = z.object({
+  name: z.string(),
+  dir: z.string(),
+  manifest: z.custom((value) => parseManifest(value).ok),
+  instructions: z.string().optional(),
+  skills: z.array(sourceUnitSchema),
+  subagents: z.array(sourceUnitSchema),
+  commands: z.array(sourceFileSchema),
+  hooks: z.record(z.string(), z.unknown()).optional(),
+  floors: z.object({
+    skills: z.record(z.string(), z.string()),
+    subagents: z.record(z.string(), z.string()),
+  }),
+  problems: z.array(z.string()),
+});
+const snapshotSchema = z.custom<Skillset>((value) => sourceShape.safeParse(value).success);
+
 const compiledManifestSchema = z.looseObject({
   manifestVersion: z.number().int().positive(),
+  repository: z.string().min(1).optional(),
+  snapshots: z.record(z.string(), snapshotSchema).optional(),
   layers: z.array(layerSchema),
   agents: z.array(z.string()),
   files: z.array(fileSchema),
@@ -105,6 +135,13 @@ const declaredVersion = (value: unknown): number | undefined => {
  */
 export const loadCompiledManifest = async (root: string): Promise<CompiledManifestLoad> => {
   const file = compiledManifestPath(root);
+  if (!(await staysInsideProject(root, file)))
+    return {
+      status: "failed",
+      code: "MANIFEST_UNREADABLE",
+      message:
+        "Project ownership state resolves outside the project; restore its local path before continuing",
+    };
   const read = await readJsonFile(file);
 
   if (read.status === "absent") {
@@ -165,6 +202,8 @@ export const saveCompiledManifest = async (
     );
   }
 
+  if (!(await staysInsideProject(root, compiledManifestPath(root))))
+    throw new Error("Refusing to write ownership state outside the project");
   const dir = compiledStateDir(root);
   await fs.mkdir(dir, { recursive: true });
 

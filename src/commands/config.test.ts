@@ -281,7 +281,7 @@ describe("listing", () => {
   test("reports every key, including the ones nobody has set", async () => {
     const result = await configList(tmp.env);
 
-    expect(result.ok && result.entries.map((entry) => entry.key)).toEqual(["agents"]);
+    expect(result.ok && result.entries.map((entry) => entry.key)).toEqual(["agents", "repository"]);
   });
 
   test("marks an unset key as unset here too, not only when read on its own", async () => {

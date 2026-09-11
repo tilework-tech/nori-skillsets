@@ -1,3 +1,7 @@
+import { applyTestStack } from "../testing/repositorySkillsets.js";
+import { removeLayer } from "./stack.js";
+import { repositorySkillsetDir as skillsetDir } from "../testing/repositorySkillsets.js";
+import { makeRepositoryHome as makeTmpHome } from "../testing/repositorySkillsets.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,13 +10,12 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { configSet } from "./config.js";
 import { initProject, type InitResult, type InitSuccess } from "./init.js";
-import { clearStack, switchStack } from "./stack.js";
 import { type AgentName } from "../core/agents.js";
-import { compiledStateDir, skillsetDir } from "../core/paths.js";
-import { readSkillset } from "../core/skillset.js";
+import { compiledStateDir } from "../core/paths.js";
+import { readSkillsetAt } from "../core/skillset.js";
 import { projectSnapshot, projectTree, writeProjectFiles } from "../testing/projects.js";
 import { claudeEnvelope, printingStub, writeStubAgent } from "../testing/stubAgent.js";
-import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
+import { makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
 
 let tmp: TmpHome;
 let project: TmpProject;
@@ -57,7 +60,7 @@ const refused = async (name: string, options: { agents?: Array<string> } = {}) =
 const read = async (...parts: Array<string>): Promise<string> =>
   fs.readFile(path.join(project.root, ...parts), "utf8");
 
-const cacheFile = async (name: string, ...parts: Array<string>): Promise<string> =>
+const sourceFile = async (name: string, ...parts: Array<string>): Promise<string> =>
   fs.readFile(path.join(skillsetDir(name, tmp.env), ...parts), "utf8");
 
 const inCache = async (name: string, ...parts: Array<string>): Promise<boolean> =>
@@ -79,10 +82,10 @@ describe("adopting a folder's agent configuration", () => {
     });
   });
 
-  test("puts what it found in the cache as a skillset the compiler can read back", async () => {
+  test("puts what it found in the backing checkout as a skillset the compiler can read back", async () => {
     await init("adopted");
 
-    const entry = await readSkillset("adopted", tmp.env);
+    const entry = await readSkillsetAt("adopted", skillsetDir("adopted", tmp.env));
     if (!entry.ok) {
       throw new Error(`expected a readable skillset, got ${entry.code}: ${entry.message}`);
     }
@@ -109,13 +112,13 @@ describe("adopting a folder's agent configuration", () => {
     expect(result.unchanged).toContain(".claude/agents/reviewer.md");
   });
 
-  test("leaves the folder in a state clear and switch can drive", async () => {
+  test("supports offline removal and explicit local reapplication", async () => {
     await init("adopted");
 
-    await clearStack({ root: project.root }, tmp.env);
+    await removeLayer({ all: true, root: project.root }, tmp.env);
     expect(await projectTree(project.root)).not.toContain(".claude/skills/alpha/SKILL.md");
 
-    await switchStack({ root: project.root, names: undefined }, tmp.env);
+    await applyTestStack({ local: true, root: project.root, names: ["adopted"] }, tmp.env);
     expect(await read(".claude/skills/alpha/SKILL.md")).toBe("# alpha\n");
     expect(occurrences(await read("CLAUDE.md"), "Always run the tests.")).toBe(1);
   });
@@ -142,7 +145,7 @@ describe("adopting a folder with nothing in it to adopt", () => {
     const result = await refused("adopted");
 
     expect(result.message).toContain(".claude/skills");
-    expect(result.message).toContain("new");
+    expect(result.message).toContain("nori.json");
   });
 
   test("says why the one thing that was there could not be taken", async () => {
@@ -160,7 +163,7 @@ describe("adopting a folder with nothing in it to adopt", () => {
   });
 });
 
-describe("adopting under a name the cache already has", () => {
+describe("adopting under a name the checkout already has", () => {
   test("refuses, and changes nothing in the project", async () => {
     // The dangerous ordering empties the instruction file before discovering the name is taken,
     // which loses the prose with nowhere to put it.
@@ -193,7 +196,7 @@ describe("prose the compile turns out to refuse", () => {
   test("goes back into the file it was taken from", async () => {
     // Moving the prose is only safe if the compile puts it back. An unclosed code fence is a body
     // the block engine refuses, so the move has to be undone or the file is left empty and the
-    // user's rules exist only in a cache directory they were never told about.
+    // user's rules exist only in the backing checkout they were never told about.
     const prose = "Always run:\n\n```bash\nnpm test\n";
     await writeProjectFiles(project.root, { "CLAUDE.md": prose });
 
@@ -208,22 +211,19 @@ describe("prose the compile turns out to refuse", () => {
 
     await init("adopted");
 
-    expect(await cacheFile("adopted", "AGENTS.md")).toContain("npm test");
+    expect(await sourceFile("adopted", "AGENTS.md")).toContain("npm test");
   });
 });
 
-describe("a compile that fails after the skillset was written", () => {
-  test("leaves no cache entry behind, so the command can be run again", async () => {
-    // The name is the concurrency guard, so an entry left by a failed run makes the obvious retry
-    // fail with ALREADY_EXISTS and sends the user to rm -rf something under ~/.nori by hand.
+describe("adoption with a removed earlier source", () => {
+  test("keeps the earlier applied snapshot while adding authored content", async () => {
     await writeProjectFiles(project.root, { "CLAUDE.md": "my own rules\n" });
     await init("first");
     await fs.rm(skillsetDir("first", tmp.env), { recursive: true, force: true });
     await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "by hand\n" });
-
-    const failed = await refused("second");
-    expect(failed.code).toBe("SKILLSET_NOT_FOUND");
-    expect(await inCache("second", "nori.json")).toBe(false);
+    await init("second");
+    expect(await read("CLAUDE.md")).toContain("my own rules");
+    expect(await sourceFile("second", "inlined-skills/mine/SKILL.md")).toBe("by hand\n");
   });
 });
 
@@ -240,12 +240,12 @@ describe("adopting a folder nori has already compiled into", () => {
   test("takes the hand-written addition and not its own output", async () => {
     await init("second");
 
-    expect(await cacheFile("second", "inlined-skills/mine/SKILL.md")).toBe("written by hand\n");
+    expect(await sourceFile("second", "inlined-skills/mine/SKILL.md")).toBe("written by hand\n");
     expect(await inCache("second", "inlined-skills/theirs")).toBe(false);
   });
 
   test("carries no instruction file when every line in one was already nori's", async () => {
-    // An empty instruction file in the cache is not harmless: it compiles to an empty managed
+    // An empty instruction file in the backing checkout is not harmless: it compiles to an empty managed
     // block, which then sits in the user's file for ever saying nothing.
     await init("second");
 
@@ -370,10 +370,8 @@ describe("init in a folder nori has already compiled the meta-skill into", () =>
   });
 
   test("does not adopt it even when nothing on disk records that nori owns it", async () => {
-    // Both ownership records can be gone at once: `clear --purge` on a damaged manifest deletes the
-    // state directory and leaves the files, and outside a git work tree there is no ignore block
-    // either. Adopting then freezes a copy of the CLI's own documentation inside a skillset the
-    // user will share, which afterwards outranks the real one on every upgrade.
+    // Manual removal of project state leaves generated files behind. Adopting the bundled
+    // instructions then would freeze the CLI documentation inside an authored skillset.
     await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
     await init("first");
     await fs.rm(compiledStateDir(project.root), { recursive: true, force: true });
@@ -386,7 +384,7 @@ describe("init in a folder nori has already compiled the meta-skill into", () =>
 });
 
 describe("init given the name of the built-in layer", () => {
-  test("is refused, and makes no cache entry", async () => {
+  test("is refused, and makes no authored skillset", async () => {
     await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
 
     const result = await refused("nori");
@@ -452,7 +450,7 @@ describe("init --assist", () => {
       throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
     }
     expect(result.name).toBe("team-baseline");
-    expect(JSON.parse(await cacheFile("team-baseline", "nori.json")).description).toBe(
+    expect(JSON.parse(await sourceFile("team-baseline", "nori.json")).description).toBe(
       "the team rules",
     );
   });
@@ -468,7 +466,7 @@ describe("init --assist", () => {
     }
     expect(result.name).toBe("mine");
     expect(await inCache("agent-picked", "nori.json")).toBe(false);
-    expect(JSON.parse(await cacheFile("mine", "nori.json")).description).toBe("still wanted");
+    expect(JSON.parse(await sourceFile("mine", "nori.json")).description).toBe("still wanted");
   });
 
   test("writes no description at all when the agent offers none", async () => {
@@ -478,7 +476,7 @@ describe("init --assist", () => {
 
     await assisted(env);
 
-    expect(JSON.parse(await cacheFile("nameless", "nori.json"))).not.toHaveProperty("description");
+    expect(JSON.parse(await sourceFile("nameless", "nori.json"))).not.toHaveProperty("description");
   });
 
   test("adopts the copy of a disputed skill the agent chose, not the first one", async () => {
@@ -490,7 +488,7 @@ describe("init --assist", () => {
 
     await assisted(env, { agents: ["claude", "cursor"] });
 
-    expect(await cacheFile("chosen", "inlined-skills", "alpha", "SKILL.md")).toBe(
+    expect(await sourceFile("chosen", "inlined-skills", "alpha", "SKILL.md")).toBe(
       "the cursor copy\n",
     );
   });
@@ -507,7 +505,7 @@ describe("init --assist", () => {
     if (!result.ok) {
       throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
     }
-    expect(await cacheFile("degraded", "inlined-skills", "alpha", "SKILL.md")).toBe(
+    expect(await sourceFile("degraded", "inlined-skills", "alpha", "SKILL.md")).toBe(
       "the claude copy\n",
     );
   });
@@ -534,7 +532,13 @@ describe("init --assist", () => {
         throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
       }
       expect(result.adopted).toEqual(mechanical.adopted);
-      expect(await projectSnapshot(project.root)).toEqual(await projectSnapshot(twin.root));
+      const output = async (root: string) =>
+        Object.fromEntries(
+          Object.entries(await projectSnapshot(root)).filter(
+            ([name]) => !name.startsWith(".nori/"),
+          ),
+        );
+      expect(await output(project.root)).toEqual(await output(twin.root));
       expect(result.notes.join("\n")).toMatch(/could not (be )?run|not run|absent/i);
     } finally {
       await twinHome.cleanup();

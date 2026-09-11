@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { installRoot } from "../core/pkg.js";
+import { installRoot, packageRoot } from "../core/pkg.js";
 
 export const LEARN_MORE = `To learn more, run \`nori-skillsets --help\`, or read the source at ${installRoot}`;
 
@@ -28,7 +28,7 @@ export const rootHelp = (program: Command): string => {
   const width = Math.max(...commands.map((command) => command.usage.length), 13) + 2;
 
   return [
-    "Use this CLI tool to manage skillsets on this machine and compile them into the agent",
+    "Use this CLI tool to compile published skillsets from a backing Git repository into agent",
     "configuration a project actually reads.",
     "",
     "Usage: nori-skillsets <command> [options]",
@@ -43,6 +43,11 @@ export const rootHelp = (program: Command): string => {
     "",
     "Run `nori-skillsets <command> --help` for the options of a single command.",
     "",
+    "Choose a checkout: config set repository --value <checkout>.",
+    "Edit repository files with an editor and Git. Preview with layer --local.",
+    "Generate nori.lock with the standalone nori-lock utility, commit, tag, and push with Git.",
+    "Run layer to fetch and apply published releases; unlayer removes from saved snapshots.",
+    `Editing and release instructions: ${packageRoot}/assets/meta-skill/SKILL.md`,
     "Exit codes: 0 success, 1 command failed, 2 bad usage.",
     "",
     `Installed at: ${installRoot}`,

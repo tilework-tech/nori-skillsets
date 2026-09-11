@@ -21,7 +21,7 @@ import {
 import { hashBytes, hashText, readPath } from "./digest.js";
 import { readJsonFile, writeTextAtomic } from "./fsutil.js";
 import { hashKeyValue, mergeKeys } from "./merge.js";
-import { compiledStateDir, isInsideProject } from "./paths.js";
+import { compiledStateDir, isInsideProject, staysInsideProject } from "./paths.js";
 
 /**
  * A file nori owns outright, because nori created it.
@@ -42,6 +42,8 @@ export type DesiredMergeKey = { path: string; key: string; value: unknown; layer
 export type ApplyRequest = {
   /** The project being compiled into. Every path is relative to it and must stay inside it. */
   root: string;
+  repository?: string;
+  snapshots?: CompiledManifest["snapshots"];
   layers: ReadonlyArray<CompiledLayer>;
   agents: ReadonlyArray<string>;
   files: ReadonlyArray<DesiredFile>;
@@ -181,7 +183,7 @@ type Run = {
  * file at `.nori/manifest.json` would otherwise be written and then immediately overwritten by the
  * manifest save, and reported as edited on every run afterwards.
  */
-const mayTouch = (root: string, relative: string): boolean => {
+const lexicallyAllowed = (root: string, relative: string): boolean => {
   const target = path.resolve(root, relative);
   const state = compiledStateDir(root);
   return isInsideProject(root, target) && target !== state && !isInsideProject(state, target);
@@ -192,7 +194,7 @@ const escapes = (root: string, relative: string): Refusal => ({
   code: "PATH_ESCAPES_PROJECT",
   message:
     `refusing to touch ${JSON.stringify(relative)}: it resolves outside ${root}, or into nori's ` +
-    `own state at ${compiledStateDir(root)}`,
+    `own state at ${compiledStateDir(root)}, or follows an unsafe symlink`,
 });
 
 const applyFile = async (
@@ -670,6 +672,18 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     return { ok: false, code: load.code, message: load.message };
   }
   const previous: CompiledManifest | undefined = load.status === "ok" ? load.manifest : undefined;
+  const paths = new Set([
+    ...request.files.map((file) => file.path),
+    ...request.blocks.map((block) => block.path),
+    ...(request.mergeKeys ?? []).map((key) => key.path),
+    ...(previous?.files ?? []).map((file) => file.path),
+  ]);
+  const outside = new Set<string>();
+  for (const relative of paths) {
+    if (!(await staysInsideProject(root, path.resolve(root, relative)))) outside.add(relative);
+  }
+  const mayTouch = (project: string, relative: string): boolean =>
+    lexicallyAllowed(project, relative) && !outside.has(relative);
 
   const claimedFiles = new Map<string, CompiledFileRecord>();
   const claimedBlocks = new Map<string, Map<string, BlockClaim>>();
@@ -840,6 +854,8 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
   await saveCompiledManifest(root, {
     ...previous,
     manifestVersion: COMPILED_MANIFEST_VERSION,
+    repository: request.repository ?? previous?.repository,
+    snapshots: request.snapshots ?? previous?.snapshots,
     layers: [...request.layers],
     agents: [...request.agents],
     files: run.records,

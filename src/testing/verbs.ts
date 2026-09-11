@@ -6,32 +6,18 @@
  * `help` is commander's own and appears under every command that has subcommands, so it is not
  * listed here — see `HELP_COMMAND`.
  */
-export const VERBS = [
-  "new",
-  "list",
-  "dir",
-  "config",
-  "switch",
-  "layer",
-  "unlayer",
-  "clear",
-  "status",
-  "explain",
-  "init",
-  "fork",
-  "edit",
-  "login",
-  "logout",
-  "download",
-  "search",
-  "submit",
-  "publish",
-  "export",
-  "sync",
-  "completion",
-];
+export const VERBS = ["clone", "layer", "unlayer", "init", "status", "config"];
 
 /** Commander adds this under every command that has subcommands of its own. */
 export const HELP_COMMAND = "help";
 
-export const CONFIG_SUBCOMMANDS = ["get", "set", "add", "remove", "unset", "list"];
+export const CONFIG_SUBCOMMANDS = [
+  "get",
+  "set",
+  "add",
+  "remove",
+  "unset",
+  "list",
+  "login",
+  "logout",
+];
