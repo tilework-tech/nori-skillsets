@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { installRoot } from "../core/pkg.js";
+import { installRoot, packageRoot } from "../core/pkg.js";
 
 export const LEARN_MORE = `To learn more, run \`nori-skillsets --help\`, or read the source at ${installRoot}`;
 
@@ -47,7 +47,7 @@ export const rootHelp = (program: Command): string => {
     "Edit repository files with an editor and Git. Preview with layer --local.",
     "Generate nori.lock with the standalone nori-lock utility, commit, tag, and push with Git.",
     "Run layer to fetch and apply published releases; unlayer removes from saved snapshots.",
-    `Editing and release instructions: ${installRoot}/assets/meta-skill/SKILL.md`,
+    `Editing and release instructions: ${packageRoot}/assets/meta-skill/SKILL.md`,
     "Exit codes: 0 success, 1 command failed, 2 bad usage.",
     "",
     `Installed at: ${installRoot}`,

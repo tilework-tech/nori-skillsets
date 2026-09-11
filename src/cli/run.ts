@@ -181,35 +181,6 @@ const loginOutcome = (result: LoginResult): Outcome => {
   };
 };
 
-/**
- * A fork's outcome, as both prose and JSON.
- *
- * stdout is the one directory the caller now wants to be in, so `cd "$(… fork a b)"` works; what the
- * fork did not inherit goes to stderr, because a dropped field the user cannot see is the silent
- * loss this verb exists to avoid.
- */
-
-/**
- * A skillset written out as a Claude plugin, as both prose and JSON.
- *
- * stdout is the directory and nothing else, so it can be substituted straight into the install
- * command. What the conversion changed is in the JSON document as well as on stderr: under `--json`
- * stdout is the whole answer, and the instruction prose becoming an on-demand skill is exactly the
- * degradation a caller parsing that answer needs to see. It is `conversion` rather than `notes`
- * because every other verb's `data.notes` is an array of strings, and one key name with two shapes
- * is a trap in the one output an agent parses.
- */
-
-/** Where a skillset's source lives, as both prose and JSON. */
-
-/**
- * A completion script, as both prose and JSON.
- *
- * stdout is the script and nothing else, so `eval "$(… completion bash)"` evaluates only what was
- * generated; the install instruction joins the learn-more pointer on stderr, where a command
- * substitution does not see it.
- */
-
 const CONFIG_SOURCE = `\nSource: ${sourceFile("commands/config")}`;
 
 const configFailure = (failure: ConfigFailure): Outcome => ({

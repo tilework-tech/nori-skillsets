@@ -59,7 +59,8 @@ export const readTextTree = async (options: ReadTextTreeOptions): Promise<Array<
 
   const files: Array<TextFile> = [];
   for (const entry of entries) {
-    const absolute = path.join(entry.parentPath, entry.name);
+    // Node 20.10 exposes the parent directory as `path`.
+    const absolute = path.join(entry.parentPath ?? entry.path, entry.name);
     const relative = path.relative(dir, absolute).split(path.sep).join("/");
     if (!accept(relative)) {
       continue;

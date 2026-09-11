@@ -38,6 +38,7 @@
   "scripts": {
     "prepare": "npm run build",
     "build": "tsc --project tsconfig.build.json",
+    "pretest": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "lint": "npm run lint:types && npm run lint:eslint && npm run lint:prettier",
@@ -52,7 +53,6 @@
     "firebase": "^12.18.0",
     "open": "^11.0.2",
     "semver": "^7.8.5",
-    "tar": "^7.5.22",
     "zod": "^4.4.3"
   },
   "devDependencies": {
