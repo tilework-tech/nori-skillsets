@@ -69,6 +69,7 @@ const registrarServer = async () => {
   await git(tmp.home, "clone", "--bare", source, bare);
   await git(bare, "config", "http.receivepack", "true");
   const observed: Array<{ path: string; authorization: string }> = [];
+  const backendErrors: string[] = [];
   const behavior = { cloneUrl: "", redirectGit: "", redirectSetup: "" };
   const base = await serve((req, res) => {
     const url = new URL(req.url ?? "/", "http://fixture.invalid");
@@ -114,7 +115,7 @@ const registrarServer = async () => {
     });
     const chunks: Buffer[] = [];
     backend.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
-    backend.stderr.resume();
+    backend.stderr.on("data", (chunk: Buffer) => backendErrors.push(chunk.toString()));
     backend.on("error", () => res.writeHead(500).end());
     backend.on("close", () => {
       const output = Buffer.concat(chunks);
@@ -136,7 +137,7 @@ const registrarServer = async () => {
   });
   behavior.cloneUrl = `${base}/git/repository.git`;
   await saveCredentials({ registrar: base, token }, env);
-  return { base, bare, observed, behavior };
+  return { base, bare, observed, behavior, backendErrors };
 };
 
 describe("Git repository cloning", () => {
@@ -202,7 +203,7 @@ describe("registrar authenticated Git transport", () => {
     await git(tmp.home, "config", "--global", "credential.helper", `store --file=${cache}`);
     const destination = path.join(tmp.home, "authenticated");
     const result = await runCli(["clone", "--registrar", fixture.base, destination], env, tmp.home);
-    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.exitCode, [result.stderr, ...fixture.backendErrors].join("\n")).toBe(0);
     expect(result.stdout + result.stderr).not.toContain(token);
     expect(await git(destination, "remote", "get-url", "origin")).toBe(fixture.behavior.cloneUrl);
     expect(await fs.readFile(path.join(destination, ".git/config"), "utf8")).not.toContain(token);
