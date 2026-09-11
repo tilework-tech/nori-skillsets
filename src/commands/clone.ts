@@ -124,7 +124,7 @@ export const cloneRepository = async (
     if (ownsDestination && destination) await fs.rm(destination, { recursive: true, force: true });
     const details = error as { stderr?: string; message?: string };
     if (
-      /redirect|redirection|returned error: 30[12378]/i.test(
+      /(?:The requested URL returned error: 30[12378]\b|^fatal: unable to update url base from redirection)/im.test(
         details.stderr ?? details.message ?? "",
       )
     ) {

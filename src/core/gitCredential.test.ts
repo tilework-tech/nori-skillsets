@@ -76,6 +76,31 @@ describe("packaged Git credential helper", () => {
   });
 
   test.each([
+    ["capability[]", "authtype", "state"],
+    ["wwwauth[]", 'Basic realm="Nori"', "Negotiate"],
+    ["state[]", "first", "second"],
+  ])(
+    "accepts repeated %s protocol attributes without changing credential scope",
+    async (key, first, second) => {
+      const result = await invoke(`${key}=${first}\n${key}=${second}\n${request}`);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`password=${token}\n`);
+      expect(result.stderr).toBe("");
+    },
+  );
+
+  test.each([
+    ["protocol", "http"],
+    ["host", "other.example:8443"],
+    ["path", "git/other.git"],
+  ])("refuses a duplicate scalar %s identity field", async (key, value) => {
+    const result = await invoke(`${key}=${value}\n${request}`);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain(token);
+  });
+
+  test.each([
     ["protocol", "protocol=http\nhost=registrar.example:8443\npath=git/repository.git\n\n"],
     ["host", "protocol=https\nhost=other.example:8443\npath=git/repository.git\n\n"],
     ["port", "protocol=https\nhost=registrar.example:9443\npath=git/repository.git\n\n"],

@@ -31,6 +31,8 @@ export const getGitCredential = async (
     const equal = line.indexOf("=");
     if (equal < 1 || line.includes("\0") || line.includes("\r")) return "";
     const key = line.slice(0, equal);
+    // Git array attributes can repeat; this password helper does not use them.
+    if (key.endsWith("[]")) continue;
     if (fields.has(key)) return "";
     fields.set(key, line.slice(equal + 1));
   }

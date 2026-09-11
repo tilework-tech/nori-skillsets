@@ -183,6 +183,17 @@ describe("Git repository cloning", () => {
     expect((await runCli(["config", "get", "repository"], env, tmp.home)).stdout).toContain(source);
   });
 
+  test("does not classify a destination name as an HTTP redirect", async () => {
+    const host = await serve((_req, res) => res.writeHead(404).end());
+    const result = await runCli(
+      ["clone", `${host}/missing.git`, path.join(tmp.home, "redirected")],
+      env,
+      tmp.home,
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Repository clone failed");
+  });
+
   test("failed clone cleans up its newly created destination", async () => {
     const destination = path.join(tmp.home, "failed");
     const result = await runCli(
