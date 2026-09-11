@@ -1,13 +1,14 @@
+import { applyTestStack } from "../testing/repositorySkillsets.js";
+import { makeRepositoryHome as makeTmpHome } from "../testing/repositorySkillsets.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { explainPath, statusOf, type ExplainResult, type StatusResult } from "./inspect.js";
-import { switchStack } from "./stack.js";
 import { compiledManifestPath, compiledStateDir } from "../core/paths.js";
-import { writeSkillset } from "../testing/skillsets.js";
-import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
+import { writeRepositorySkillset as writeSkillset } from "../testing/repositorySkillsets.js";
+import { makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
 
 let tmp: TmpHome;
 let project: TmpProject;
@@ -38,7 +39,7 @@ const explained = (result: ExplainResult) => {
   return result;
 };
 
-/** A skillset in the cache whose only content is one skill and one line of instructions. */
+/** A skillset in the backing checkout whose only content is one skill and one line of instructions. */
 const seed = async (name: string): Promise<void> => {
   await writeSkillset(tmp, name, {
     instructions: `${name} instructions\n`,
@@ -51,7 +52,7 @@ const compileInto = async (...names: Array<string>): Promise<void> => {
   for (const name of names) {
     await seed(name);
   }
-  const result = await switchStack({ root: project.root, names }, tmp.env);
+  const result = await applyTestStack({ local: true, root: project.root, names }, tmp.env);
   if (!result.ok) {
     throw new Error(`expected a compile, got ${result.code}: ${result.message}`);
   }
@@ -108,7 +109,7 @@ describe("asking what is compiled in a folder", () => {
 
   test("writes nothing in a folder nobody has compiled into", async () => {
     // A read-only verb that creates state turns "never compiled here" into "an empty stack was
-    // chosen", which is the answer `switch` with no arguments depends on.
+    // chosen", which is the answer `layer` with no arguments depends on.
     await statusOf({ root: project.root });
 
     await expect(fs.stat(compiledStateDir(project.root))).rejects.toThrow();
@@ -153,7 +154,10 @@ describe("a compiled file somebody has edited", () => {
     await fs.writeFile(projectPath(".claude/skills/alpha/SKILL.md"), "my own words\n", "utf8");
 
     const said = status(await statusOf({ root: project.root }));
-    const compile = await switchStack({ root: project.root, names: undefined }, tmp.env);
+    const compile = await applyTestStack(
+      { local: true, root: project.root, names: undefined },
+      tmp.env,
+    );
 
     expect(stateOf(said, ".claude/skills/alpha/SKILL.md")).toBe("edited");
     expect(compile.ok ? compile.refusals.map((one) => one.path) : []).toContain(
@@ -253,7 +257,10 @@ describe("things in the way of the next compile", () => {
     );
 
     const said = status(await statusOf({ root: project.root }));
-    const compile = await switchStack({ root: project.root, names: undefined }, tmp.env);
+    const compile = await applyTestStack(
+      { local: true, root: project.root, names: undefined },
+      tmp.env,
+    );
 
     expect(stateOf(said, "CLAUDE.md", "alpha")).toBe("unreadable");
     expect(compile.ok ? compile.refusals.map((one) => one.path) : []).toContain("CLAUDE.md");

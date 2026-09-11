@@ -51,8 +51,10 @@ import { ownedFromGitignore } from "../core/gitignore.js";
 import { parseManifest } from "../core/manifest.js";
 import { META_SKILL_NAME } from "../core/metaSkill.js";
 import { validateUnitName } from "../core/names.js";
-import { skillsetDir } from "../core/paths.js";
-import { DEFAULT_VERSION } from "./new.js";
+import { staysInsideProject } from "../core/paths.js";
+import { resolveRepository } from "../core/repository.js";
+import { prepareSources } from "../core/gitSource.js";
+const DEFAULT_VERSION = "1.0.0";
 
 export type InitFailureCode =
   | CompiledManifestFailureCode
@@ -294,6 +296,23 @@ export const initProject = async (
   }
 
   const targets = agents.agents.map((name) => findAgent(name) as AgentTarget);
+  for (const target of targets) {
+    for (const relative of [
+      target.instructionFile,
+      target.skillsDir,
+      target.subagentsDir,
+      target.commandsDir,
+    ]) {
+      if (
+        relative !== null &&
+        !(await staysInsideProject(options.root, path.join(options.root, relative)))
+      )
+        return failure(
+          "SOURCE_INVALID",
+          `Refusing adoption through a path outside the project: ${relative}`,
+        );
+    }
+  }
   const read = await readProjectConfig({
     root: options.root,
     targets,
@@ -372,26 +391,67 @@ export const initProject = async (
     return failure(
       "NOTHING_TO_ADOPT",
       `nothing in ${options.root} is configuration nori can adopt. It looked in ` +
-        `${config.sources.join(", ")}. Run \`new\` to start a skillset from scratch instead` +
+        `${config.sources.join(", ")}. Create skillsets/<name>/nori.json and AGENTS.md in your configured repository to start from scratch` +
         config.problems.map((problem) => `\n  ${problem}`).join(""),
     );
   }
 
-  const dir = skillsetDir(name, env);
+  let repository: string;
+  try {
+    repository = await resolveRepository(previous, env);
+  } catch (error) {
+    return failure("SOURCE_INVALID", error instanceof Error ? error.message : String(error));
+  }
+  const sourceRoot = path.join(repository, "skillsets");
+  // A symlinked source parent must never redirect adoption outside the checkout.
+  const parent = await fs.lstat(sourceRoot).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (parent?.isSymbolicLink())
+    return failure("SOURCE_INVALID", "Refusing a symlinked skillsets source directory");
+  const dir = path.join(sourceRoot, name);
   const refused = await writeCacheEntry(dir, name, config, description);
   if (refused !== undefined) {
     return refused;
   }
 
-  const moved = await moveInstructionsOut(options.root, config.instructionFiles);
-
+  let prepared: Awaited<ReturnType<typeof prepareSources>>;
+  try {
+    prepared = await prepareSources({ repository, names: [name], local: true }, env);
+    for (const layer of previous?.layers ?? []) {
+      if (previous?.snapshots?.[layer.name] === undefined)
+        throw new Error(
+          `No saved source for ${layer.name}; migrate the existing stack before adopting another layer`,
+        );
+    }
+  } catch (error) {
+    await fs.rm(dir, { recursive: true, force: true });
+    return failure("SOURCE_INVALID", error instanceof Error ? error.message : String(error));
+  }
   const stack = (previous?.layers ?? []).map((layer) => layer.name);
-  const result = await applyStack(
-    { root: options.root, agents: agents.agents, adopt: true },
-    stack.includes(name) ? stack : [...stack, name],
-    previous,
-    env,
-  );
+  const moved = await moveInstructionsOut(options.root, config.instructionFiles);
+  let result: Awaited<ReturnType<typeof applyStack>>;
+  try {
+    result = await applyStack(
+      {
+        root: options.root,
+        agents: agents.agents,
+        adopt: true,
+        prepared: {
+          repository,
+          layers: [...stack.map((layer) => previous!.snapshots![layer]!), ...prepared.layers],
+          identities: [...(previous?.layers ?? []), ...prepared.identities],
+        },
+      },
+      [...stack, name],
+      previous,
+      env,
+    );
+  } catch (error) {
+    for (const one of moved) await writeTextAtomic(path.join(options.root, one.file), one.original);
+    throw error;
+  }
 
   const applied = result.ok ? new Set([...result.written, ...result.unchanged]) : new Set<string>();
   for (const one of moved) {

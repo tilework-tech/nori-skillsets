@@ -19,7 +19,7 @@ export type CliResult = {
  * disposable.
  *
  * Defaulting to `process.cwd()` would point it at this checkout, which has a real `.claude/skills/`
- * — the first test that forgot the flag would compile into the repository and the next `clear`
+ * — the first test that forgot the flag would compile into the repository and the next `unlayer --all`
  * would start deleting from it. The containment guard watches `~/.nori` and would not see it.
  */
 const throwawayCwd = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "nori-cli-cwd-"));

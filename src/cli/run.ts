@@ -1,12 +1,8 @@
 import path from "node:path";
-
 import { Command, CommanderError, Help, Option } from "commander";
-
-import { describeProgram } from "./commandTree.js";
 import { LEARN_MORE, rootHelp } from "./help.js";
 import { sourceFile } from "./sourceLocation.js";
-import { packageBinNames, packageVersion } from "../core/pkg.js";
-import { SHELLS, completionScript } from "../commands/completion.js";
+import { packageVersion } from "../core/pkg.js";
 import {
   configAdd,
   configGet,
@@ -19,15 +15,7 @@ import {
   type ConfigWriteResult,
   type ConfigFailure,
 } from "../commands/config.js";
-import { cacheDir } from "../commands/dir.js";
-import { publishUnit, type PublishResult } from "../commands/publish.js";
-import { submitUnit, type SubmitResult } from "../commands/submit.js";
-import { downloadUnit, type DownloadResult } from "../commands/download.js";
-import { searchRegistrar, type SearchCommandResult } from "../commands/search.js";
-import { syncCache, type SyncResult } from "../commands/sync.js";
-import { editSkillset } from "../commands/edit.js";
-import { exportSkillset, type ExportResult } from "../commands/export.js";
-import { forkSkillset, type ForkResult } from "../commands/fork.js";
+import { cloneRepository } from "../commands/clone.js";
 import {
   explainPath,
   statusOf,
@@ -40,17 +28,14 @@ import { login, type LoginResult } from "../commands/login.js";
 import { logout } from "../commands/logout.js";
 import { isInteractive } from "../core/interactivity.js";
 import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
-import { listUnits } from "../commands/list.js";
-import { newSkillset } from "../commands/new.js";
-import {
-  addLayer,
-  clearStack,
-  removeLayer,
-  switchStack,
-  type StackResult,
-} from "../commands/stack.js";
+import { addLayer, removeLayer, resolveAgents, type StackResult } from "../commands/stack.js";
 import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { CONFIG_KEYS } from "../core/config.js";
+import {
+  loadCompiledManifest,
+  saveCompiledManifest,
+  COMPILED_MANIFEST_VERSION,
+} from "../core/compiled.js";
 import { nearestMatches } from "../core/suggest.js";
 
 export type Io = {
@@ -103,9 +88,7 @@ const suggestionsFor = (message: string): Array<string> => {
 /**
  * The whole command tree, freshly built.
  *
- * Exported because `completion` generates from what is registered here rather than from a list
- * typed out beside it — v1's completion had such a list and it had drifted by ten commands. A fresh
- * `Command` per call is required either way: commander's state is mutable and leaks between parses.
+ * A fresh `Command` per call prevents mutable parser state from leaking between invocations.
  */
 export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Command => {
   const program = new Command();
@@ -116,9 +99,8 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .version(packageVersion(), "-V, --version")
     .option("--json", "emit machine-readable JSON on stdout")
     .option("-n, --non-interactive", "disable interactive prompts; require all values via flags")
-    // Scopes options after a subcommand name to that subcommand, so `new --version 1.2.0` sets a
-    // manifest version instead of printing the CLI's own version. Every subcommand therefore
-    // declares `--json` itself, and `resolveWantsJson` reads whichever one carried it.
+    // Scope options after a subcommand name to that subcommand. Each command declares `--json`,
+    // and `resolveWantsJson` reads whichever command carried it.
     .enablePositionalOptions()
     .showSuggestionAfterError(true)
     .showHelpAfterError(true)
@@ -140,387 +122,41 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     });
 
   program
-    .command("new")
-    .description("Create a new skillset in the local cache")
-    .argument("<name>", "name of the skillset, used as its directory name")
-    .option("--version <version>", "exact starting version, e.g. 1.0.0")
-    .option("--description <text>", "one-line description")
-    .option("--owner <email>", "owner, recorded once at creation")
-    .option("--license <spdx>", "SPDX license identifier")
-    .option("--keywords <list>", "comma-separated keywords")
+    .command("clone")
+    .description("Clone a backing Git repository; omit source to discover the configured registrar")
+    .argument("[source]", "Git URL/path, or destination when --registrar is supplied")
+    .argument("[destination]", "new checkout directory")
+    .option("--registrar <url>", "discover a repository using stored Nori credentials")
     .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/new")}`)
-    .action(async (name: string, options: Record<string, string | undefined>) => {
-      const keywords = options.keywords?.split(",").map((keyword) => keyword.trim());
-      const result = await newSkillset(
-        {
-          name,
-          version: options.version,
-          description: options.description,
-          owner: options.owner,
-          license: options.license,
-          keywords,
-        },
-        io.env,
-      );
-      collect(
-        result.ok
-          ? { ok: true, lines: [result.dir], data: { name: result.name, dir: result.dir } }
-          : {
-              ok: false,
-              code: result.code,
-              message: result.message,
-              exit: result.code === "INVALID_NAME" ? EXIT_USAGE : EXIT_FAILED,
-            },
-      );
-    });
-
-  program
-    .command("list")
-    .description("List the skillsets in the local cache")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/list")}`)
-    .action(async () => {
-      const result = await listUnits(io.env);
-      collect({
-        ok: true,
-        lines: result.units.map((unit) => unit.name),
-        data: { units: result.units, problems: result.problems },
-        notes: result.problems.map((problem) => `skipped ${problem.name}: ${problem.message}`),
-      });
-    });
-
-  program
-    .command("dir")
-    .description("Print the local cache directory")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/dir")}`)
-    .action(() => {
-      const dir = cacheDir(io.env);
-      collect({ ok: true, lines: [dir], data: { dir } });
-    });
-
-  program
-    .command("fork")
-    .description("Copy a skillset in the local cache under a new name")
-    .argument("<source>", "skillset to copy; it is left untouched")
-    .argument("<name>", "name for the copy, used as its directory name")
-    .option("--version <version>", "exact version for the copy; defaults to a fresh 1.0.0")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/fork")}`)
-    .action(async (source: string, name: string, options: { version?: string }) => {
-      collect(forkOutcome(await forkSkillset({ source, name, version: options.version }, io.env)));
-    });
-
-  program
-    .command("edit")
-    .description("Print the directory holding a skillset's source, so a change can be made there")
-    .argument("[name]", "skillset to locate; omit for the last layer compiled into this folder")
-    .option("--project <dir>", "project whose stack to read; defaults to the working directory")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/edit")}`)
-    .action(async (name: string | undefined, options: { project?: string }) => {
-      collect(await editOutcome(name, options.project ?? io.cwd, io.env));
-    });
-
-  program
-    .command("export")
-    .description("Write a skillset out as a Claude Code plugin directory")
-    .argument("<name>", "skillset to write out; it is left untouched")
-    .argument("<dir>", "directory to create and write the plugin into; it must not exist yet")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/export")}`)
-    .action(async (name: string, dir: string) => {
-      collect(
-        exportOutcome(await exportSkillset({ name, dir: path.resolve(io.cwd, dir) }, io.env)),
-      );
-    });
-
-  program
-    .command("login")
-    .description("Authenticate with a registrar")
-    .option("--registrar <url>", "registrar URL to authenticate against")
-    .option(
-      "--token <token>",
-      "nori_ API key for direct authentication (nori_<org>_<64 hex chars>)",
-    )
-    .option("--email <email>", "email for Firebase email/password authentication")
-    .option("--password <password>", "password for Firebase email/password authentication")
-    .option("--google", "use Google SSO authentication")
-    .option("--no-localhost", "use headless Google SSO flow (no local HTTP server)")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/login")}`)
+    .addHelpText("after", `\nSource: ${sourceFile("commands/clone")}`)
     .action(
-      async (options: {
-        registrar?: string;
-        token?: string;
-        email?: string;
-        password?: string;
-        google?: boolean;
-        localhost?: boolean;
-        json?: boolean;
-      }) => {
-        const interactive = isInteractive({
-          nonInteractiveFlag: program.opts().nonInteractive === true,
-          env: io.env,
-        });
-        const result = await login(
+      async (
+        source: string | undefined,
+        destination: string | undefined,
+        options: { registrar?: string },
+      ) => {
+        const result = await cloneRepository(
           {
+            source: options.registrar === undefined ? source : undefined,
+            destination: options.registrar === undefined ? destination : (destination ?? source),
             registrar: options.registrar,
-            token: options.token,
-            email: options.email,
-            password: options.password,
-            google: options.google,
-            noLocalhost: options.localhost === false,
-            interactive,
           },
           io.env,
+          io.cwd,
         );
-        collect(loginOutcome(result));
+        collect(
+          result.ok
+            ? { ok: true, lines: [result.path], data: { path: result.path, source: result.source } }
+            : result,
+        );
       },
     );
-
-  program
-    .command("logout")
-    .description("Clear stored registrar credentials")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/logout")}`)
-    .action(async () => {
-      const result = await logout(io.env);
-      collect({
-        ok: true,
-        lines: [result.path],
-        data: { path: result.path },
-      });
-    });
-
-  program
-    .command("download")
-    .description("Download a unit from the registrar into the local cache")
-    .argument("<unit>", "unit to download, optionally with @version")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/download")}`)
-    .action(async (unit: string) => {
-      collect(downloadOutcome(await downloadUnit({ spec: unit }, io.env)));
-    });
-
-  program
-    .command("submit")
-    .description("Submit a skillset from the local cache to the org repo for review")
-    .argument("<name>", "skillset to submit")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/submit")}`)
-    .action(async (name: string) => {
-      collect(submitOutcome(await submitUnit({ name }, io.env)));
-    });
-
-  program
-    .command("publish")
-    .description("Resolve dependencies, lock, and tag a unit on main")
-    .argument("<name>", "unit to publish")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/publish")}`)
-    .action(async (name: string) => {
-      collect(publishOutcome(await publishUnit({ name }, io.env)));
-    });
-
-  program
-    .command("search")
-    .description("Search the registrar for units matching a query")
-    .argument("<query>", "text to search for")
-    .option("--type <type>", "restrict to one unit type: skillset, skill or subagent")
-    .option("--limit <n>", "maximum number of results per type", parseInt)
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/search")}`)
-    .action(async (query: string, options: { type?: string; limit?: number }) => {
-      collect(
-        searchOutcome(
-          await searchRegistrar({ query, type: options.type, limit: options.limit }, io.env),
-        ),
-      );
-    });
-
-  program
-    .command("sync")
-    .description("Refresh all cached units from the registrar")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/sync")}`)
-    .action(async () => {
-      collect(syncOutcome(await syncCache(io.env)));
-    });
-
-  program
-    .command("completion")
-    .description("Print a shell completion script for this CLI")
-    .argument("<shell>", `shell to generate for; one of ${SHELLS.join(", ")}`)
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", `\nSource: ${sourceFile("commands/completion")}`)
-    .action((shell: string) => {
-      collect(completionOutcome(shell, program));
-    });
 
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
 
   return program;
-};
-
-const submitOutcome = (result: SubmitResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/submit"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.pullRequest.url],
-    data: {
-      name: result.name,
-      branch: result.branch,
-      pullRequest: result.pullRequest,
-    },
-    notes: [
-      `submitted ${result.name} on branch ${result.branch} — PR #${result.pullRequest.number}`,
-    ],
-  };
-};
-
-const publishOutcome = (result: PublishResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/publish"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.tag],
-    data: {
-      name: result.name,
-      version: result.version,
-      tag: result.tag,
-    },
-    notes: [`published ${result.name}@${result.version} as ${result.tag}`],
-  };
-};
-
-const downloadOutcome = (result: DownloadResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/download"),
-    };
-  }
-  const notes: string[] = [];
-  if (result.skipped) {
-    notes.push(`${result.name}@${result.version} is already in the cache`);
-  } else {
-    notes.push(`downloaded ${result.name}@${result.version}`);
-  }
-  if (result.deps && result.deps.length > 0) {
-    notes.push(
-      `materialized ${result.deps.length} dep(s): ${result.deps.map((d) => d.name).join(", ")}`,
-    );
-  }
-  if (result.depProblems && result.depProblems.length > 0) {
-    for (const p of result.depProblems) {
-      notes.push(`warning: dependency ${p.name} failed: ${p.message}`);
-    }
-  }
-  return {
-    ok: true,
-    lines: [result.dir],
-    data: {
-      name: result.name,
-      dir: result.dir,
-      version: result.version,
-      type: result.type,
-      skipped: result.skipped,
-      deps: result.deps,
-      depProblems: result.depProblems,
-    },
-    notes,
-  };
-};
-
-const searchOutcome = (result: SearchCommandResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/search"),
-    };
-  }
-  return {
-    ok: true,
-    lines: result.hits.map((hit) =>
-      hit.description ? `${hit.name}\t${hit.description}` : hit.name,
-    ),
-    data: { query: result.query, hits: result.hits },
-    notes:
-      result.hits.length === 0
-        ? [`no results for ${JSON.stringify(result.query)}`]
-        : [`${result.hits.length} result(s)`],
-  };
-};
-
-const syncOutcome = (result: SyncResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      exit: EXIT_FAILED,
-      source: sourceFile("commands/sync"),
-    };
-  }
-  const lines: Array<string> = [];
-  for (const item of result.updated) {
-    lines.push(`${item.name}\t${item.from} -> ${item.to}`);
-  }
-  for (const item of result.current) {
-    lines.push(`${item.name}\t${item.version} (current)`);
-  }
-  for (const item of result.failed) {
-    lines.push(`${item.name}\t${item.code}`);
-  }
-  const notes: Array<string> = [];
-  const parts: Array<string> = [];
-  if (result.updated.length > 0) parts.push(`${result.updated.length} updated`);
-  if (result.current.length > 0) parts.push(`${result.current.length} already current`);
-  if (result.failed.length > 0) parts.push(`${result.failed.length} failed`);
-  notes.push(parts.length > 0 ? parts.join(", ") : "nothing to sync");
-  for (const problem of result.problems) {
-    notes.push(`skipped ${problem.name}: ${problem.message}`);
-  }
-  return {
-    ok: true,
-    lines,
-    data: {
-      updated: result.updated,
-      current: result.current,
-      failed: result.failed,
-      problems: result.problems,
-    },
-    notes,
-  };
 };
 
 const loginOutcome = (result: LoginResult): Outcome => {
@@ -552,36 +188,6 @@ const loginOutcome = (result: LoginResult): Outcome => {
  * fork did not inherit goes to stderr, because a dropped field the user cannot see is the silent
  * loss this verb exists to avoid.
  */
-const forkOutcome = (result: ForkResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/fork"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.dir],
-    data: {
-      name: result.name,
-      dir: result.dir,
-      version: result.version,
-      source: result.source,
-      sourceVersion: result.sourceVersion,
-      dropped: result.dropped,
-    },
-    notes: [
-      `forked ${result.source}@${result.sourceVersion} as ${result.name}@${result.version}`,
-      ...result.dropped.map(
-        (field) => `dropped ${field}, which names the source rather than its content`,
-      ),
-    ],
-  };
-};
 
 /**
  * A skillset written out as a Claude plugin, as both prose and JSON.
@@ -593,51 +199,8 @@ const forkOutcome = (result: ForkResult): Outcome => {
  * because every other verb's `data.notes` is an array of strings, and one key name with two shapes
  * is a trap in the one output an agent parses.
  */
-const exportOutcome = (result: ExportResult): Outcome => {
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/export"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.dir],
-    data: { name: result.name, dir: result.dir, conversion: result.notes },
-    notes: result.notes.map((note) => note.message),
-  };
-};
 
 /** Where a skillset's source lives, as both prose and JSON. */
-const editOutcome = async (
-  name: string | undefined,
-  root: string,
-  env: NodeJS.ProcessEnv,
-): Promise<Outcome> => {
-  const result = await editSkillset({ name, root }, env);
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/edit"),
-    };
-  }
-  return {
-    ok: true,
-    lines: [result.dir],
-    data: { name: result.name, dir: result.dir, fromStack: result.fromStack },
-    notes: result.fromStack
-      ? [`${result.name} is the last layer compiled into ${root}, so its content wins`]
-      : [],
-  };
-};
 
 /**
  * A completion script, as both prose and JSON.
@@ -646,30 +209,6 @@ const editOutcome = async (
  * generated; the install instruction joins the learn-more pointer on stderr, where a command
  * substitution does not see it.
  */
-const completionOutcome = (shell: string, program: Command): Outcome => {
-  const result = completionScript({
-    shell,
-    tree: describeProgram(program),
-    binNames: packageBinNames(),
-    version: packageVersion(),
-  });
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      message: result.message,
-      suggestions: result.suggestions,
-      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
-      source: sourceFile("commands/completion"),
-    };
-  }
-  return {
-    ok: true,
-    lines: result.script.split("\n"),
-    data: { shell: result.shell, shells: [...SHELLS], script: result.script },
-    notes: [result.install],
-  };
-};
 
 const CONFIG_SOURCE = `\nSource: ${sourceFile("commands/config")}`;
 
@@ -728,6 +267,64 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", CONFIG_SOURCE);
 
+  config
+    .command("login")
+    .description("Authenticate with a registrar")
+    .option("--registrar <url>", "registrar URL to authenticate against")
+    .option(
+      "--token <token>",
+      "nori_ API key for direct authentication (nori_<org>_<64 hex chars>)",
+    )
+    .option("--email <email>", "email for Firebase email/password authentication")
+    .option("--password <password>", "password for Firebase email/password authentication")
+    .option("--google", "use Google SSO authentication")
+    .option("--no-localhost", "use headless Google SSO flow (no local HTTP server)")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/login")}`)
+    .action(
+      async (options: {
+        registrar?: string;
+        token?: string;
+        email?: string;
+        password?: string;
+        google?: boolean;
+        localhost?: boolean;
+        json?: boolean;
+      }) => {
+        const interactive = isInteractive({
+          nonInteractiveFlag: program.opts().nonInteractive === true,
+          env: io.env,
+        });
+        const result = await login(
+          {
+            registrar: options.registrar,
+            token: options.token,
+            email: options.email,
+            password: options.password,
+            google: options.google,
+            noLocalhost: options.localhost === false,
+            interactive,
+          },
+          io.env,
+        );
+        collect(loginOutcome(result));
+      },
+    );
+
+  config
+    .command("logout")
+    .description("Clear stored registrar credentials")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText("after", `\nSource: ${sourceFile("commands/logout")}`)
+    .action(async () => {
+      const result = await logout(io.env);
+      collect({
+        ok: true,
+        lines: [result.path],
+        data: { path: result.path },
+      });
+    });
+
   /** Every subcommand takes `--json` and points at its own source, per the CLI's own contract. */
   const subcommand = (name: string, description: string): Command =>
     config
@@ -772,6 +369,7 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
   );
 
   subcommand("set", "Replace a setting's whole value")
+    .option("--project <dir>", "set this project repository instead of the machine default")
     .argument("<key>", `setting to write; one of ${keys}`)
     .option(
       "--value <value>",
@@ -779,8 +377,48 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
       (value: string, seen: Array<string>) => [...seen, value],
       [] as Array<string>,
     )
-    .action(async (key: string, options: { value: Array<string> }) => {
-      collect(configWrite(await configSet({ key, values: options.value }, io.env)));
+    .action(async (key: string, options: { value: Array<string>; project?: string }) => {
+      const values =
+        key === "repository"
+          ? options.value.map((value) => path.resolve(io.cwd, value))
+          : options.value;
+      if (options.project !== undefined) {
+        if (key !== "repository" || values.length !== 1) {
+          collect({
+            ok: false,
+            code: "INVALID_VALUE",
+            message: "Project scope requires one repository --value.",
+            exit: EXIT_USAGE,
+          });
+          return;
+        }
+        const root = path.resolve(io.cwd, options.project);
+        const loaded = await loadCompiledManifest(root);
+        if (loaded.status === "failed") {
+          collect({ ok: false, code: loaded.code, message: loaded.message });
+          return;
+        }
+        const targets = await resolveAgents(
+          undefined,
+          loaded.status === "ok" ? loaded.manifest : undefined,
+          io.env,
+          [],
+        );
+        if (!targets.ok) {
+          collect({ ok: false, code: targets.code, message: targets.message });
+          return;
+        }
+        await saveCompiledManifest(root, {
+          ...(loaded.status === "ok"
+            ? loaded.manifest
+            : { layers: [], agents: targets.agents, files: [] }),
+          manifestVersion: COMPILED_MANIFEST_VERSION,
+          repository: values[0],
+        });
+        collect({ ok: true, lines: values, data: { key, value: values, isSet: true } });
+        return;
+      }
+      collect(configWrite(await configSet({ key, values }, io.env)));
     });
 
   subcommand("add", "Add one value to a setting, leaving the rest in place")
@@ -858,7 +496,13 @@ const stackOutcome = (result: StackResult): Outcome => {
   };
 };
 
-type StackFlags = { project?: string; strict?: boolean; agent?: Array<string> };
+type StackFlags = {
+  project?: string;
+  strict?: boolean;
+  agent?: Array<string>;
+  local?: boolean;
+  all?: boolean;
+};
 
 /** The targets a `--agent` flag asked for, or none to fall back to the folder and the setting. */
 const requestedAgents = (options: StackFlags): Array<AgentName> | undefined =>
@@ -883,36 +527,17 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
       .option("--json", "emit machine-readable JSON on stdout")
       .addHelpText("after", STACK_SOURCE);
 
-  stackCommand("switch", "Replace this folder's layer stack and compile it")
-    .argument(
-      "[names...]",
-      "skillsets to compile, earliest first; omit to recompile the recorded stack",
-    )
-    .action(async (names: Array<string>, options: StackFlags) => {
-      collect(
-        stackOutcome(
-          await switchStack(
-            {
-              root: options.project ?? io.cwd,
-              names: names.length > 0 ? names : undefined,
-              agents: requestedAgents(options),
-              strict: options.strict,
-            },
-            io.env,
-          ),
-        ),
-      );
-    });
-
   stackCommand("layer", "Add a skillset on top of this folder's stack and recompile")
-    .argument("<name>", "skillset to add; its instructions read last")
-    .action(async (name: string, options: StackFlags) => {
+    .argument("[name]", "skillset to add; omit to refresh all selected layers")
+    .option("--local", "preview working-tree sources without fetching")
+    .action(async (name: string | undefined, options: StackFlags) => {
       collect(
         stackOutcome(
           await addLayer(
             {
-              root: options.project ?? io.cwd,
+              root: path.resolve(io.cwd, options.project ?? "."),
               name,
+              local: options.local,
               agents: requestedAgents(options),
               strict: options.strict,
             },
@@ -923,14 +548,25 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
     });
 
   stackCommand("unlayer", "Remove a skillset from this folder's stack and recompile")
-    .argument("<name>", "skillset to remove; removing one that is absent changes nothing")
-    .action(async (name: string, options: StackFlags) => {
+    .argument("[name]", "skillset to remove; removing one that is absent changes nothing")
+    .option("--all", "remove all selected layers using saved ownership state")
+    .action(async (name: string | undefined, options: StackFlags) => {
+      if ((name === undefined) === (options.all !== true)) {
+        collect({
+          ok: false,
+          code: "INVALID_ARGUMENT",
+          message: "Use unlayer <name> or unlayer --all.",
+          exit: EXIT_USAGE,
+        });
+        return;
+      }
       collect(
         stackOutcome(
           await removeLayer(
             {
-              root: options.project ?? io.cwd,
+              root: path.resolve(io.cwd, options.project ?? "."),
               name,
+              all: options.all,
               agents: requestedAgents(options),
               strict: options.strict,
             },
@@ -981,31 +617,13 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
         initOutcome(
           await initProject(
             {
-              root: options.project ?? io.cwd,
+              root: path.resolve(io.cwd, options.project ?? "."),
               name,
               agents: requestedAgents(options),
               assist: options.assist as AssistEngine | undefined,
             },
             io.env,
           ),
-        ),
-      );
-    });
-
-  // `clear` deliberately takes neither `--agent` nor `--strict`: it compiles nothing, so it has no
-  // use for either, and passing a narrowed target list would rewrite the very record that makes a
-  // later `switch` with no arguments restore what was there.
-  program
-    .command("clear")
-    .description("Remove the compiled output, keeping the stack that produced it")
-    .option("--project <dir>", "project to clear; defaults to the working directory")
-    .option("--purge", "forget the stack too, so switch with no name has nothing to restore")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", STACK_SOURCE)
-    .action(async (options: { project?: string; purge?: boolean }) => {
-      collect(
-        stackOutcome(
-          await clearStack({ root: options.project ?? io.cwd, purge: options.purge }, io.env),
         ),
       );
     });
@@ -1083,7 +701,8 @@ const statusOutcome = (result: StatusResult): Outcome => {
   }
 
   const notes = [
-    `layers: ${result.layers.map((layer) => `${layer.name}@${layer.version}`).join(", ")}`,
+    `repository: ${result.repository ?? "legacy (select a repository to migrate)"}`,
+    `layers: ${result.layers.map((layer) => `${layer.name}@${layer.version} (${layer.mode ?? "legacy"})`).join(", ")}`,
     `agents: ${result.agents.join(", ")}`,
     ...Object.entries(result.counts)
       .filter(([, count]) => count > 0)
@@ -1095,6 +714,7 @@ const statusOutcome = (result: StatusResult): Outcome => {
     data: {
       compiled: true,
       layers: result.layers,
+      repository: result.repository,
       agents: result.agents,
       selected: result.selected,
       entries: result.entries,
@@ -1142,23 +762,18 @@ const addInspectCommands = (
 ): void => {
   program
     .command("status")
-    .description("Report what is compiled into this folder, and what has changed since")
+    .description("Inspect saved repository, source modes, ownership and drift offline")
+    .option("--path <path>", "inspect ownership of one project path")
     .option("--project <dir>", "project to inspect; defaults to the working directory")
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", INSPECT_SOURCE)
-    .action(async (options: { project?: string }) => {
-      collect(statusOutcome(await statusOf({ root: options.project ?? io.cwd })));
-    });
-
-  program
-    .command("explain")
-    .description("Report which layer owns a path, or which layers hold a block in it")
-    .argument("<path>", "file to account for, relative to the project or absolute")
-    .option("--project <dir>", "project the path belongs to; defaults to the working directory")
-    .option("--json", "emit machine-readable JSON on stdout")
-    .addHelpText("after", INSPECT_SOURCE)
-    .action(async (target: string, options: { project?: string }) => {
-      collect(explainOutcome(await explainPath({ root: options.project ?? io.cwd, target })));
+    .action(async (options: { project?: string; path?: string }) => {
+      const root = path.resolve(io.cwd, options.project ?? ".");
+      collect(
+        options.path === undefined
+          ? statusOutcome(await statusOf({ root }))
+          : explainOutcome(await explainPath({ root, target: options.path })),
+      );
     });
 };
 

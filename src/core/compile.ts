@@ -70,6 +70,7 @@ export type CompileResult =
 
 export type CompileArgs = {
   root: string;
+  sourceDir?: string;
   /** The stack, earlier layers first. Later text wins on recency. */
   layers: ReadonlyArray<Skillset>;
   /**
@@ -216,6 +217,7 @@ const variablesFor = (
   root: string,
   target: AgentTarget,
   env: NodeJS.ProcessEnv,
+  sourceDir?: string,
 ): Partial<Record<TemplateVariable, string>> => {
   const at = (relative: string | null): string | undefined =>
     relative === null ? undefined : path.join(root, relative);
@@ -224,7 +226,7 @@ const variablesFor = (
     ...(at(target.subagentsDir) === undefined ? {} : { subagents_dir: at(target.subagentsDir) }),
     ...(at(target.commandsDir) === undefined ? {} : { commands_dir: at(target.commandsDir) }),
     project_dir: root,
-    skillsets_dir: skillsetsDir(env),
+    skillsets_dir: sourceDir ?? skillsetsDir(env),
   };
 };
 
@@ -375,7 +377,7 @@ export const compile = (args: CompileArgs): CompileResult => {
         builtin: layer === args.builtin?.name,
         source,
         agents: new Set([target.name]),
-        variables: [variablesFor(root, target, env)],
+        variables: [variablesFor(root, target, env, args.sourceDir)],
       });
       return;
     }
@@ -386,7 +388,7 @@ export const compile = (args: CompileArgs): CompileResult => {
       return;
     }
     existing.agents.add(target.name);
-    existing.variables.push(variablesFor(root, target, env));
+    existing.variables.push(variablesFor(root, target, env, args.sourceDir));
   };
 
   // A gap is reported only for content that exists, so a target is never told it lost something no
@@ -488,7 +490,9 @@ export const compile = (args: CompileArgs): CompileResult => {
   }
   for (const [file, readers] of byInstructionFile) {
     const audience = new Set(readers.map((target) => target.name));
-    const variables = sharedVariables(readers.map((target) => variablesFor(root, target, env)));
+    const variables = sharedVariables(
+      readers.map((target) => variablesFor(root, target, env, args.sourceDir)),
+    );
     for (const layer of stack) {
       if (layer.instructions === undefined) {
         continue;

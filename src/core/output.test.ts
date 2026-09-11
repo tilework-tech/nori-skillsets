@@ -1123,3 +1123,93 @@ describe("writing managed keys into a shared JSON file", () => {
     expect(result.unchanged).toContain(SETTINGS);
   });
 });
+
+describe("project output cannot follow links outside its root", () => {
+  let project: TmpProject;
+  let outside: TmpProject;
+  beforeEach(async () => {
+    project = await makeTmpProject();
+    outside = await makeTmpProject();
+  });
+  afterEach(async () => {
+    await project.cleanup();
+    await outside.cleanup();
+  });
+
+  test("refuses an agent directory symlink while applying other safe paths", async () => {
+    await fs.symlink(outside.root, path.join(project.root, ".claude"));
+    const result = await apply(project.root, {
+      files: [
+        { path: SKILL, contents: "generated\n", layer: "alpha" },
+        { path: "safe.md", contents: "safe\n", layer: "alpha" },
+      ],
+    });
+    expect(result.refusals).toContainEqual(
+      expect.objectContaining({ path: SKILL, code: "PATH_ESCAPES_PROJECT" }),
+    );
+    expect(await fs.readdir(outside.root)).toEqual([]);
+    expect(await fs.readFile(path.join(project.root, "safe.md"), "utf8")).toBe("safe\n");
+  });
+
+  test("refuses a shared instruction symlink without changing external prose", async () => {
+    const target = path.join(outside.root, "instructions.md");
+    await fs.writeFile(target, "outside prose\n");
+    await fs.symlink(target, path.join(project.root, "CLAUDE.md"));
+    const result = await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "generated\n" }],
+    });
+    expect(result.refusals).toContainEqual(
+      expect.objectContaining({ path: "CLAUDE.md", code: "PATH_ESCAPES_PROJECT" }),
+    );
+    expect(await fs.readFile(target, "utf8")).toBe("outside prose\n");
+  });
+
+  test("refuses an external shared JSON link without replacing keys", async () => {
+    const target = path.join(outside.root, "settings.json");
+    await fs.writeFile(target, '{"user":true}\n');
+    await fs.mkdir(path.join(project.root, ".claude"));
+    await fs.symlink(target, path.join(project.root, ".claude/settings.json"));
+    const result = await apply(project.root, {
+      mergeKeys: [{ path: ".claude/settings.json", key: "hooks", value: {}, layer: "alpha" }],
+    });
+    expect(result.refusals).toContainEqual(
+      expect.objectContaining({ path: ".claude/settings.json", code: "PATH_ESCAPES_PROJECT" }),
+    );
+    expect(await fs.readFile(target, "utf8")).toBe('{"user":true}\n');
+  });
+
+  test("refuses linked project state before writing any output", async () => {
+    await fs.symlink(outside.root, path.join(project.root, ".nori"));
+    const result = await applyOutputs({
+      root: project.root,
+      layers: [],
+      agents: [],
+      blocks: [],
+      files: [{ path: "safe.md", contents: "generated\n", layer: "alpha" }],
+    });
+    expect(result).toEqual(
+      expect.objectContaining({
+        ok: false,
+        code: "MANIFEST_UNREADABLE",
+        message: expect.stringMatching(/state.*outside/i),
+      }),
+    );
+    expect(await fs.readdir(outside.root)).toEqual([]);
+    expect(await fs.readdir(project.root)).toEqual([".nori"]);
+  });
+
+  test("removal does not follow a replaced output ancestor", async () => {
+    await apply(project.root, {
+      files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
+    });
+    await fs.rename(path.join(project.root, ".claude"), path.join(outside.root, "agent"));
+    await fs.symlink(path.join(outside.root, "agent"), path.join(project.root, ".claude"));
+    const result = await apply(project.root, { files: [] });
+    expect(result.refusals).toContainEqual(
+      expect.objectContaining({ path: SKILL, code: "PATH_ESCAPES_PROJECT" }),
+    );
+    expect(await fs.readFile(path.join(outside.root, "agent/skills/foo/SKILL.md"), "utf8")).toBe(
+      "generated\n",
+    );
+  });
+});

@@ -7,7 +7,7 @@ import { AGENT_NAMES, DEFAULT_AGENT } from "./agents.js";
 import { readJsonFile, writeJsonAtomic } from "./fsutil.js";
 import { configPath } from "./paths.js";
 
-export const CONFIG_KEYS = ["agents"] as const;
+export const CONFIG_KEYS = ["agents", "repository"] as const;
 
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
@@ -20,6 +20,7 @@ export type KeyDescriptor = {
 };
 
 export const CONFIG_KEY_INFO: Record<ConfigKey, KeyDescriptor> = {
+  repository: { description: "local Git checkout used by new projects", fallback: [], allowed: [] },
   agents: {
     description: "agents to compile for, in the order given",
     fallback: [DEFAULT_AGENT],
@@ -47,6 +48,7 @@ export const CONFIG_KEY_INFO: Record<ConfigKey, KeyDescriptor> = {
  */
 const configSchema = z.looseObject({
   agents: z.array(z.string()).optional(),
+  repository: z.array(z.string().min(1)).max(1).optional(),
 });
 
 export type Config = z.infer<typeof configSchema>;
@@ -60,6 +62,7 @@ export type ConfigLoad =
 /** Values that are stored but that this version cannot act on. Reported, never fatal. */
 const valueProblems = (config: Config): Array<string> =>
   CONFIG_KEYS.flatMap((key) => {
+    if (key === "repository") return [];
     const info = CONFIG_KEY_INFO[key];
     return (config[key] ?? [])
       .filter((value) => !info.allowed.includes(value))

@@ -21,7 +21,7 @@ import {
   type DriftState,
 } from "../core/drift.js";
 import { readPath } from "../core/digest.js";
-import type { CompiledManifestFailureCode } from "../core/compiled.js";
+import { loadCompiledManifest, type CompiledManifestFailureCode } from "../core/compiled.js";
 import { isInsideProject } from "../core/paths.js";
 
 export type InspectFailureCode = CompiledManifestFailureCode | "PATH_ESCAPES_PROJECT";
@@ -39,6 +39,7 @@ export type StatusSuccess = {
   ok: true;
   /** False for a folder nobody has compiled into, which is a normal state and not a failure. */
   compiled: boolean;
+  repository?: string;
   layers: CompiledState["layers"];
   agents: Array<string>;
   selected: CompiledState["selected"];
@@ -118,9 +119,11 @@ export const statusOf = async (options: { root: string }): Promise<StatusResult>
   }
 
   const { state } = inspected;
+  const loaded = await loadCompiledManifest(options.root);
   return {
     ok: true,
     compiled: true,
+    repository: loaded.status === "ok" ? loaded.manifest.repository : undefined,
     layers: state.layers,
     agents: state.agents,
     selected: state.selected,

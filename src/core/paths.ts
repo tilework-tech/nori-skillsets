@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -77,4 +78,29 @@ export const skillsetDir = (name: string, env: NodeJS.ProcessEnv = process.env):
     );
   }
   return resolved;
+};
+
+/** Check existing ancestors and the leaf against the selected project's physical root. */
+export const staysInsideProject = async (root: string, target: string): Promise<boolean> => {
+  const absoluteRoot = path.resolve(root);
+  const absoluteTarget = path.resolve(target);
+  if (!isInsideProject(absoluteRoot, absoluteTarget)) return false;
+  const physicalRoot = await fs.realpath(absoluteRoot).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return absoluteRoot;
+    throw error;
+  });
+  let current = absoluteRoot;
+  for (const segment of path.relative(absoluteRoot, absoluteTarget).split(path.sep)) {
+    current = path.join(current, segment);
+    const entry = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+      throw error;
+    });
+    if (entry === undefined) return true;
+    if (entry.isSymbolicLink()) {
+      const resolved = await fs.realpath(current).catch(() => undefined);
+      if (resolved === undefined || !isInsideProject(physicalRoot, resolved)) return false;
+    }
+  }
+  return true;
 };

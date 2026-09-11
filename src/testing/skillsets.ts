@@ -5,11 +5,8 @@ import { skillsetDir } from "../core/paths.js";
 import type { TmpHome } from "./tmpHome.js";
 
 /**
- * A cache entry to put on disk, in the shape the compiler reads.
- *
- * Written directly rather than through `nori new`, so a test can describe a skillset that no verb
- * can currently produce — a materialized dependency, a damaged manifest, a skill carrying reference
- * files — without waiting for `download` to exist.
+ * Authored compiler input, including supporting files and intentionally damaged manifests.
+ * The writer can target a repository unit or a legacy cache fixture.
  */
 export type SkillsetSpec = {
   version?: string;
@@ -68,8 +65,9 @@ export const writeSkillset = async (
   tmp: TmpHome,
   name: string,
   spec: SkillsetSpec = {},
+  directory?: string,
 ): Promise<string> => {
-  const dir = skillsetDir(name, tmp.env);
+  const dir = directory ?? skillsetDir(name, tmp.env);
   await fs.mkdir(dir, { recursive: true });
 
   await writeFile(

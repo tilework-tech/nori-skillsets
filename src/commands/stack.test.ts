@@ -1,3 +1,5 @@
+import { applyTestStack } from "../testing/repositorySkillsets.js";
+import { makeRepositoryHome as makeTmpHome } from "../testing/repositorySkillsets.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -5,10 +7,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { configSet } from "./config.js";
-import { addLayer, clearStack, removeLayer, switchStack, type StackResult } from "./stack.js";
+import { addLayer, removeLayer, type StackResult } from "./stack.js";
 import { configPath } from "../core/paths.js";
-import { writeSkillset } from "../testing/skillsets.js";
-import { makeTmpHome, makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
+import { writeRepositorySkillset as writeSkillset } from "../testing/repositorySkillsets.js";
+import { makeTmpProject, type TmpHome, type TmpProject } from "../testing/tmpHome.js";
 
 let tmp: TmpHome;
 let project: TmpProject;
@@ -43,7 +45,7 @@ const readProject = (relative: string): Promise<string> =>
 /** Whether git can be run here, for the one test that checks its entries against git itself. */
 const gitIsInstalled = (): boolean => spawnSync("git", ["--version"]).status === 0;
 
-/** A skillset in the cache whose only content is one skill and one line of instructions. */
+/** A skillset in the backing checkout whose only content is one skill and one line of instructions. */
 const seed = async (name: string): Promise<void> => {
   await writeSkillset(tmp, name, {
     instructions: `${name} instructions\n`,
@@ -51,13 +53,13 @@ const seed = async (name: string): Promise<void> => {
   });
 };
 
-describe("switching to a skillset", () => {
+describe("applying a complete prepared stack", () => {
   test("replaces whatever was compiled there before", async () => {
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    ok(await switchStack({ root: project.root, names: ["beta"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["beta"] }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(false);
     expect(await exists(".claude/skills/beta/SKILL.md")).toBe(true);
@@ -68,9 +70,12 @@ describe("switching to a skillset", () => {
     // A stack is applied as a unit. Compiling the half that resolved would leave the folder in a
     // state the user never asked for and cannot name.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    const result = await switchStack({ root: project.root, names: ["alpha", "nope"] }, tmp.env);
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: ["alpha", "nope"] },
+      tmp.env,
+    );
 
     expect(result.ok).toBe(false);
     expect(await readProject(".claude/skills/alpha/SKILL.md")).toBe("alpha skill\n");
@@ -78,10 +83,10 @@ describe("switching to a skillset", () => {
 });
 
 describe("a hand-written file whose text happens to match what a skillset carries", () => {
-  test("is refused by switch rather than quietly becoming nori's", async () => {
+  test("is refused by ordinary layering rather than quietly becoming nori's", async () => {
     // Taking ownership of a matching file is a thing `init` does on purpose. If the ordinary
     // compile path did it too, a skill somebody wrote themselves would be adopted by the first
-    // switch that wanted the same name, and deleted by the clear after it.
+    // layer operation that wanted the same name, and deleted by removal after it.
     await seed("alpha");
     await fs.mkdir(path.join(project.root, ".claude", "skills", "alpha"), { recursive: true });
     await fs.writeFile(
@@ -90,30 +95,31 @@ describe("a hand-written file whose text happens to match what a skillset carrie
       "utf8",
     );
 
-    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const result = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env),
+    );
 
     expect(result.refusals.map((refusal) => refusal.code)).toEqual(["PATH_UNMANAGED"]);
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
     expect(await readProject(".claude/skills/alpha/SKILL.md")).toBe("alpha skill\n");
   });
 });
 
-describe("switching with no name given", () => {
+describe("refreshing the selected stack", () => {
   test("recompiles the stack the folder already recorded", async () => {
-    // Spec §9: clear removes generated files and keeps the manifest, so switch with no args
-    // restores. That contract is the only reason clear is safe to run.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
-    ok(await clearStack({ root: project.root }, tmp.env));
-
-    ok(await switchStack({ root: project.root, names: undefined }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: undefined }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
   });
 
-  test("says there is nothing to restore in a folder that has never been compiled", async () => {
-    const result = await switchStack({ root: project.root, names: undefined }, tmp.env);
+  test("says there is nothing to refresh in a folder that has never been compiled", async () => {
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: undefined },
+      tmp.env,
+    );
 
     if (result.ok) {
       throw new Error("expected a refusal");
@@ -126,9 +132,9 @@ describe("layering another skillset on top", () => {
   test("keeps what was already there and adds to it", async () => {
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    ok(await addLayer({ root: project.root, name: "beta" }, tmp.env));
+    ok(await addLayer({ local: true, root: project.root, name: "beta" }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
     expect(await exists(".claude/skills/beta/SKILL.md")).toBe(true);
@@ -139,9 +145,11 @@ describe("layering another skillset on top", () => {
     // accumulate.
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha", "beta"] }, tmp.env));
+    ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha", "beta"] }, tmp.env),
+    );
 
-    const result = ok(await addLayer({ root: project.root, name: "alpha" }, tmp.env));
+    const result = ok(await addLayer({ local: true, root: project.root, name: "alpha" }, tmp.env));
 
     expect(result.layers).toEqual(["alpha", "beta"]);
   });
@@ -149,7 +157,7 @@ describe("layering another skillset on top", () => {
   test("works in a folder nothing has been compiled into yet", async () => {
     await seed("alpha");
 
-    ok(await addLayer({ root: project.root, name: "alpha" }, tmp.env));
+    ok(await addLayer({ local: true, root: project.root, name: "alpha" }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
   });
@@ -159,7 +167,9 @@ describe("removing a layer", () => {
   test("takes its files with it and leaves the others alone", async () => {
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha", "beta"] }, tmp.env));
+    ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha", "beta"] }, tmp.env),
+    );
 
     ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
 
@@ -170,7 +180,7 @@ describe("removing a layer", () => {
 
   test("changes nothing when that skillset was never in the stack", async () => {
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     const result = ok(await removeLayer({ root: project.root, name: "beta" }, tmp.env));
 
@@ -179,23 +189,23 @@ describe("removing a layer", () => {
   });
 });
 
-describe("clearing a folder", () => {
-  test("removes what was compiled into it while keeping the stack that made it", async () => {
+describe("removing all layers from a folder", () => {
+  test("removes owned output and forgets the selected stack", async () => {
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    const result = ok(await clearStack({ root: project.root }, tmp.env));
+    const result = ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(false);
     expect(await exists("CLAUDE.md")).toBe(false);
-    expect(result.layers).toEqual(["alpha"]);
+    expect(result.layers).toEqual([]);
   });
 
   test("leaves a skill somebody wrote by hand exactly where it was", async () => {
     // The one thing that must never break: a hand-written skill sitting in .claude/skills survives
-    // every switch and every clear, because nori deletes only what its manifest says it wrote.
+    // every apply and removal, because nori deletes only what its manifest says it wrote.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     await fs.mkdir(path.join(project.root, ".claude", "skills", "mine"), { recursive: true });
     await fs.writeFile(
       path.join(project.root, ".claude", "skills", "mine", "SKILL.md"),
@@ -203,7 +213,7 @@ describe("clearing a folder", () => {
       "utf8",
     );
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await readProject(".claude/skills/mine/SKILL.md")).toBe("mine, not nori's\n");
   });
@@ -211,27 +221,27 @@ describe("clearing a folder", () => {
   test("keeps the user's own lines in a file it shares with them", async () => {
     await fs.writeFile(path.join(project.root, "CLAUDE.md"), "my own notes\n", "utf8");
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await readProject("CLAUDE.md")).toBe("my own notes\n");
   });
 
-  test("forgets the stack too when told to purge", async () => {
+  test("forgets selections when all layers are removed", async () => {
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    const result = ok(await clearStack({ root: project.root, purge: true }, tmp.env));
+    const result = ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
-    // Reporting the stack it just discarded would tell the caller a `switch` with no name is still
-    // available, which is the one thing purge takes away.
     expect(result.layers).toEqual([]);
-    expect((await switchStack({ root: project.root, names: undefined }, tmp.env)).ok).toBe(false);
+    expect(
+      (await applyTestStack({ local: true, root: project.root, names: undefined }, tmp.env)).ok,
+    ).toBe(false);
   });
 
   test("is not an error in a folder that was never compiled into", async () => {
-    expect(ok(await clearStack({ root: project.root, purge: true }, tmp.env)).layers).toEqual([]);
+    expect(ok(await removeLayer({ all: true, root: project.root }, tmp.env)).layers).toEqual([]);
   });
 });
 
@@ -243,7 +253,7 @@ describe("the agents a compile targets", () => {
     await fs.mkdir(path.join(project.root, ".claude"), { recursive: true });
     await configSet({ key: "agents", values: ["cursor"] }, tmp.env);
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     expect(await exists(".cursor/skills/alpha/SKILL.md")).toBe(true);
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(false);
@@ -252,11 +262,16 @@ describe("the agents a compile targets", () => {
   test("can be overridden for one folder without changing the setting", async () => {
     await seed("alpha");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"], agents: ["codex"] }, tmp.env));
+    ok(
+      await applyTestStack(
+        { local: true, root: project.root, names: ["alpha"], agents: ["codex"] },
+        tmp.env,
+      ),
+    );
 
     expect(await exists(".agents/skills/alpha/SKILL.md")).toBe(true);
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(false);
-    await expect(fs.access(configPath(tmp.env))).rejects.toThrow();
+    expect(JSON.parse(await fs.readFile(configPath(tmp.env), "utf8")).agents).toBeUndefined();
   });
 
   test("stay overridden for later commands in that folder", async () => {
@@ -264,9 +279,14 @@ describe("the agents a compile targets", () => {
     // folder must not silently fall back to the global setting.
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha"], agents: ["codex"] }, tmp.env));
+    ok(
+      await applyTestStack(
+        { local: true, root: project.root, names: ["alpha"], agents: ["codex"] },
+        tmp.env,
+      ),
+    );
 
-    ok(await addLayer({ root: project.root, name: "beta" }, tmp.env));
+    ok(await addLayer({ local: true, root: project.root, name: "beta" }, tmp.env));
 
     expect(await exists(".agents/skills/beta/SKILL.md")).toBe(true);
     expect(await exists(".claude/skills/beta/SKILL.md")).toBe(false);
@@ -281,11 +301,16 @@ describe("a setting naming an agent this version does not know", () => {
     await configSet({ key: "agents", values: ["claude"] }, tmp.env);
     await fs.writeFile(
       configPath(tmp.env),
-      JSON.stringify({ agents: ["claude", "antigravity"] }),
+      JSON.stringify({
+        agents: ["claude", "antigravity"],
+        repository: [tmp.env.NORI_TEST_REPOSITORY],
+      }),
       "utf8",
     );
 
-    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const result = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env),
+    );
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
     expect(result.notes.join("\n")).toContain("antigravity");
@@ -297,8 +322,8 @@ describe("compiling a stack the compiler had to resolve, under strict", () => {
     await writeSkillset(tmp, "org", { inlinedSkills: { quux: { "SKILL.md": "org\n" } } });
     await writeSkillset(tmp, "mine", { inlinedSkills: { quux: { "SKILL.md": "mine\n" } } });
 
-    const result = await switchStack(
-      { root: project.root, names: ["org", "mine"], strict: true },
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: ["org", "mine"], strict: true },
       tmp.env,
     );
 
@@ -316,10 +341,10 @@ describe("a target name this version does not know, asked for explicitly", () =>
     // deletes every compiled file in the folder and reports success. "You named targets, none of
     // which exist" is not the same statement as "compile for no targets".
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    const result = await switchStack(
-      { root: project.root, names: ["alpha"], agents: ["clade"] as never },
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: ["alpha"], agents: ["clade"] as never },
       tmp.env,
     );
 
@@ -336,7 +361,10 @@ describe("a target name this version does not know, asked for explicitly", () =>
     await seed("alpha");
     await fs.writeFile(configPath(tmp.env), JSON.stringify({ agents: ["antigravity"] }), "utf8");
 
-    const result = await switchStack({ root: project.root, names: ["alpha"] }, tmp.env);
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: ["alpha"] },
+      tmp.env,
+    );
 
     if (result.ok) {
       throw new Error("expected a refusal");
@@ -346,20 +374,18 @@ describe("a target name this version does not know, asked for explicitly", () =>
   });
 });
 
-describe("clearing a folder compiled for several targets", () => {
-  test("leaves every one of them recorded, so a later switch restores all of it", async () => {
-    // `clear` compiles nothing, so it has no use for a target list — but it writes one. Narrowing
-    // it here would quietly break the restore contract that makes `clear` safe to run at all.
+describe("removing all layers from a folder compiled for several targets", () => {
+  test("preserves target choices when explicitly adding a layer again", async () => {
     await seed("alpha");
     ok(
-      await switchStack(
-        { root: project.root, names: ["alpha"], agents: ["claude", "cursor"] },
+      await applyTestStack(
+        { local: true, root: project.root, names: ["alpha"], agents: ["claude", "cursor"] },
         tmp.env,
       ),
     );
 
-    ok(await clearStack({ root: project.root }, tmp.env));
-    ok(await switchStack({ root: project.root, names: undefined }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
     expect(await exists(".cursor/skills/alpha/SKILL.md")).toBe(true);
@@ -368,26 +394,23 @@ describe("clearing a folder compiled for several targets", () => {
 
 describe("unlayer in a folder nothing has been compiled into", () => {
   test("leaves it uncompiled rather than recording an empty stack in it", async () => {
-    // Manufacturing a manifest here turns "nothing has been compiled here" into "an empty stack
-    // was chosen", and the difference is the whole of `switch`'s no-argument behaviour.
     ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
 
-    expect((await switchStack({ root: project.root, names: undefined }, tmp.env)).ok).toBe(false);
+    expect(
+      (await applyTestStack({ local: true, root: project.root, names: undefined }, tmp.env)).ok,
+    ).toBe(false);
   });
 });
 
-describe("purging a folder whose manifest cannot be read", () => {
-  test("still works, because it is the way out of exactly that state", async () => {
-    // Every other verb refuses a manifest it cannot parse, which is right — but if purge refused
-    // too, a damaged file would wedge the folder for good with no command able to clear it.
+describe("removal with unreadable ownership", () => {
+  test("refuses without deleting state or generated files", async () => {
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
-    await fs.writeFile(path.join(project.root, ".nori", "manifest.json"), "{ not json", "utf8");
-
-    const result = ok(await clearStack({ root: project.root, purge: true }, tmp.env));
-
-    expect(result.notes.join("\n")).toContain("manifest");
-    expect(await exists(".nori/manifest.json")).toBe(false);
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
+    await fs.writeFile(path.join(project.root, ".nori", "manifest.json"), "{ not json");
+    const result = await removeLayer({ all: true, root: project.root }, tmp.env);
+    expect(result.ok).toBe(false);
+    expect(await readProject(".nori/manifest.json")).toBe("{ not json");
+    expect(await readProject(".claude/skills/alpha/SKILL.md")).toBe("alpha skill\n");
   });
 });
 
@@ -414,7 +437,7 @@ describe("ignoring the compiled output", () => {
     await asGitWorkTree();
     await seedTwo("alpha");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     expect(await entries()).toEqual([
       "/.claude/commands/alpha-hello.md",
@@ -431,8 +454,8 @@ describe("ignoring the compiled output", () => {
     await seed("alpha");
 
     ok(
-      await switchStack(
-        { root: project.root, names: ["alpha"], agents: ["claude", "codex"] },
+      await applyTestStack(
+        { local: true, root: project.root, names: ["alpha"], agents: ["claude", "codex"] },
         tmp.env,
       ),
     );
@@ -452,7 +475,7 @@ describe("ignoring the compiled output", () => {
     await asGitWorkTree();
     await seedTwo("alpha");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     const ignored = await entries();
     expect(ignored).toEqual([
@@ -467,7 +490,7 @@ describe("ignoring the compiled output", () => {
     await asGitWorkTree();
     await seed("alpha");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     expect(await readProject(".nori/.gitignore")).toBe("*\n");
     expect(await readProject(".gitignore")).not.toContain(".nori");
@@ -478,7 +501,7 @@ describe("ignoring the compiled output", () => {
     await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n*.log\n", "utf8");
     await seed("alpha");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     const ignored = await readProject(".gitignore");
     expect(ignored).toContain("/.claude/skills/alpha/SKILL.md");
@@ -490,11 +513,11 @@ describe("ignoring the compiled output", () => {
     // second compile has to converge, not grow.
     await asGitWorkTree();
     await seedTwo("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     const first = await readProject(".gitignore");
     expect(first).toContain("/.claude/skills/alpha/SKILL.md");
 
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
     expect(await readProject(".gitignore")).toBe(first);
   });
@@ -503,7 +526,9 @@ describe("ignoring the compiled output", () => {
     await asGitWorkTree();
     await seed("alpha");
     await seed("beta");
-    ok(await switchStack({ root: project.root, names: ["alpha", "beta"] }, tmp.env));
+    ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha", "beta"] }, tmp.env),
+    );
 
     ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
 
@@ -513,14 +538,14 @@ describe("ignoring the compiled output", () => {
     ]);
   });
 
-  test("takes its entries back out when the folder is cleared", async () => {
+  test("takes its entries back out when all layers are removed", async () => {
     await asGitWorkTree();
     await fs.writeFile(path.join(project.root, ".gitignore"), "node_modules/\n", "utf8");
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     expect(await readProject(".gitignore")).toContain("/.claude/skills/alpha/SKILL.md");
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await readProject(".gitignore")).toBe("node_modules/\n");
   });
@@ -528,10 +553,10 @@ describe("ignoring the compiled output", () => {
   test("removes a .gitignore it created once there is nothing left to ignore", async () => {
     await asGitWorkTree();
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     expect(await readProject(".gitignore")).toContain("/.claude/skills/alpha/SKILL.md");
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await exists(".gitignore")).toBe(false);
   });
@@ -545,8 +570,8 @@ describe("ignoring the compiled output", () => {
     await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
 
     ok(
-      await switchStack(
-        { root: project.root, names: ["wordsonly"] },
+      await applyTestStack(
+        { local: true, root: project.root, names: ["wordsonly"] },
         { ...tmp.env, NORI_META_SKILL_DIR: path.join(project.root, "nowhere") },
       ),
     );
@@ -558,7 +583,9 @@ describe("ignoring the compiled output", () => {
   test("writes no .gitignore at all when the folder is not under git", async () => {
     await seed("alpha");
 
-    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const result = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env),
+    );
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
     expect(await exists(".gitignore")).toBe(false);
@@ -575,7 +602,7 @@ describe("ignoring the compiled output", () => {
       await writeSkillset(tmp, "alpha", {
         inlinedSkills: { "a[1]": { "SKILL.md": "bracketed\n" }, plain: { "SKILL.md": "plain\n" } },
       });
-      ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+      ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
       await fs.mkdir(path.join(project.root, ".claude", "skills", "a1"), { recursive: true });
       await fs.writeFile(
         path.join(project.root, ".claude", "skills", "a1", "SKILL.md"),
@@ -600,14 +627,13 @@ describe("ignoring the compiled output", () => {
 describe("the meta-skill nori compiles in alongside the stack", () => {
   const META = ".claude/skills/nori-skillsets/SKILL.md";
 
-  test("goes away again when the folder is cleared", async () => {
-    // Spec §9: clear removes generated files. A built-in that survived it would be a file nori
-    // wrote, claims to own, and cannot take back.
+  test("goes away again when all layers are removed", async () => {
+    // Removing the selected stack also removes the bundled output it owns.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     expect(await exists(META)).toBe(true);
 
-    ok(await clearStack({ root: project.root }, tmp.env));
+    ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
     expect(await exists(META)).toBe(false);
   });
@@ -616,7 +642,7 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     // It is present exactly while nori is managing the folder, so an empty stack takes it with it
     // rather than leaving one orphaned file behind claiming nori is still in charge here.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     expect(await exists(META)).toBe(true);
 
     ok(await removeLayer({ root: project.root, name: "alpha" }, tmp.env));
@@ -628,9 +654,11 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     // A generated skill that rewrote itself on every run would put a diff in front of the user each
     // time — the regression Claude Code's own bundled skill shipped before v2.1.205.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
 
-    const again = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const again = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env),
+    );
 
     expect(again.unchanged).toContain(META);
     expect(again.written).toEqual([]);
@@ -640,10 +668,12 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     // §6.4 is about every file nori wrote, and agents edit `.claude/skills/**` constantly. The
     // built-in is no more exempt than a skill a user chose.
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     await fs.writeFile(path.join(project.root, META), "I rewrote this\n", "utf8");
 
-    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, tmp.env));
+    const result = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env),
+    );
 
     expect(result.refusals.map((refusal) => [refusal.path, refusal.code])).toContainEqual([
       META,
@@ -651,8 +681,8 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     ]);
     expect(await readProject(META)).toBe("I rewrote this\n");
     // The remedy every other refusal gives — promote the change into that layer — is a dead end
-    // here: `nori` is not a cache entry, `dir` cannot show it and `switch` refuses the name. So the
-    // one refusal §6.4 exists to produce must not be the one whose stated next action is impossible.
+    // here: the source checkout does not contain the bundled layer. Its refusal must give an
+    // action that the user can perform.
     const message = result.refusals.find((refusal) => refusal.path === META)?.message ?? "";
     expect(message).not.toContain('the "nori" layer');
     expect(message).toMatch(/discard the edit/i);
@@ -664,7 +694,7 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     await fs.mkdir(path.join(project.root, ".git"));
     await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
 
-    ok(await switchStack({ root: project.root, names: ["wordsonly"] }, tmp.env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["wordsonly"] }, tmp.env));
 
     expect(await readProject(".gitignore")).toContain(`/${META}`);
   });
@@ -678,8 +708,8 @@ describe("a compile whose bundled meta-skill did not ship", () => {
     await seed("alpha");
 
     const result = ok(
-      await switchStack(
-        { root: project.root, names: ["alpha"] },
+      await applyTestStack(
+        { local: true, root: project.root, names: ["alpha"] },
         { ...tmp.env, NORI_META_SKILL_DIR: missing },
       ),
     );
@@ -698,24 +728,29 @@ describe("a compile whose bundled meta-skill did not ship", () => {
     await fs.writeFile(entry, "first edition\n", "utf8");
     const env = { ...tmp.env, NORI_META_SKILL_DIR: bundled };
     await seed("alpha");
-    ok(await switchStack({ root: project.root, names: ["alpha"] }, env));
+    ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, env));
     expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("first edition\n");
 
     await fs.writeFile(entry, "second edition\n", "utf8");
-    const result = ok(await switchStack({ root: project.root, names: ["alpha"] }, env));
+    const result = ok(
+      await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, env),
+    );
 
     expect(result.written).toContain(".claude/skills/nori-skillsets/SKILL.md");
     expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("second edition\n");
   });
 });
 
-describe("a cache entry named after the built-in layer", () => {
+describe("a repository source named after the built-in layer", () => {
   test("cannot be layered, and is told the name belongs to nori", async () => {
     // Reachable from an older client, or by hand. The message has to name the conflict and offer
     // the action, rather than report an internal duplicate-layer condition.
     await writeSkillset(tmp, "nori", { instructions: "mine\n" });
 
-    const result = await switchStack({ root: project.root, names: ["nori"] }, tmp.env);
+    const result = await applyTestStack(
+      { local: true, root: project.root, names: ["nori"] },
+      tmp.env,
+    );
 
     if (result.ok) {
       throw new Error("expected a refusal");

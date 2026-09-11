@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { login } from "./login.js";
-import { searchRegistrar } from "./search.js";
+import { getGitCredential } from "../core/gitCredential.js";
 import { loadCredentials, saveCredentials } from "../core/credentials.js";
 import { isValidApiToken } from "../core/apiToken.js";
 import { credentialsPath } from "../core/paths.js";
@@ -235,7 +235,7 @@ describe("login — non-interactive with --email and --password", () => {
 });
 
 describe("login — end-to-end: the minted key authorizes reads", () => {
-  test("after --email login, search sends the minted nori_ key as the Bearer token", async () => {
+  test("after email login, Git receives the minted API key rather than the Firebase token", async () => {
     const { fetcher } = makeAuthConfigFetcher();
 
     const loginResult = await login(
@@ -245,36 +245,13 @@ describe("login — end-to-end: the minted key authorizes reads", () => {
     );
     expect(loginResult.ok).toBe(true);
 
-    let capturedAuth: string | undefined;
-    const searchFetcher: Fetcher = async (_url, init) => {
-      capturedAuth = (init?.headers as Record<string, string>)?.authorization;
-      if (capturedAuth !== `Bearer ${API_KEY}`) {
-        return new Response("forbidden", { status: 403 });
-      }
-      return new Response(
-        JSON.stringify({
-          results: [
-            {
-              path: "skillsets/alpha",
-              type: "skillset",
-              name: "alpha",
-              state: "published",
-              versions: ["1.0.0"],
-            },
-          ],
-          truncated: false,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    };
-
-    const searchResult = await searchRegistrar({ query: "alpha" }, tmp.env, searchFetcher);
-
-    expect(searchResult.ok).toBe(true);
-    if (searchResult.ok) {
-      expect(searchResult.hits).toHaveLength(1);
-    }
-    expect(capturedAuth).toBe(`Bearer ${API_KEY}`);
+    const credential = await getGitCredential(
+      "protocol=https\nhost=r.example.com\npath=git/repository.git\n\n",
+      { registrar: REGISTRAR, url: `${REGISTRAR}/git/repository.git` },
+      tmp.env,
+    );
+    expect(credential).toContain(`password=${API_KEY}\n`);
+    expect(credential).not.toContain("id-token-for-alice@example.com");
   });
 });
 
