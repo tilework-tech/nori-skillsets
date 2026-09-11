@@ -202,8 +202,16 @@ describe("registrar authenticated Git transport", () => {
     const cache = path.join(tmp.home, "unwanted-credentials");
     await git(tmp.home, "config", "--global", "credential.helper", `store --file=${cache}`);
     const destination = path.join(tmp.home, "authenticated");
+    const trace = path.join(tmp.home, "git-trace.jsonl");
+    env.GIT_TRACE2_EVENT = trace;
     const result = await runCli(["clone", "--registrar", fixture.base, destination], env, tmp.home);
-    expect(result.exitCode, [result.stderr, ...fixture.backendErrors].join("\n")).toBe(0);
+    const gitErrors = (await fs.readFile(trace, "utf8"))
+      .split("\n")
+      .filter((line) => line.includes('"event":"error"'));
+    expect(
+      result.exitCode,
+      [result.stderr, ...fixture.backendErrors, ...gitErrors].join("\n"),
+    ).toBe(0);
     expect(result.stdout + result.stderr).not.toContain(token);
     expect(await git(destination, "remote", "get-url", "origin")).toBe(fixture.behavior.cloneUrl);
     expect(await fs.readFile(path.join(destination, ".git/config"), "utf8")).not.toContain(token);
