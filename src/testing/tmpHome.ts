@@ -33,7 +33,7 @@ export const makeTmpHome = async (): Promise<TmpHome> => {
  * A throwaway project directory for one test.
  *
  * Compiled output is folder-local and reads nothing from `NORI_HOME`, so a test of the writer needs
- * a project root rather than a nori root.
+ * a project root rather than a nori-skillsets root.
  */
 export type TmpProject = {
   /** The project root, standing in for a repository someone runs the CLI inside. */

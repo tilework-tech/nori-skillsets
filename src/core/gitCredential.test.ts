@@ -77,7 +77,7 @@ describe("packaged Git credential helper", () => {
 
   test.each([
     ["capability[]", "authtype", "state"],
-    ["wwwauth[]", 'Basic realm="Nori"', "Negotiate"],
+    ["wwwauth[]", 'Basic realm="nori-skillsets"', "Negotiate"],
     ["state[]", "first", "second"],
   ])(
     "accepts repeated %s protocol attributes without changing credential scope",

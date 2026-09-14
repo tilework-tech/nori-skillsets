@@ -1,11 +1,11 @@
 ---
 name: nori-skillsets
-description: Inspect and change agent configuration compiled by nori-skillsets from Git-backed skillsets. Use for Nori layers, managed output, source preview, ownership conflicts, and publishing skillset changes.
+description: Inspect and change agent configuration compiled by nori-skillsets from Git-backed skillsets. Use for layer management, managed output, source preview, ownership conflicts, and publishing skillset changes.
 ---
 
 # Git-backed skillsets
 
-Nori compiles one repository's skillsets into project agent configuration. The public commands
+The nori-skillsets CLI compiles one repository's skillsets into project agent configuration. The public commands
 are `clone`, `layer`, `unlayer`, `init`, `status`, and `config`. Use `--help` for exact options and
 installed source locations. Commands support `--json`; stdout is one result document. Exit codes
 are 0 for success, 1 for a runtime failure, and 2 for invalid usage. Output refusals and drift are

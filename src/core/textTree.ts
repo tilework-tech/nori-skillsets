@@ -1,8 +1,8 @@
 /**
- * Reading every file under a directory that nori can carry through a compile.
+ * Reading every file under a directory that nori-skillsets can carry through a compile.
  *
  * Two callers need this rule and it must be the same rule for both: the cache reader, which loads a
- * skillset nori downloaded or scaffolded, and the adopter, which loads agent configuration a person
+ * skillset nori-skillsets downloaded or scaffolded, and the adopter, which loads agent configuration a person
  * wrote by hand. If those two disagreed about what a unit contains, a folder would compile into
  * something other than what it was adopted from, and the difference would surface as a refusal on
  * the user's own file rather than as an error anywhere near the cause.
@@ -70,7 +70,7 @@ export const readTextTree = async (options: ReadTextTreeOptions): Promise<Array<
     // stops it being a silent loss.
     if (entry.isSymbolicLink()) {
       problems.push(
-        `${label}/${relative} is a symlink, which nori does not follow, so it was skipped`,
+        `${label}/${relative} is a symlink, which nori-skillsets does not follow, so it was skipped`,
       );
       continue;
     }
@@ -87,7 +87,7 @@ export const readTextTree = async (options: ReadTextTreeOptions): Promise<Array<
     // looks installed.
     if (!Buffer.from(contents, "utf8").equals(bytes)) {
       problems.push(
-        `${label}/${relative} is not text, which nori cannot compile, so it was skipped`,
+        `${label}/${relative} is not text, which nori-skillsets cannot compile, so it was skipped`,
       );
       continue;
     }

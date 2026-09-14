@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll } from "vitest";
 
 /**
- * Fails the run if any test wrote into the real nori home.
+ * Fails the run if any test wrote into the real nori-skillsets home.
  *
  * Every test is supposed to pass an explicit `NORI_HOME` pointing at a temp directory. An
  * implementation that ignores that override would otherwise silently scribble on the developer's
@@ -24,7 +24,7 @@ afterAll(async () => {
   const after = await snapshot();
   if (after !== before) {
     throw new Error(
-      `CONTAINMENT BREAK: tests modified the real nori home at ${realNoriHome}.\n` +
+      `CONTAINMENT BREAK: tests modified the real nori-skillsets home at ${realNoriHome}.\n` +
         `Every test must pass an explicit NORI_HOME pointing at a temp directory, and the code ` +
         `under test must honour it.`,
     );

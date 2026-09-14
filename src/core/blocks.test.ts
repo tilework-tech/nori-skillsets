@@ -334,7 +334,7 @@ describe("a body that opens a code fence and never closes it", () => {
   });
 });
 
-describe("a file whose own unclosed code fence hides nori's region", () => {
+describe("a file whose own unclosed code fence hides nori-skillsets' region", () => {
   test("is refused rather than given a second region below the first", () => {
     // The scanner cannot see a sentinel inside a fence, so a region that is hidden looks like no
     // region at all — and appending would add a duplicate on every single run, for ever.

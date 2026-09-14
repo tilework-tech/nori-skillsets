@@ -4,13 +4,13 @@
  * Spec §9 asks for a skill that "teaches agents to drive the CLI", calling it rather than reading
  * the manifest, so the manifest stays an implementation detail and the agent learns one tool
  * instead of a file format plus a tool. §6.4 leans on it a second time, as the place a refusal
- * sends the reader. Both mean it has to be present wherever nori is managing a folder, rather than
+ * sends the reader. Both mean it has to be present wherever nori-skillsets is managing a folder, rather than
  * being something a user opts into.
  *
  * It is a *layer* rather than a file the compiler injects, because that is what makes an override
  * work: a skillset shipping a skill of the same name goes through the ordinary selection pass, wins
  * on the last-wins tie-break, and is reported. An injected file would collide with it into
- * `PATH_DUPLICATED`, and nori would write neither.
+ * `PATH_DUPLICATED`, and nori-skillsets would write neither.
  *
  * The unit deliberately carries **no version**. Selection is highest-wins and a version present
  * beats one absent, so a built-in that declared the CLI's version would outrank a skillset that
@@ -40,7 +40,7 @@ const ENTRY_FILE = "SKILL.md";
 /**
  * Overrides where the bundled asset is read from.
  *
- * A seam for pointing nori at a different copy of its own skill, and the only way a test can
+ * A seam for pointing nori-skillsets at a different copy of its own skill, and the only way a test can
  * exercise a changed or absent asset without touching the shipped one. It is deliberately *not*
  * the sanctioned way to turn the meta-skill off — pointing it at an empty directory degrades the
  * compile and says so on every run, where the supported override is a layer of your own shipping a
@@ -82,7 +82,7 @@ export const loadMetaSkill = async (
     return {
       problems: [
         ...problems,
-        `the meta-skill bundled with nori has no ${ENTRY_FILE} in ${dir}, so it was not compiled ` +
+        `the meta-skill bundled with nori-skillsets has no ${ENTRY_FILE} in ${dir}, so it was not compiled ` +
           "in. Reinstall nori-skillsets to get it back",
       ],
     };

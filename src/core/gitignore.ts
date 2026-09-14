@@ -1,8 +1,8 @@
 /**
- * The block nori keeps in a project's own `.gitignore`, per spec §6.3.
+ * The block nori-skillsets keeps in a project's own `.gitignore`, per spec §6.3.
  *
  * Compiled output differs per user and per task, so it is not committed — and expecting every user
- * to work that out for themselves is a bad first run. This is the only thing nori writes into a
+ * to work that out for themselves is a bad first run. This is the only thing nori-skillsets writes into a
  * file the user has *committed*, which is why the rules below are narrow.
  */
 
@@ -45,9 +45,9 @@ const entryFor = (relative: string): string => {
  * The path an entry names, undoing `entryFor`.
  *
  * Kept next to its inverse because the two have to agree exactly: this is what tells `init` which
- * files in a folder are nori's own output when the compiled manifest is gone — a fresh clone of a
+ * files in a folder are nori-skillsets' own output when the compiled manifest is gone — a fresh clone of a
  * repository where somebody force-added the compiled files — and a decoder that disagreed with the
- * encoder would let nori adopt its own output back into a new skillset.
+ * encoder would let nori-skillsets adopt its own output back into a new skillset.
  */
 const decodeEntry = (entry: string): string => {
   const anchored = entry.startsWith("/") ? entry.slice(1) : entry;
@@ -65,9 +65,9 @@ const decodeEntry = (entry: string): string => {
 };
 
 /**
- * The paths nori's block in a `.gitignore` names, or none when there is no readable block.
+ * The paths nori-skillsets' block in a `.gitignore` names, or none when there is no readable block.
  *
- * Advisory, so every failure is silence rather than an error: this answers "what did nori own here
+ * Advisory, so every failure is silence rather than an error: this answers "what did nori-skillsets own here
  * last time" for a folder whose state directory has been removed, and a hand edit that breaks the
  * sentinels must not be able to stop a command that never needed the answer to be complete.
  */
@@ -89,7 +89,7 @@ export const ownedFromGitignore = (text: string): Set<string> => {
 };
 
 /**
- * The body of the ignore block for the paths nori owns outright.
+ * The body of the ignore block for the paths nori-skillsets owns outright.
  *
  * Never a directory pattern. git cannot re-include anything beneath an excluded directory — "any
  * patterns on contained files have no effect, no matter where they are defined" — so `/.claude/`

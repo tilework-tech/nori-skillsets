@@ -368,7 +368,7 @@ export const prepareSources = async (
           const contents = bytes.toString("utf8");
           if (!Buffer.from(contents).equals(bytes)) {
             layer.problems.push(
-              `${dep}/${relative} is not text, which nori cannot compile, so it was skipped`,
+              `${dep}/${relative} is not text, which nori-skillsets cannot compile, so it was skipped`,
             );
             continue;
           }

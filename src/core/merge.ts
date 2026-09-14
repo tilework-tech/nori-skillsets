@@ -3,7 +3,7 @@ import { hashText } from "./digest.js";
 /**
  * Overwrites the managed keys in an existing JSON object, leaving every other key untouched.
  *
- * Spec §6.3: nori manages specific top-level keys in a shared JSON file while preserving all
+ * Spec §6.3: nori-skillsets manages specific top-level keys in a shared JSON file while preserving all
  * user-owned keys. The return is a new object — the input is not mutated.
  */
 export const mergeKeys = (

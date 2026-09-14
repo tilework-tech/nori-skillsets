@@ -83,7 +83,7 @@ describe("applying a complete prepared stack", () => {
 });
 
 describe("a hand-written file whose text happens to match what a skillset carries", () => {
-  test("is refused by ordinary layering rather than quietly becoming nori's", async () => {
+  test("is refused by ordinary layering rather than quietly becoming nori-skillsets'", async () => {
     // Taking ownership of a matching file is a thing `init` does on purpose. If the ordinary
     // compile path did it too, a skill somebody wrote themselves would be adopted by the first
     // layer operation that wanted the same name, and deleted by removal after it.
@@ -203,19 +203,19 @@ describe("removing all layers from a folder", () => {
 
   test("leaves a skill somebody wrote by hand exactly where it was", async () => {
     // The one thing that must never break: a hand-written skill sitting in .claude/skills survives
-    // every apply and removal, because nori deletes only what its manifest says it wrote.
+    // every apply and removal, because nori-skillsets deletes only what its manifest says it wrote.
     await seed("alpha");
     ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     await fs.mkdir(path.join(project.root, ".claude", "skills", "mine"), { recursive: true });
     await fs.writeFile(
       path.join(project.root, ".claude", "skills", "mine", "SKILL.md"),
-      "mine, not nori's\n",
+      "mine, not nori-skillsets'\n",
       "utf8",
     );
 
     ok(await removeLayer({ all: true, root: project.root }, tmp.env));
 
-    expect(await readProject(".claude/skills/mine/SKILL.md")).toBe("mine, not nori's\n");
+    expect(await readProject(".claude/skills/mine/SKILL.md")).toBe("mine, not nori-skillsets'\n");
   });
 
   test("keeps the user's own lines in a file it shares with them", async () => {
@@ -247,7 +247,7 @@ describe("removing all layers from a folder", () => {
 
 describe("the agents a compile targets", () => {
   test("come from the setting, not from which directories happen to exist", async () => {
-    // Detecting agents by directory presence reads nori's own output. .claude/ existing proves
+    // Detecting agents by directory presence reads nori-skillsets' own output. .claude/ existing proves
     // only that somebody compiled here before.
     await seed("alpha");
     await fs.mkdir(path.join(project.root, ".claude"), { recursive: true });
@@ -295,7 +295,7 @@ describe("the agents a compile targets", () => {
 
 describe("a setting naming an agent this version does not know", () => {
   test("compiles for the rest and says which one it skipped", async () => {
-    // A config written by a newer nori is ordinary. Refusing it would make the older client
+    // A config written by a newer nori-skillsets is ordinary. Refusing it would make the older client
     // useless in a folder the newer one had touched.
     await seed("alpha");
     await configSet({ key: "agents", values: ["claude"] }, tmp.env);
@@ -356,7 +356,7 @@ describe("a target name this version does not know, asked for explicitly", () =>
   });
 
   test("is refused the same way when every target in the setting is one of them", async () => {
-    // A setting written by a newer nori. Compiling for the empty remainder would delete rather
+    // A setting written by a newer nori-skillsets. Compiling for the empty remainder would delete rather
     // than degrade, so it is refused — where a setting with one known target left is not.
     await seed("alpha");
     await fs.writeFile(configPath(tmp.env), JSON.stringify({ agents: ["antigravity"] }), "utf8");
@@ -429,7 +429,7 @@ describe("ignoring the compiled output", () => {
     });
   };
 
-  /** The lines nori put in the ignore file, without the user's own or the sentinels. */
+  /** The lines nori-skillsets put in the ignore file, without the user's own or the sentinels. */
   const entries = async (): Promise<Array<string>> =>
     (await readProject(".gitignore")).split("\n").filter((line) => line.startsWith("/"));
 
@@ -447,8 +447,8 @@ describe("ignoring the compiled output", () => {
   });
 
   test("never ignores a file it only holds a block in", async () => {
-    // Spec §6.3 gives nori one delimited region inside an instruction file and leaves the rest to
-    // the user. Ignoring the whole file because nori writes part of it would take the user's own
+    // Spec §6.3 gives nori-skillsets one delimited region inside an instruction file and leaves the rest to
+    // the user. Ignoring the whole file because nori-skillsets writes part of it would take the user's own
     // text out of their repository. Both instruction files exist here, one per target.
     await asGitWorkTree();
     await seed("alpha");
@@ -563,7 +563,7 @@ describe("ignoring the compiled output", () => {
 
   test("writes none at all for a compile that ends up owning no files", async () => {
     // A compile that owns nothing produces one managed block and nothing else, so there is nothing
-    // to ignore and no empty block to leave behind. Since nori began contributing a meta-skill of
+    // to ignore and no empty block to leave behind. Since nori-skillsets began contributing a meta-skill of
     // its own, the only way to reach that state is a build whose bundled asset did not ship — which
     // is exactly when a stray empty ignore block would be most confusing.
     await asGitWorkTree();
@@ -595,7 +595,7 @@ describe("ignoring the compiled output", () => {
   test.skipIf(!gitIsInstalled())(
     "writes entries git really reads as naming those files and no others",
     async () => {
-      // The only test here that can catch a wrong escape: every other one asserts nori's chosen
+      // The only test here that can catch a wrong escape: every other one asserts nori-skillsets' chosen
       // encoding against itself. An unescaped `a[1]` is a bracket expression, so git would leave
       // the compiled file tracked and silently ignore a hand-written `a1` instead.
       execFileSync("git", ["init", "-q", project.root]);
@@ -624,7 +624,7 @@ describe("ignoring the compiled output", () => {
   );
 });
 
-describe("the meta-skill nori compiles in alongside the stack", () => {
+describe("the meta-skill nori-skillsets compiles in alongside the stack", () => {
   const META = ".claude/skills/nori-skillsets/SKILL.md";
 
   test("goes away again when all layers are removed", async () => {
@@ -639,8 +639,8 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
   });
 
   test("goes away when the last layer is taken off the stack", async () => {
-    // It is present exactly while nori is managing the folder, so an empty stack takes it with it
-    // rather than leaving one orphaned file behind claiming nori is still in charge here.
+    // It is present exactly while nori-skillsets is managing the folder, so an empty stack takes it with it
+    // rather than leaving one orphaned file behind claiming nori-skillsets is still in charge here.
     await seed("alpha");
     ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
     expect(await exists(META)).toBe(true);
@@ -665,7 +665,7 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
   });
 
   test("is refused rather than clobbered once somebody has edited it", async () => {
-    // §6.4 is about every file nori wrote, and agents edit `.claude/skills/**` constantly. The
+    // §6.4 is about every file nori-skillsets wrote, and agents edit `.claude/skills/**` constantly. The
     // built-in is no more exempt than a skill a user chose.
     await seed("alpha");
     ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
@@ -688,9 +688,9 @@ describe("the meta-skill nori compiles in alongside the stack", () => {
     expect(message).toMatch(/discard the edit/i);
   });
 
-  test("is ignored by git along with everything else nori owns outright", async () => {
+  test("is ignored by git along with everything else nori-skillsets owns outright", async () => {
     // A skillset carrying only instructions used to own no files at all, so this is also the case
-    // that shows nori now always owns one.
+    // that shows nori-skillsets now always owns one.
     await fs.mkdir(path.join(project.root, ".git"));
     await writeSkillset(tmp, "wordsonly", { instructions: "just words\n" });
 
@@ -720,7 +720,7 @@ describe("a compile whose bundled meta-skill did not ship", () => {
   });
 
   test("takes the new body when a later version of the CLI ships a different one", async () => {
-    // The upgrade path: nori wrote the file, nobody has touched it, so a changed asset is an
+    // The upgrade path: nori-skillsets wrote the file, nobody has touched it, so a changed asset is an
     // update rather than a conflict.
     const bundled = path.join(project.root, "bundled");
     const entry = path.join(bundled, "SKILL.md");
@@ -742,7 +742,7 @@ describe("a compile whose bundled meta-skill did not ship", () => {
 });
 
 describe("a repository source named after the built-in layer", () => {
-  test("cannot be layered, and is told the name belongs to nori", async () => {
+  test("cannot be layered, and is told the name belongs to nori-skillsets", async () => {
     // Reachable from an older client, or by hand. The message has to name the conflict and offer
     // the action, rather than report an internal duplicate-layer condition.
     await writeSkillset(tmp, "nori", { instructions: "mine\n" });

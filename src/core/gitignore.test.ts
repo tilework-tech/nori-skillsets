@@ -23,7 +23,7 @@ afterEach(async () => {
 
 const lines = (paths: Array<string>): Array<string> => gitignoreBlockBody(paths).split("\n");
 
-describe("turning the paths nori owns into ignore entries", () => {
+describe("turning the paths nori-skillsets owns into ignore entries", () => {
   test("anchors each entry so it names that one file and not a namesake elsewhere", () => {
     // Without the leading slash the pattern matches at any depth, so a compiled
     // `.claude/skills/plan/SKILL.md` would also describe a hand-written file of the same name in a
@@ -68,7 +68,7 @@ describe("turning the paths nori owns into ignore entries", () => {
     expect(lines([".claude/commands/say hello.md"])).toEqual(["/.claude/commands/say hello.md"]);
   });
 
-  test("has nothing to say when nori owns no files", () => {
+  test("has nothing to say when nori-skillsets owns no files", () => {
     expect(gitignoreBlockBody([])).toBe("");
   });
 });
@@ -89,7 +89,7 @@ describe("reading back the paths an ignore block names", () => {
     [".claude/skills/plan/reading list "],
   ])("gets %s back out of the block it was written into", (relative) => {
     // This is the only oracle left when somebody force-adds compiled output and then deletes
-    // `.nori/`. A decoder that disagreed with the encoder would re-adopt nori's own files.
+    // `.nori/`. A decoder that disagreed with the encoder would re-adopt nori-skillsets' own files.
     expect(ownedFromGitignore(wrap(gitignoreBlockBody([relative])))).toEqual(new Set([relative]));
   });
 

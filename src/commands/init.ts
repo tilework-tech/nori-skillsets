@@ -7,7 +7,7 @@
  *
  * The compile is not optional, and the reason is worth stating because leaving it out looks safer.
  * The writer refuses any path that exists with no claim in the manifest — that rule is the whole of
- * spec §6.3's "nori deletes only files its manifest says nori wrote". So an `init` that only wrote
+ * spec §6.3's "nori-skillsets deletes only files its manifest says nori-skillsets wrote". So an `init` that only wrote
  * the cache entry would leave every adopted file sitting exactly where the next `switch` wants to
  * write, unclaimed, and the user's first compile would refuse all of it with no way forward. Spec
  * §6.7 lists `init` as a recompile trigger for this reason.
@@ -15,7 +15,7 @@
  * What that costs, and how it is paid:
  *
  * - **Files** are claimed where they lie, by `ApplyRequest.adopt`, which takes the claim only where
- *   the content on disk already matches what nori was going to write. No file is rewritten.
+ *   the content on disk already matches what nori-skillsets was going to write. No file is rewritten.
  * - **Instruction prose** cannot be claimed in place, because the compile puts it back inside
  *   managed sentinels with a provenance header, so the text differs. It is *moved* instead: the
  *   file is emptied and the same run splices the same prose back into the same file.
@@ -26,8 +26,8 @@
  * they were never told about, with the run reporting success. So the original text is remembered,
  * and anything the compile did not write or leave unchanged goes back exactly as it was.
  *
- * `init` adds itself to the stack rather than replacing it. A folder nori already manages holds its
- * earlier layers' content, and only what nori does *not* own is adoptable — so replacing the stack
+ * `init` adds itself to the stack rather than replacing it. A folder nori-skillsets already manages holds its
+ * earlier layers' content, and only what nori-skillsets does *not* own is adoptable — so replacing the stack
  * would delete the rest, which is a change nobody asked for.
  */
 
@@ -97,12 +97,12 @@ const failure = (
 ): InitFailure => ({ ok: false, code, message, suggestions, usage });
 
 /**
- * Every path in this folder that nori already accounts for.
+ * Every path in this folder that nori-skillsets already accounts for.
  *
  * The manifest is the authority. The ignore block is read as well because it is the only record
  * that survives a fresh clone of a repository whose compiled files were force-added: the manifest
  * lives under `.nori/`, which is not committed, while `.gitignore` is. Without it, a second `init`
- * in that folder would copy nori's own output into the new skillset.
+ * in that folder would copy nori-skillsets' own output into the new skillset.
  */
 const ownedPaths = async (
   root: string,
@@ -137,7 +137,7 @@ const writeCacheEntry = async (
   }
   const parsed = parseManifest(manifest);
   if (!parsed.ok) {
-    throw new Error(`nori built a manifest it cannot read back: ${parsed.message}`);
+    throw new Error(`nori-skillsets built a manifest it cannot read back: ${parsed.message}`);
   }
 
   // A non-recursive mkdir is the guarantee: the OS reports EEXIST atomically, so two concurrent
@@ -325,7 +325,7 @@ export const initProject = async (
     : read;
   if (takenFromNori) {
     config.problems.push(
-      `${META_SKILL_NAME} is nori's own skill rather than configuration you wrote, so it was ` +
+      `${META_SKILL_NAME} is bundled with the CLI rather than configuration you wrote, so it was ` +
         "not adopted",
     );
   }
@@ -390,7 +390,7 @@ export const initProject = async (
   if (!took) {
     return failure(
       "NOTHING_TO_ADOPT",
-      `nothing in ${options.root} is configuration nori can adopt. It looked in ` +
+      `nothing in ${options.root} is configuration nori-skillsets can adopt. It looked in ` +
         `${config.sources.join(", ")}. Create skillsets/<name>/nori.json and AGENTS.md in your configured repository to start from scratch` +
         config.problems.map((problem) => `\n  ${problem}`).join(""),
     );

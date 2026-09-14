@@ -274,7 +274,7 @@ const defaultSelectAgents = async (
   allAgents: ReadonlyArray<string>,
 ): Promise<string[] | null> => {
   const prompts = await import("@clack/prompts");
-  prompts.intro("Configure Nori Skillsets");
+  prompts.intro("Configure nori-skillsets");
 
   const selected = await prompts.multiselect({
     message: "Which agents do you want to use?",

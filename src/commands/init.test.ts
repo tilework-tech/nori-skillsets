@@ -227,7 +227,7 @@ describe("adoption with a removed earlier source", () => {
   });
 });
 
-describe("adopting a folder nori has already compiled into", () => {
+describe("adopting a folder nori-skillsets has already compiled into", () => {
   beforeEach(async () => {
     await writeProjectFiles(project.root, {
       "CLAUDE.md": "my own rules\n",
@@ -244,7 +244,7 @@ describe("adopting a folder nori has already compiled into", () => {
     expect(await inCache("second", "inlined-skills/theirs")).toBe(false);
   });
 
-  test("carries no instruction file when every line in one was already nori's", async () => {
+  test("carries no instruction file when every line in one was already nori-skillsets'", async () => {
     // An empty instruction file in the backing checkout is not harmless: it compiles to an empty managed
     // block, which then sits in the user's file for ever saying nothing.
     await init("second");
@@ -267,12 +267,12 @@ describe("adopting a folder nori has already compiled into", () => {
   });
 });
 
-describe("compiled output nori no longer has a manifest for", () => {
+describe("compiled output nori-skillsets no longer has a manifest for", () => {
   test("is not adopted a second time, because the ignore block still names it", async () => {
     // A colleague who force-adds the compiled files and commits them, then clones somewhere with
     // no `.nori/`, is the case where the manifest is gone and the files are not. Re-adopting them
     // would put a second copy of every skill in the new skillset.
-    // The ignore block only names files nori owns outright, so the first skillset has to carry a
+    // The ignore block only names files nori-skillsets owns outright, so the first skillset has to carry a
     // skill for there to be anything for the block to protect.
     await writeProjectFiles(project.root, {
       ".git/HEAD": "ref: refs/heads/main\n",
@@ -305,7 +305,7 @@ describe("adopting for more than one agent at a time", () => {
   });
 
   test("moves the prose out of every file that held it, so it survives once in each", async () => {
-    // Emptying only the first file leaves the second holding the same prose outside nori's block,
+    // Emptying only the first file leaves the second holding the same prose outside nori-skillsets' block,
     // which the compile then adds below it.
     await writeProjectFiles(project.root, {
       "CLAUDE.md": "shared prose\n",
@@ -337,7 +337,7 @@ describe("adopted prose the compiler would rewrite", () => {
   test("is reported, and the file is left alone rather than overwritten", async () => {
     // A template marker means one thing on disk and another after expansion, so the compiled text
     // is not what was adopted. The adopt rule only claims a file whose bytes already match, so
-    // this lands as an ordinary refusal on a file nori never touches.
+    // this lands as an ordinary refusal on a file nori-skillsets never touches.
     await writeProjectFiles(project.root, {
       "CLAUDE.md": "rules\n",
       ".claude/skills/alpha/SKILL.md": "Skills live in {{skills_dir}}.\n",
@@ -350,11 +350,11 @@ describe("adopted prose the compiler would rewrite", () => {
   });
 });
 
-describe("init in a folder nori has already compiled the meta-skill into", () => {
+describe("init in a folder nori-skillsets has already compiled the meta-skill into", () => {
   const META = ".claude/skills/nori-skillsets/SKILL.md";
 
-  test("does not copy nori's own meta-skill into the new skillset", async () => {
-    // The built-in is nori's output, not the user's configuration. Adopting it would freeze a copy
+  test("does not copy nori-skillsets' own meta-skill into the new skillset", async () => {
+    // The built-in is nori-skillsets' output, not the user's configuration. Adopting it would freeze a copy
     // of the CLI's own documentation inside a package the user is going to share and publish.
     await writeProjectFiles(project.root, {
       "CLAUDE.md": "Always run the tests.\n",
@@ -369,7 +369,7 @@ describe("init in a folder nori has already compiled the meta-skill into", () =>
     expect(second.adopted.skills).toEqual(["beta"]);
   });
 
-  test("does not adopt it even when nothing on disk records that nori owns it", async () => {
+  test("does not adopt it even when nothing on disk records that nori-skillsets owns it", async () => {
     // Manual removal of project state leaves generated files behind. Adopting the bundled
     // instructions then would freeze the CLI documentation inside an authored skillset.
     await writeProjectFiles(project.root, { ".claude/skills/alpha/SKILL.md": "# alpha\n" });
@@ -470,7 +470,7 @@ describe("init --assist", () => {
   });
 
   test("writes no description at all when the agent offers none", async () => {
-    // `new` omits unsupplied optional fields rather than writing nulls, and a manifest nori wrote
+    // `new` omits unsupplied optional fields rather than writing nulls, and a manifest nori-skillsets wrote
     // has to read back through the same parser that would refuse one.
     const env = await agentSaying('{"name":"nameless"}');
 

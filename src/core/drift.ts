@@ -1,5 +1,5 @@
 /**
- * What became of the files nori last wrote here, without changing any of them.
+ * What became of the files nori-skillsets last wrote here, without changing any of them.
  *
  * Spec §6.4 records a digest per owned file and per managed block so that a compile can refuse to
  * clobber an edit. The same record answers "what is compiled in this folder, and has anything
@@ -45,7 +45,7 @@ export type DriftEntry = {
   path: string;
   state: DriftState;
   layer?: string;
-  /** The block's name inside a shared file. Absent for a file nori owns outright. */
+  /** The block's name inside a shared file. Absent for a file nori-skillsets owns outright. */
   block?: string;
 };
 
@@ -63,7 +63,7 @@ export type InspectResult =
 
 type BlockClaim = { record: CompiledFileRecord; block: string };
 
-/** The state of one file nori owns outright. */
+/** The state of one file nori-skillsets owns outright. */
 const fileState = async (root: string, record: CompiledFileRecord): Promise<DriftState> => {
   const disk = await readPath(path.resolve(root, record.path));
   if (disk.kind === "directory") {
@@ -78,7 +78,7 @@ const fileState = async (root: string, record: CompiledFileRecord): Promise<Drif
 /**
  * The state of every block claimed in one shared file, plus any block nobody claimed.
  *
- * A block nori has no record of is reported rather than passed over: the compiled manifest is
+ * A block nori-skillsets has no record of is reported rather than passed over: the compiled manifest is
  * gitignored and the instruction file is not, so a colleague cloning the repository has every block
  * present and no claim for any of them, and that is precisely the state that must never read clean.
  */

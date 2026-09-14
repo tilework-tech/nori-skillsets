@@ -36,7 +36,7 @@ describe("noriHome", () => {
 });
 
 describe("skillsetsDir", () => {
-  test("is the skillsets directory directly under the nori home", () => {
+  test("is the skillsets directory directly under the nori-skillsets home", () => {
     expect(skillsetsDir({ NORI_HOME: "/tmp/some-root" })).toBe(
       path.join("/tmp/some-root", "skillsets"),
     );
@@ -44,7 +44,7 @@ describe("skillsetsDir", () => {
 });
 
 describe("configPath", () => {
-  test("is a file directly under the nori home, so NORI_HOME isolates it", () => {
+  test("is a file directly under the nori-skillsets home, so NORI_HOME isolates it", () => {
     expect(configPath({ NORI_HOME: "/tmp/some-root" })).toBe(
       path.join("/tmp/some-root", "config.json"),
     );
@@ -52,7 +52,7 @@ describe("configPath", () => {
 });
 
 describe("credentialsPath", () => {
-  test("is a file directly under the nori home, so NORI_HOME isolates it", () => {
+  test("is a file directly under the nori-skillsets home, so NORI_HOME isolates it", () => {
     expect(credentialsPath({ NORI_HOME: "/tmp/some-root" })).toBe(
       path.join("/tmp/some-root", "credentials.json"),
     );

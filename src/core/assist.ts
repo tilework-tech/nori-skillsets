@@ -8,7 +8,7 @@
  *
  * **Nothing that comes back is content, and nothing that comes back is a path.** A name is a string
  * that has to satisfy `validateUnitName`; a description is a string; a collision decision is an
- * *index into copies nori already read off disk*. The prompt necessarily carries a user's own files,
+ * *index into copies nori-skillsets already read off disk*. The prompt necessarily carries a user's own files,
  * which is indirect prompt injection by construction — so the mitigation is structural rather than
  * textual, and the worst a successful injection achieves is picking the other copy of a skill the
  * user already had.
@@ -373,8 +373,8 @@ export const requestAssistance = async (
 
   if (outcome.kind === "failed") {
     return give(
-      `nori could not run ${command}: ${outcome.message}. Adoption carried on without it — ` +
-        "install the agent, or set NORI_ASSIST_COMMAND to one nori can run",
+      `nori-skillsets could not run ${command}: ${outcome.message}. Adoption carried on without it — ` +
+        "install the agent, or set NORI_ASSIST_COMMAND to one nori-skillsets can run",
     );
   }
   if (outcome.kind === "timeout") {
@@ -420,7 +420,7 @@ export const requestAssistance = async (
     const problems = validateUnitName(said.name);
     if (problems.length > 0) {
       notes.push(
-        `${command} suggested the name ${JSON.stringify(said.name)}, which nori cannot use: ` +
+        `${command} suggested the name ${JSON.stringify(said.name)}, which nori-skillsets cannot use: ` +
           `${problems.join("; ")}`,
       );
     } else {
@@ -444,7 +444,7 @@ export const requestAssistance = async (
       );
       continue;
     }
-    // The one thing this answer may do is choose between copies nori already read. Anything that
+    // The one thing this answer may do is choose between copies nori-skillsets already read. Anything that
     // is not an index into those is the shape an answer takes when it is reaching further.
     if (
       !Number.isInteger(choice.keep) ||
@@ -453,7 +453,7 @@ export const requestAssistance = async (
     ) {
       notes.push(
         `${command} chose copy ${String(choice.keep)} of ${JSON.stringify(choice.name)}, which is ` +
-          `not one of the ${collision.contenders.length} nori found, so the choice was ignored`,
+          `not one of the ${collision.contenders.length} nori-skillsets found, so the choice was ignored`,
       );
       continue;
     }

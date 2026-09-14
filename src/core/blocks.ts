@@ -1,7 +1,7 @@
 /**
- * Delimited regions inside files nori shares with the user.
+ * Delimited regions inside files nori-skillsets shares with the user.
  *
- * `CLAUDE.md`, `AGENTS.md` and `.gitignore` all pre-exist and belong to the user; nori writes one
+ * `CLAUDE.md`, `AGENTS.md` and `.gitignore` all pre-exist and belong to the user; nori-skillsets writes one
  * block per layer into them and must leave every other byte alone. Spec §6.2 wants ordered
  * concatenation with earlier layers first, and §6.3 wants sentinels rather than ownership.
  *
@@ -161,7 +161,7 @@ const malformed = (fileName: string, detail: string): BlockRefusal => ({
   ok: false,
   code: "BLOCK_MALFORMED",
   message:
-    `${fileName} has nori sentinels that do not pair up: ${detail}. ` +
+    `${fileName} has nori-skillsets sentinels that do not pair up: ${detail}. ` +
     "Repair the sentinels by hand, or delete them and compile again",
 });
 
@@ -235,8 +235,8 @@ const scan = (lines: ReadonlyArray<Line>, style: BlockStyle, fileName: string): 
       ok: false,
       code: "BLOCK_INTERLEAVED",
       message:
-        `${fileName} has text of its own between two nori blocks, and rewriting them would ` +
-        "move it. Move that text above or below nori's blocks and compile again",
+        `${fileName} has text of its own between two nori-skillsets blocks, and rewriting them would ` +
+        "move it. Move that text above or below nori-skillsets' blocks and compile again",
     };
   }
   return { ok: true, blocks };
@@ -245,8 +245,8 @@ const scan = (lines: ReadonlyArray<Line>, style: BlockStyle, fileName: string): 
 /**
  * The first line of the user's own text sitting between two blocks, if there is one.
  *
- * Nori's blocks form one contiguous region that is replaced as a unit, so anything inside it that
- * nori did not write would be moved by a rewrite. Blank lines do not count: nothing is lost by
+ * nori-skillsets' blocks form one contiguous region that is replaced as a unit, so anything inside it that
+ * nori-skillsets did not write would be moved by a rewrite. Blank lines do not count: nothing is lost by
  * moving one.
  */
 const interleavedLine = (
@@ -319,7 +319,7 @@ const bodyLines = (body: string): Array<string> => {
 export const canonicalBody = (body: string): string => bodyLines(body).join("\n");
 
 /**
- * Rewrites nori's region so that it holds exactly `desired`, in the order given.
+ * Rewrites nori-skillsets' region so that it holds exactly `desired`, in the order given.
  *
  * The blocks form a single contiguous region running from the first opening sentinel to the last
  * closing one, and that region is replaced as a unit. Rewriting it wholesale is what makes layer
@@ -367,7 +367,7 @@ export const spliceBlocks = (
         ok: false,
         code: "BLOCK_BODY_HAS_SENTINEL",
         message:
-          `the block for "${block.name}" carries a nori sentinel of its own (${offending.text}), ` +
+          `the block for "${block.name}" carries a nori-skillsets sentinel of its own (${offending.text}), ` +
           `so writing it into ${fileName} would produce sentinels that no longer pair up`,
       };
     }
@@ -396,7 +396,7 @@ export const spliceBlocks = (
     if (scanFences(lines).endsOpen) {
       return malformed(
         fileName,
-        "it opens a code fence it never closes, so nori cannot tell a real sentinel from a quoted " +
+        "it opens a code fence it never closes, so nori-skillsets cannot tell a real sentinel from a quoted " +
           "one anywhere below that point",
       );
     }

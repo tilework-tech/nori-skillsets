@@ -54,7 +54,7 @@ export type PathOwner = {
   layer: string;
   /** The version recorded for that layer, when the manifest carries one. */
   version?: string;
-  /** The block's name, for a file nori shares with the user rather than owns. */
+  /** The block's name, for a file nori-skillsets shares with the user rather than owns. */
   block?: string;
   state: DriftState;
 };
@@ -155,7 +155,7 @@ export const explainPath = async (options: {
   if (relative === undefined) {
     return failure(
       "PATH_ESCAPES_PROJECT",
-      `${options.target} is outside ${options.root}, and nori only accounts for what it compiled ` +
+      `${options.target} is outside ${options.root}, and nori-skillsets only accounts for what it compiled ` +
         "into a project. Run this from that project, or name it with --project",
       true,
     );

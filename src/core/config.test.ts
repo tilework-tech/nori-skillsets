@@ -44,7 +44,7 @@ describe("round trip", () => {
     expect((await loadedConfig()).agents).toEqual(["codex", "cursor"]);
   });
 
-  test("creates the nori home when it does not exist yet", async () => {
+  test("creates the nori-skillsets home when it does not exist yet", async () => {
     await fs.rm(tmp.home, { recursive: true, force: true });
 
     await saveConfig({ agents: ["claude"] }, tmp.env);

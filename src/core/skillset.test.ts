@@ -229,6 +229,7 @@ describe("content a skillset ships that the compiler cannot carry", () => {
 
     expect(skillset.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
     expect(skillset.problems.join("\n")).toContain("logo.png");
+    expect(skillset.problems.join("\n")).toContain("nori-skillsets");
   });
 
   test("says so for a symlink, which it deliberately does not follow", async () => {

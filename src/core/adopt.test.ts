@@ -84,7 +84,7 @@ describe("reading the agent configuration a folder already has", () => {
 
 describe("the same content sitting in two agents' directories", () => {
   test("is one skill and no complaint when the copies are identical", async () => {
-    // This is the ordinary state of a folder that was compiled for two agents, because nori wrote
+    // This is the ordinary state of a folder that was compiled for two agents, because nori-skillsets wrote
     // both copies. Reporting it as a conflict would put a warning on the common case.
     await writeProjectFiles(project.root, {
       ".claude/skills/alpha/SKILL.md": "# alpha\n",
@@ -131,8 +131,8 @@ describe("the same content sitting in two agents' directories", () => {
   });
 });
 
-describe("not adopting what nori itself wrote", () => {
-  test("says nothing about a skill directory that was entirely nori's", async () => {
+describe("not adopting what nori-skillsets itself wrote", () => {
+  test("says nothing about a skill directory that was entirely nori-skillsets'", async () => {
     // Every file in it is accounted for, so there is no degradation to report — only silence.
     await writeProjectFiles(project.root, { ".claude/skills/nori/SKILL.md": "compiled\n" });
 
@@ -142,7 +142,7 @@ describe("not adopting what nori itself wrote", () => {
     expect(config.problems).toEqual([]);
   });
 
-  test("takes only the prose outside nori's block in a shared instruction file", async () => {
+  test("takes only the prose outside nori-skillsets' block in a shared instruction file", async () => {
     await writeProjectFiles(project.root, {
       "CLAUDE.md":
         "my own rules\n\n" +
@@ -156,7 +156,7 @@ describe("not adopting what nori itself wrote", () => {
     expect(config.instructions).toBe("my own rules");
   });
 
-  test("takes no prose from an instruction file that is entirely nori's block", async () => {
+  test("takes no prose from an instruction file that is entirely nori-skillsets' block", async () => {
     await writeProjectFiles(project.root, {
       "CLAUDE.md":
         "<!-- BEGIN NORI MANAGED BLOCK: base -->\n" +
@@ -171,8 +171,8 @@ describe("not adopting what nori itself wrote", () => {
   });
 
   test("refuses to adopt an instruction file whose sentinels are broken, and says so", async () => {
-    // Half a region means nori cannot tell which prose is the user's. Guessing would either drop
-    // the user's text or adopt nori's own, and both are silent losses.
+    // Half a region means nori-skillsets cannot tell which prose is the user's. Guessing would either drop
+    // the user's text or adopt nori-skillsets' own, and both are silent losses.
     await writeProjectFiles(project.root, {
       "CLAUDE.md": "my own rules\n<!-- BEGIN NORI MANAGED BLOCK: base -->\ndangling\n",
     });
@@ -186,7 +186,7 @@ describe("not adopting what nori itself wrote", () => {
 
 describe("content the cache has nowhere to put", () => {
   test("does not adopt codex subagents, and reports how many were left", async () => {
-    // Codex reads TOML with required keys nori has nowhere to get, which is the same wall the
+    // Codex reads TOML with required keys nori-skillsets has nowhere to get, which is the same wall the
     // forward direction hits when it declines to write them.
     await writeProjectFiles(project.root, {
       ".codex/agents/explorer.toml": 'name = "explorer"\n',

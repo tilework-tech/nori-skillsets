@@ -658,6 +658,23 @@ describe("layer compilation", () => {
     expect(result.stderr).toContain("refused");
     expect(stdoutLines(result)).toEqual([".claude/skills/beta/SKILL.md"]);
   });
+
+  test("names itself nori-skillsets in the refusal line it prints", async () => {
+    // A hand-written file where the skillset wants one is refused as unmanaged, and that refusal
+    // line — the real terminal boundary — must name the tool. The temp project root is under
+    // `nori-project-…`, never `nori-skillsets`, so only the renamed message can satisfy this.
+    await fs.mkdir(path.join(project.root, ".claude", "skills", "alpha"), { recursive: true });
+    await fs.writeFile(
+      path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
+      "hand written\n",
+      "utf8",
+    );
+
+    const result = await runCli(["layer", "alpha", "--project", project.root], tmp.env);
+
+    const refused = result.stderr.split("\n").find((line) => line.startsWith("refused "));
+    expect(refused).toContain("nori-skillsets");
+  });
 });
 
 describe("layer and unlayer", () => {
@@ -909,7 +926,7 @@ describe("status path ownership", () => {
     ]);
   });
 
-  test("succeeds with nothing on stdout for a path nori did not write", async () => {
+  test("succeeds with nothing on stdout for a path nori-skillsets did not write", async () => {
     await fs.writeFile(path.join(project.root, "README.md"), "mine\n", "utf8");
 
     const result = await runCli(
@@ -989,7 +1006,7 @@ describe("the bundled meta-skill", () => {
   });
 });
 
-describe("status, asked about the skill nori compiles in itself", () => {
+describe("status, asked about the skill nori-skillsets compiles in itself", () => {
   let project: TmpProject;
 
   beforeEach(async () => {

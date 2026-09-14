@@ -53,11 +53,11 @@ const claims = async (root: string) => {
   return load.manifest;
 };
 
-/** The paths the manifest currently claims nori wrote. */
+/** The paths the manifest currently claims nori-skillsets wrote. */
 const claimedPaths = async (root: string): Promise<Array<string>> =>
   (await claims(root)).files.map((record) => record.path).sort();
 
-describe("writing files nori owns", () => {
+describe("writing files nori-skillsets owns", () => {
   let project: TmpProject;
 
   beforeEach(async () => {
@@ -169,7 +169,7 @@ describe("writing files nori owns", () => {
   });
 });
 
-describe("a file nori did not write", () => {
+describe("a file nori-skillsets did not write", () => {
   let project: TmpProject;
 
   beforeEach(async () => {
@@ -202,7 +202,7 @@ describe("a file nori did not write", () => {
     expect(result.refusals[0]?.message).toContain(path.join(project.root, SKILL));
   });
 
-  test("is still there after a later clear, because nori never claimed it", async () => {
+  test("is still there after a later clear, because nori-skillsets never claimed it", async () => {
     await apply(project.root, {
       files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
     });
@@ -229,7 +229,7 @@ describe("a file nori did not write", () => {
   });
 });
 
-describe("adopting a file that is already exactly what nori would have written", () => {
+describe("adopting a file that is already exactly what nori-skillsets would have written", () => {
   let project: TmpProject;
 
   beforeEach(async () => {
@@ -274,7 +274,7 @@ describe("adopting a file that is already exactly what nori would have written",
   });
 });
 
-describe("adopting a file whose contents are not what nori would have written", () => {
+describe("adopting a file whose contents are not what nori-skillsets would have written", () => {
   let project: TmpProject;
 
   beforeEach(async () => {
@@ -301,7 +301,7 @@ describe("adopting a file whose contents are not what nori would have written", 
     expect(await claimedPaths(project.root)).toEqual([]);
   });
 
-  test("still reports an edit to a file nori did write, rather than taking it over", async () => {
+  test("still reports an edit to a file nori-skillsets did write, rather than taking it over", async () => {
     await apply(project.root, { files: [{ path: OTHER_SKILL, contents: "v1\n", layer: "alpha" }] });
     await fs.writeFile(path.join(project.root, OTHER_SKILL), "edited by hand\n", "utf8");
 
@@ -383,7 +383,7 @@ describe("a generated file the user edited afterwards", () => {
     );
   });
 
-  test("is handed back to the user, so nori stops claiming it", async () => {
+  test("is handed back to the user, so nori-skillsets stops claiming it", async () => {
     const result = await apply(project.root, { files: [] });
 
     expect(result.kept.map((entry) => entry.path)).toEqual([SKILL]);
@@ -453,7 +453,7 @@ describe("removing what a compile no longer produces", () => {
   });
 
   test("prunes the empty directories below one the user has put a file in", async () => {
-    // The prune walks up from the file it deleted, so it meets directories that are nori's and
+    // The prune walks up from the file it deleted, so it meets directories that are nori-skillsets' and
     // directories that are not in the same climb. Only emptiness decides which go.
     await apply(project.root, {
       files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
@@ -532,7 +532,7 @@ describe("removing what a compile no longer produces", () => {
 
   test("with nothing left to produce, removes everything it owns and nothing else", async () => {
     // This is `clear`: it is the same code path as a compile with an empty desired set, so the two
-    // cannot disagree about which files nori considers its own.
+    // cannot disagree about which files nori-skillsets considers its own.
     await fs.writeFile(path.join(project.root, "README.md"), "the user's\n", "utf8");
     await apply(project.root, {
       files: [
@@ -785,7 +785,7 @@ describe("writing blocks into a file the user also owns", () => {
   test("does not take an edited block away with its layer", async () => {
     // Dropping a layer is not consent to discard what was written inside its block. Unlike a whole
     // file, a block cannot be handed back — leaving its sentinels unclaimed would refuse the file
-    // forever — so nori keeps the claim and keeps saying what happened.
+    // forever — so nori-skillsets keeps the claim and keeps saying what happened.
     await apply(project.root, {
       blocks: [{ path: "CLAUDE.md", style: "html", layer: "alpha", body: "from alpha" }],
     });
@@ -833,7 +833,7 @@ describe("a desired path that does not belong to the project", () => {
     await expect(fs.stat(path.resolve(project.root, escaping))).rejects.toThrow();
   });
 
-  test("is refused for a shared file too, not only a file nori would own", async () => {
+  test("is refused for a shared file too, not only a file nori-skillsets would own", async () => {
     const result = await apply(project.root, {
       blocks: [{ path: "../CLAUDE.md", style: "html", layer: "alpha", body: "no" }],
     });
@@ -873,7 +873,7 @@ describe("a desired path that does not belong to the project", () => {
     await fs.rm(outside, { force: true });
   });
 
-  test("is refused when it would write into nori's own state directory", async () => {
+  test("is refused when it would write into nori-skillsets' own state directory", async () => {
     const result = await apply(project.root, {
       files: [{ path: ".nori/manifest.json", contents: "no\n", layer: "alpha" }],
     });
@@ -922,7 +922,7 @@ describe("a claimed path the user has turned into a symlink", () => {
 
   test("is refused rather than unlinked, because the link is the user's", async () => {
     // Keeping dotfiles in a repository and symlinking them into place is ordinary. The writer
-    // follows the link on the way in, so removal that deletes the link instead leaves nori's
+    // follows the link on the way in, so removal that deletes the link instead leaves nori-skillsets'
     // content in the target with nobody claiming it, and takes the user's link with it.
     await apply(project.root, {
       files: [{ path: SKILL, contents: "generated\n", layer: "alpha" }],
@@ -998,7 +998,7 @@ describe("a manifest that cannot be trusted", () => {
     expect(await fs.readFile(path.join(project.root, SKILL), "utf8")).toBe("generated\n");
   });
 
-  test("stops for a manifest written by a newer nori, saying so", async () => {
+  test("stops for a manifest written by a newer nori-skillsets, saying so", async () => {
     const file = path.join(project.root, ".nori", "manifest.json");
     const existing = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
     await fs.writeFile(file, JSON.stringify({ ...existing, manifestVersion: 99 }), "utf8");
@@ -1062,7 +1062,7 @@ describe("writing managed keys into a shared JSON file", () => {
     expect(content.hooks).toEqual({ PreToolUse: [] });
   });
 
-  test("refuses a managed key the user has edited since nori wrote it", async () => {
+  test("refuses a managed key the user has edited since nori-skillsets wrote it", async () => {
     await apply(project.root, {
       mergeKeys: [{ path: SETTINGS, key: "hooks", value: { old: true }, layer: "alpha" }],
     });
@@ -1211,5 +1211,66 @@ describe("project output cannot follow links outside its root", () => {
     expect(await fs.readFile(path.join(outside.root, "agent/skills/foo/SKILL.md"), "utf8")).toBe(
       "generated\n",
     );
+  });
+});
+
+// Each refusal message embeds the absolute project path, and these roots live under
+// `nori-project-…` in the temp dir — never `nori-skillsets` — so only the renamed self-reference,
+// not the interpolated path, can satisfy `toContain("nori-skillsets")`.
+describe("naming itself in the refusals a user reads", () => {
+  const SETTINGS = ".claude/settings.json";
+  let project: TmpProject;
+
+  beforeEach(async () => {
+    project = await makeTmpProject();
+  });
+
+  afterEach(async () => {
+    await project.cleanup();
+  });
+
+  test("calls itself nori-skillsets when it leaves an edited file alone", async () => {
+    await apply(project.root, { files: [{ path: SKILL, contents: "v1\n", layer: "alpha" }] });
+    await fs.writeFile(path.join(project.root, SKILL), "edited by hand\n", "utf8");
+
+    const result = await apply(project.root, {
+      files: [{ path: SKILL, contents: "v2\n", layer: "alpha" }],
+    });
+
+    expect(result.refusals[0]?.code).toBe("PATH_MODIFIED");
+    expect(result.refusals[0]?.message).toContain("nori-skillsets");
+  });
+
+  test("calls itself nori-skillsets when it refuses a block it did not write", async () => {
+    await fs.writeFile(
+      path.join(project.root, "CLAUDE.md"),
+      "<!-- BEGIN NORI MANAGED BLOCK: org -->\nrules\n<!-- END NORI MANAGED BLOCK: org -->\n",
+      "utf8",
+    );
+
+    const result = await apply(project.root, {
+      blocks: [{ path: "CLAUDE.md", style: "html", layer: "mine", body: "personal" }],
+    });
+
+    expect(result.refusals[0]?.code).toBe("BLOCK_UNMANAGED");
+    expect(result.refusals[0]?.message).toContain("nori-skillsets");
+  });
+
+  test("calls itself nori-skillsets when it refuses an edited managed key", async () => {
+    await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { old: true }, layer: "alpha" }],
+    });
+    const file = path.join(project.root, SETTINGS);
+    const existing = JSON.parse(await fs.readFile(file, "utf8"));
+    existing.hooks = { edited: true };
+    await fs.writeFile(file, JSON.stringify(existing, null, 2), "utf8");
+
+    const result = await apply(project.root, {
+      mergeKeys: [{ path: SETTINGS, key: "hooks", value: { updated: true }, layer: "alpha" }],
+    });
+
+    const refusal = result.refusals.find((r) => r.path === SETTINGS);
+    expect(refusal?.code).toBe("MERGEKEY_MODIFIED");
+    expect(refusal?.message).toContain("nori-skillsets");
   });
 });

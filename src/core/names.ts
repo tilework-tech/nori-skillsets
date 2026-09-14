@@ -16,7 +16,7 @@ const MAX_LENGTH = 128;
 const RESERVED = new Map([
   [
     "nori",
-    "it names the built-in layer that carries nori's own meta-skill, so a skillset called that " +
+    "it names the built-in layer that carries nori-skillsets' own meta-skill, so a skillset called that " +
       "could never be layered into a project",
   ],
 ]);
@@ -46,7 +46,7 @@ export const validateUnitName = (name: string): Array<string> => {
     const lower = name.toLowerCase();
     problems.push(
       RESERVED.has(lower)
-        ? `name must be lowercase, and "${lower}" is reserved by nori, so pick another name`
+        ? `name must be lowercase, and "${lower}" is reserved by nori-skillsets, so pick another name`
         : `name must be lowercase — try "${lower}"`,
     );
   }
