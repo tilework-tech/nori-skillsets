@@ -46,7 +46,7 @@ describe("round trip", () => {
     });
   });
 
-  test("creates the nori home when it does not exist yet", async () => {
+  test("creates the nori-skillsets home when it does not exist yet", async () => {
     await fs.rm(tmp.home, { recursive: true, force: true });
 
     await saveCredentials({ registrar: "https://r.example.com", token: "pat_abc" }, tmp.env);

@@ -345,8 +345,8 @@ describe("subagents", () => {
     expect(await readProject(".claude/agents/reviewer.md")).toBe("review things\n");
   });
 
-  test("are dropped and reported where the target reads a format nori cannot write", async () => {
-    // Codex takes TOML with required keys nori has nowhere to get. A markdown file written into
+  test("are dropped and reported where the target reads a format nori-skillsets cannot write", async () => {
+    // Codex takes TOML with required keys nori-skillsets has nowhere to get. A markdown file written into
     // .codex/agents/ would look installed and never be read.
     const only = await layer("base", { inlinedSubagents: { reviewer: "review things\n" } });
 
@@ -393,7 +393,7 @@ describe("a layer with no instruction file", () => {
 
 describe("a unit's own nori.json", () => {
   test("does not follow it into the compiled output", async () => {
-    // It describes the unit to nori. Copying it into an agent's skills directory would put a file
+    // It describes the unit to nori-skillsets. Copying it into an agent's skills directory would put a file
     // there the agent has no use for, inside a tree the Agent Skills spec gives a fixed shape.
     const only = await layer("base", {
       skills: { quux: { version: "1.0.0", files: { "SKILL.md": "a\n" } } },
@@ -409,7 +409,7 @@ describe("a unit's own nori.json", () => {
 
 describe("the same skillset named twice in one stack", () => {
   test("is refused, because its two blocks could not both be written", async () => {
-    // `nori switch alpha alpha` is trivially typeable, and two blocks carrying one layer name in a
+    // `nori-skillsets switch alpha alpha` is trivially typeable, and two blocks carrying one layer name in a
     // file is a state the block engine refuses outright — better to say so before anything is
     // written than to have the write half report it.
     const only = await layer("base", { instructions: "text\n" });
@@ -557,7 +557,7 @@ describe("the built-in layer the CLI contributes", () => {
   });
 
   test("does not make --strict refuse a stack the user has no conflict in", async () => {
-    // --strict exists so a user can refuse to let nori choose between *their* layers. A collision
+    // --strict exists so a user can refuse to let nori-skillsets choose between *their* layers. A collision
     // with the built-in is always settled the same way and needs no decision, so erroring would
     // make a skillset that deliberately overrides the meta-skill uncompilable under --strict.
     const only = await layer("base", {

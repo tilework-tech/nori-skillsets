@@ -5,7 +5,7 @@ Path: @/src/testing
 ### Overview
 
 - Temporary fixture builders and CLI boundary drivers for behavior tests.
-- Fixtures isolate project output, Nori configuration, credentials, and authored Git repositories.
+- Fixtures isolate project output, nori-skillsets configuration, credentials, and authored Git repositories.
 
 ### How it fits into the larger codebase
 

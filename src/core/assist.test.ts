@@ -1,7 +1,7 @@
 /**
  * What really happens between this process and an agent it spawns.
  *
- * Every other test in this repo asserts nori's own reasoning against itself. These are the only
+ * Every other test in this repo asserts nori-skillsets' own reasoning against itself. These are the only
  * ones that cross a process boundary, and the stakes match the completion tests': a prompt built
  * out of a user's files is handed to a program named by an environment variable, so a wrong
  * quoting decision is a command execution rather than a bad answer.
@@ -167,7 +167,7 @@ describe("an answer that reaches past what was asked", () => {
   };
 
   test("cannot choose a copy that was never offered", async () => {
-    // The one thing this answer may do is choose between copies nori already read off disk. An
+    // The one thing this answer may do is choose between copies nori-skillsets already read off disk. An
     // index past the end is the shape an answer takes when it is trying to reach further.
     const outcome = await overreaching('[{"name":"alpha","keep":7}]');
 
@@ -352,7 +352,7 @@ describe("an agent that will not finish", () => {
   test("takes the programs it started down with it", async () => {
     // Node's own caveat: on Linux a child of the child survives a kill aimed at the parent, and an
     // agent spawns its own tools. A survivor keeps working inside the user's project long after
-    // nori has reported and returned.
+    // nori-skillsets has reported and returned.
     const sentinel = path.join(scratch, "GRANDCHILD-RAN");
     const command = await stub("agent", `sh -c 'sleep 1; touch ${sentinel}' &\nsleep 30`);
 

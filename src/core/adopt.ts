@@ -9,13 +9,13 @@
  * Two rules carry most of the weight:
  *
  * **Where to look is a decision, not an observation.** Spec §6.6 forbids inferring which agents are
- * in play from which directories exist, because `.claude/` existing may be nori's own prior output —
+ * in play from which directories exist, because `.claude/` existing may be nori-skillsets' own prior output —
  * "detection reads its own tail". The targets arrive already chosen, and nothing here looks
  * anywhere else.
  *
- * **What nori already owns is not adoptable.** `owned` is the set of paths the folder's compiled
- * manifest and ignore block account for. Without it, adopting a folder nori compiled into would
- * copy nori's own output into a new skillset and then compile it a second time, which is the
+ * **What nori-skillsets already owns is not adoptable.** `owned` is the set of paths the folder's compiled
+ * manifest and ignore block account for. Without it, adopting a folder nori-skillsets compiled into would
+ * copy nori-skillsets' own output into a new skillset and then compile it a second time, which is the
  * doubling §6.3 exists to prevent, reached from the other side.
  */
 
@@ -48,7 +48,7 @@ export type AdoptedCollision = {
 };
 
 export type ProjectConfig = {
-  /** The instruction prose, with nori's own managed blocks removed. */
+  /** The instruction prose, with nori-skillsets' own managed blocks removed. */
   instructions: string | undefined;
   /**
    * The project-relative instruction files whose prose was taken.
@@ -71,7 +71,7 @@ export type ReadProjectOptions = {
   root: string;
   /** The chosen targets, in the order that decides collisions. */
   targets: ReadonlyArray<AgentTarget>;
-  /** Project-relative paths nori already accounts for. */
+  /** Project-relative paths nori-skillsets already accounts for. */
   owned: ReadonlySet<string>;
 };
 
@@ -130,7 +130,7 @@ type Claimed<T> = {
 /**
  * Keeps the first target's copy of a name, reporting only a copy that actually differs.
  *
- * Byte-identical copies are the ordinary state of a folder compiled for two agents, because nori
+ * Byte-identical copies are the ordinary state of a folder compiled for two agents, because nori-skillsets
  * wrote both of them, so treating that as a conflict would put a warning on the common case.
  *
  * The key is lower-cased. Two names differing only in case cannot coexist on macOS or Windows, so
@@ -159,7 +159,7 @@ const keepFirst = <T>(
   problems.push(describe(from, held.from));
   // Names that differ only in case are not offered as a choice. Portability decided that one —
   // the two cannot coexist on macOS or Windows — so there is no preference left to express, and
-  // offering it would invite an answer nori would have to refuse.
+  // offering it would invite an answer nori-skillsets would have to refuse.
   if (held.key === key) {
     dispute?.(held, { value, from, key });
   }
@@ -183,7 +183,7 @@ const readUnitDirectories = async (
       problems,
       accept: (relative) => !owned.has(posix(dir, name, relative)),
     });
-    // Nothing left means the unit was entirely nori's own output. There is no degradation to
+    // Nothing left means the unit was entirely nori-skillsets' own output. There is no degradation to
     // report, only silence — the alternative is telling the user their compiled skill is damaged.
     if (files.length === 0) {
       continue;
@@ -227,7 +227,7 @@ const readSubagentFiles = async (
     // would then read the same subagent twice.
     if (file.relative.includes("/")) {
       problems.push(
-        `${posix(dir, file.relative)} is filed in a subdirectory, which nori has nowhere to put, ` +
+        `${posix(dir, file.relative)} is filed in a subdirectory, which nori-skillsets has nowhere to put, ` +
           "so it was not adopted",
       );
       continue;
@@ -240,7 +240,7 @@ const readSubagentFiles = async (
   return units;
 };
 
-/** How many entries sit in a directory nori has no way to read. */
+/** How many entries sit in a directory nori-skillsets has no way to read. */
 const countEntries = async (dir: string): Promise<number> =>
   fs
     .readdir(dir)
@@ -294,7 +294,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
       // Splicing nothing in is how the block engine spells "remove every managed region", and it
       // refuses rather than repairing a file whose sentinels are broken. That refusal has to
       // propagate: guessing which prose was the user's would either drop their text or adopt
-      // nori's own, and both are silent losses.
+      // nori-skillsets' own, and both are silent losses.
       const stripped = spliceBlocks(raw, [], "html", target.instructionFile);
       if (!stripped.ok) {
         problems.push(`${stripped.message}, so its instructions were not adopted`);
@@ -346,7 +346,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
 
     if (target.subagentsDir !== null) {
       const dir = target.subagentsDir;
-      // Codex reads TOML with required keys nori has nowhere to get, which is the same wall the
+      // Codex reads TOML with required keys nori-skillsets has nowhere to get, which is the same wall the
       // forward direction hits when it declines to write them. Reporting the count is what keeps
       // that a stated gap rather than a silent one.
       if (target.subagentFormat !== "markdown") {
@@ -355,7 +355,7 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
           reportedDirs.add(dir);
           problems.push(
             `${dir} holds ${count} ${target.subagentFormat} subagent${count === 1 ? "" : "s"}, ` +
-              "which nori cannot read, so they were not adopted",
+              "which nori-skillsets cannot read, so they were not adopted",
           );
         }
       } else {

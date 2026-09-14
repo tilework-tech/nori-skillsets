@@ -89,12 +89,12 @@ Status reads project state and output only. It does not fetch, compile, or write
 includes ordered layers, repository, modes, applied versions, agent targets, and drift. The path
 filter reports existence and file/block owners for that path. Drift is a successful result.
 
-Nori checks output paths and existing symlink ancestors before writing or removing content. Paths
+nori-skillsets checks output paths and existing symlink ancestors before writing or removing content. Paths
 that escape the project are refused with `PATH_ESCAPES_PROJECT`; unrelated safe paths can still
 succeed. Ownership state that resolves outside the project is rejected. Init checks its capture
 paths before reading agent configuration.
 
-Nori removes only recorded owned output. User prose in shared instruction files, unrelated files,
+nori-skillsets removes only recorded owned output. User prose in shared instruction files, unrelated files,
 and user-owned JSON keys are preserved. Edited output is refused or kept according to its existing
 ownership. Writes have per-path outcomes, not a transaction over the whole project. Check `refusals`
 and `kept` in JSON output. Refusals are reported with exit code 0; command failures use 1 and usage
@@ -160,7 +160,7 @@ also validates every selected release.
 
 `sks init captured --project /path/to/project` writes captured source to
 `skillsets/captured` in the selected checkout, then applies it locally while preserving existing
-layers. An existing destination is refused. Nori's own output is excluded from adoption, conflicting
+layers. An existing destination is refused. nori-skillsets' own output is excluded from adoption, conflicting
 agent content is reported, and original instruction prose is restored if compilation cannot put it
 back. Init creates no commit, tag, or push. If there is nothing to capture, author the repository
 files described above. Optional `--assist [engine]` asks an installed agent to help with adoption.
@@ -175,7 +175,7 @@ sks config logout
 
 Login also retains email/password and Google SSO options; see `config login --help`. Clone uses
 authenticated `GET /api/setup` discovery. For the registrar's own Git endpoint it installs a
-repository credential helper, so ordinary Git fetch, pull, and push read the same Nori credential
+repository credential helper, so ordinary Git fetch, pull, and push read the same nori-skillsets credential
 store. The helper is restricted to the endpoint's protocol, host, port, and repository path. Tokens
 are not stored in remote URLs or Git configuration. Authenticated redirects are refused. GitHub
 and other hosts use their ordinary Git/SSH credentials.

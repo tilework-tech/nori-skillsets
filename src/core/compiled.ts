@@ -27,7 +27,7 @@ const layerSchema = z.strictObject({
 });
 
 /**
- * One path nori wrote, and the digest of what it wrote there.
+ * One path nori-skillsets wrote, and the digest of what it wrote there.
  *
  * `block` names the layer whose managed block this record covers, which is what makes drift
  * detection per-layer inside a shared file rather than per-file. `style` is carried because
@@ -130,7 +130,7 @@ const declaredVersion = (value: unknown): number | undefined => {
  * The version is checked before the shape is, because a manifest from a newer client will usually
  * also fail this version's schema — and reporting that as corruption sends the reader to delete a
  * file when the remedy is to upgrade. A file that cannot be understood is left exactly as it is;
- * quietly replacing it with an empty one would make nori forget every file it had claimed and then
+ * quietly replacing it with an empty one would make nori-skillsets forget every file it had claimed and then
  * refuse to touch any of them.
  */
 export const loadCompiledManifest = async (root: string): Promise<CompiledManifestLoad> => {
@@ -160,7 +160,7 @@ export const loadCompiledManifest = async (root: string): Promise<CompiledManife
       status: "failed",
       code: "MANIFEST_TOO_NEW",
       message:
-        `${file} was written by a newer nori: it declares manifestVersion ${version}, and this ` +
+        `${file} was written by a newer nori-skillsets: it declares manifestVersion ${version}, and this ` +
         `version understands ${COMPILED_MANIFEST_VERSION}. Upgrade nori-skillsets to read it`,
     };
   }
@@ -181,7 +181,7 @@ export const loadCompiledManifest = async (root: string): Promise<CompiledManife
  * Replaces the manifest, and makes the state directory ignore itself.
  *
  * The `.gitignore` is written with an exclusive create rather than a plain write, so the user can
- * add their own lines to it and keep them. Ignoring nori's state from inside its own directory is
+ * add their own lines to it and keep them. Ignoring nori-skillsets' state from inside its own directory is
  * what pytest, mypy, husky and Next.js all do; appending to the user's root `.gitignore` instead is
  * the thing there is a standing complaint thread about — and the compiled output still needs a
  * block in that file, which is a separate decision belonging to whoever computes it.

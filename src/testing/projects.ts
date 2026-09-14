@@ -4,9 +4,9 @@ import path from "node:path";
 /**
  * Agent configuration to put in a project directory, as a human would have written it.
  *
- * The counterpart to `writeSkillset`: that one builds what nori reads from its cache, this one
- * builds what nori reads from somebody's repository. Written directly rather than by compiling a
- * skillset, because the whole point of the material under test is that nori did not produce it.
+ * The counterpart to `writeSkillset`: that one builds what nori-skillsets reads from its cache, this one
+ * builds what nori-skillsets reads from somebody's repository. Written directly rather than by compiling a
+ * skillset, because the whole point of the material under test is that nori-skillsets did not produce it.
  */
 export type ProjectSpec = Record<string, string>;
 

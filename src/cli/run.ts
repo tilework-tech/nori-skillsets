@@ -126,7 +126,7 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
     .description("Clone a backing Git repository; omit source to discover the configured registrar")
     .argument("[source]", "Git URL/path, or destination when --registrar is supplied")
     .argument("[destination]", "new checkout directory")
-    .option("--registrar <url>", "discover a repository using stored Nori credentials")
+    .option("--registrar <url>", "discover a repository using stored nori-skillsets credentials")
     .option("--json", "emit machine-readable JSON on stdout")
     .addHelpText("after", `\nSource: ${sourceFile("commands/clone")}`)
     .action(
@@ -707,7 +707,7 @@ const explainOutcome = (result: ExplainResult): Outcome => {
       data: { path: result.path, exists: result.exists, owners: [] },
       notes: [
         result.exists
-          ? `${result.path} is here, but no layer compiled it; nori will not touch it`
+          ? `${result.path} is here, but no layer compiled it; nori-skillsets will not touch it`
           : `${result.path} is not here, and no layer compiled it`,
       ],
     };

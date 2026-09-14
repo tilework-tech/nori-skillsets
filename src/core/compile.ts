@@ -199,7 +199,7 @@ const gapReason = (target: AgentTarget, capability: AgentCapability): string | u
   if (capability === "subagents" && target.subagentFormat !== "markdown") {
     return (
       `${target.displayName} reads ${String(target.subagentFormat)} subagents, ` +
-      "which nori cannot write"
+      "which nori-skillsets cannot write"
     );
   }
   return undefined;
@@ -255,7 +255,7 @@ const sharedVariables = (
 type PendingFile = {
   path: string;
   layer: string;
-  /** Whether this came from the layer nori contributes itself, which has no cache entry. */
+  /** Whether this came from the layer nori-skillsets contributes itself, which has no cache entry. */
   builtin: boolean;
   source: string;
   agents: Set<AgentName>;
@@ -304,7 +304,7 @@ export const compile = (args: CompileArgs): CompileResult => {
   const commands = selectCommands(stack, collisions);
 
   // A collision with the built-in is exempt from `--strict`, which exists so a user can refuse to
-  // let nori choose between layers *they* assembled. This one is always settled the same way and
+  // let nori-skillsets choose between layers *they* assembled. This one is always settled the same way and
   // needs no decision from anybody, so failing here would make a skillset that deliberately
   // overrides the meta-skill impossible to compile at all under `--strict`.
   const chosen = collisions.filter(
@@ -507,13 +507,13 @@ export const compile = (args: CompileArgs): CompileResult => {
         layer: layer.name,
         // The sentinel already names the layer, so the version is the only thing a reader cannot
         // otherwise get without opening the manifest.
-        body: `<!-- nori: ${layer.name}@${layer.manifest.version} -->\n${expanded.text}`,
+        body: `<!-- nori-skillsets: ${layer.name}@${layer.manifest.version} -->\n${expanded.text}`,
       });
     }
   }
 
-  // Spec §6.3: nori ignores what it owns outright, and never a file it merely holds a block in —
-  // ignoring CLAUDE.md because nori writes part of it would take the user's own text out of their
+  // Spec §6.3: nori-skillsets ignores what it owns outright, and never a file it merely holds a block in —
+  // ignoring CLAUDE.md because nori-skillsets writes part of it would take the user's own text out of their
   // repository. `.nori/` is absent too: it already ignores itself from the inside.
   if (files.length > 0) {
     if (args.inGitWorkTree === true) {

@@ -109,7 +109,7 @@ const unitDirectories = async (dir: string): Promise<Array<string>> => {
 /**
  * Every file a unit ships, as paths relative to the unit directory.
  *
- * `nori.json` is left behind: it describes the unit to nori, and copying it into an agent's skills
+ * `nori.json` is left behind: it describes the unit to nori-skillsets, and copying it into an agent's skills
  * directory would put a file there that the agent has no use for.
  */
 const unitFiles = async (

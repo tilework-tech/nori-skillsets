@@ -78,7 +78,7 @@ describe("the compiled manifest", () => {
     expect(load.manifest).toEqual(SAMPLE);
   });
 
-  test("keeps a field a newer nori added, so it is not lost by a read and a write", async () => {
+  test("keeps a field a newer nori-skillsets added, so it is not lost by a read and a write", async () => {
     // Two clients sharing a folder is ordinary — a newer CLI in one shell, an older one in another.
     // Stripping what it does not recognise makes the older client silently destructive.
     await seedManifest(project, JSON.stringify({ ...SAMPLE, projectRequires: ["org-baseline"] }));
@@ -167,7 +167,7 @@ describe("the compiled manifest", () => {
     });
   });
 
-  describe("keeping nori's own state out of the user's repository", () => {
+  describe("keeping nori-skillsets' own state out of the user's repository", () => {
     test("ignores itself instead of asking the user to ignore it", async () => {
       await saveCompiledManifest(project.root, SAMPLE);
 

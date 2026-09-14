@@ -2,7 +2,7 @@ import { resolveCredentials } from "./credentials.js";
 
 export type CredentialScope = { registrar: string; url: string };
 
-/** Only the registrar's built-in Git endpoint accepts Nori API keys. */
+/** Only the registrar's built-in Git endpoint accepts nori-skillsets API keys. */
 export const registrarGitUrl = (registrar: string): string => {
   const base = new URL(registrar);
   if (

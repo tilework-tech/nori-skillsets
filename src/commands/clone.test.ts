@@ -92,7 +92,7 @@ const registrarServer = async () => {
       ? Buffer.from(authorization.slice(6), "base64").toString()
       : "";
     if (!decoded.endsWith(`:${token}`)) {
-      res.writeHead(401, { "www-authenticate": 'Basic realm="Nori"' }).end();
+      res.writeHead(401, { "www-authenticate": 'Basic realm="nori-skillsets"' }).end();
       return;
     }
     if (behavior.redirectGit) {
@@ -242,7 +242,7 @@ describe("registrar authenticated Git transport", () => {
     await expect(git(destination, "fetch", "origin")).rejects.toThrow();
   }, 30_000);
 
-  test("a changed origin cannot receive Nori credentials", async () => {
+  test("a changed origin cannot receive nori-skillsets credentials", async () => {
     const fixture = await registrarServer();
     const received: string[] = [];
     const other = await serve((req, res) => {

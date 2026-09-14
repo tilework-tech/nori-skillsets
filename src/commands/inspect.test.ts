@@ -215,7 +215,7 @@ describe("compiled output that is no longer there", () => {
 });
 
 describe("things in the way of the next compile", () => {
-  test("a managed block nori has no record of is reported without an owner", async () => {
+  test("a managed block nori-skillsets has no record of is reported without an owner", async () => {
     // The manifest is gitignored and CLAUDE.md is not, so a colleague cloning the repository has
     // every block and no claim for any of them. This is the state that must never read as clean.
     await compileInto("alpha");
@@ -281,8 +281,8 @@ describe("what status leaves out", () => {
   });
 });
 
-describe("the block nori puts in .gitignore", () => {
-  test("is reported like any other thing nori wrote, despite its different comment style", async () => {
+describe("the block nori-skillsets puts in .gitignore", () => {
+  test("is reported like any other thing nori-skillsets wrote, despite its different comment style", async () => {
     // `.gitignore` takes `#` sentinels where an instruction file takes HTML comments, and a reader
     // that assumed one style would report a healthy block as missing.
     await fs.mkdir(projectPath(".git"));
@@ -346,7 +346,7 @@ describe("asking which layer owns a file", () => {
     expect(result.owners[0]?.state).toBe("edited");
   });
 
-  test("tells a file nori did not write apart from one that is not there", async () => {
+  test("tells a file nori-skillsets did not write apart from one that is not there", async () => {
     // `dpkg -S` gives the same message and the same exit status for both, so a caller deciding
     // whether it may create the file cannot use the answer.
     await compileInto("alpha");
@@ -389,7 +389,7 @@ describe("asking which layer owns a file", () => {
   });
 });
 
-describe("accounting for the meta-skill nori itself contributes", () => {
+describe("accounting for the meta-skill nori-skillsets itself contributes", () => {
   const META = ".claude/skills/nori-skillsets/SKILL.md";
 
   test("status accounts for it the way it accounts for a skill a layer supplied", async () => {

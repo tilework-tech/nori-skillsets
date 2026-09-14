@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Root for all nori state.
+ * Root for all nori-skillsets state.
  *
  * `env` is a parameter rather than a global read so tests can point it at a temp directory without
  * mutating `process.env`, which parallel test workers share.
@@ -32,7 +32,7 @@ export const credentialsPath = (env: NodeJS.ProcessEnv = process.env): string =>
   path.join(noriHome(env), "credentials.json");
 
 /**
- * Where nori keeps its own state inside a project it has compiled into.
+ * Where nori-skillsets keeps its own state inside a project it has compiled into.
  *
  * Deliberately takes the project root rather than an env, and is therefore not redirectable by
  * `NORI_HOME`: this state has to travel with the folder. A global table keyed on the absolute path

@@ -1,5 +1,5 @@
 /**
- * How nori decides whether what is on disk is still what nori wrote.
+ * How nori-skillsets decides whether what is on disk is still what nori-skillsets wrote.
  *
  * Spec §6.4's drift check has two readers — the writer, which refuses to clobber an edited file,
  * and the inspection verbs, which report the same thing without touching anything. Two modules

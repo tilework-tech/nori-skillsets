@@ -225,7 +225,7 @@ const interactiveLogin = async (
 
   const prompts = await import("@clack/prompts");
 
-  prompts.intro("Login to Nori Skillsets");
+  prompts.intro("Login to nori-skillsets");
 
   const registrar =
     options.registrar ??
