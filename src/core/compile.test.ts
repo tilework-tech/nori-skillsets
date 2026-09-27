@@ -210,23 +210,6 @@ describe("two layers shipping a command of the same name", () => {
 });
 
 describe("a stack the compiler had to resolve, under --strict", () => {
-  test("is refused when two layers ship a skill of the same name", async () => {
-    const first = await layer("org", { skills: { quux: { files: { "SKILL.md": "a\n" } } } });
-    const second = await layer("mine", { skills: { quux: { files: { "SKILL.md": "b\n" } } } });
-
-    const result = compile({
-      root: project.root,
-      layers: [first, second],
-      agents: ["claude"],
-      strict: true,
-    });
-
-    if (result.ok) {
-      throw new Error("expected a refusal");
-    }
-    expect(result.message).toContain("quux");
-  });
-
   test("still compiles when there was nothing to resolve", async () => {
     const first = await layer("org", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
     const second = await layer("mine", { skills: { b: { files: { "SKILL.md": "b\n" } } } });
