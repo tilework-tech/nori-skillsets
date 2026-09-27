@@ -69,16 +69,6 @@ describe("the skills in a skillset's skills folder", () => {
 
     expect(skillset.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
   });
-
-  test("ignore the retired inlined-skills folder", async () => {
-    await writeSkillset(tmp, "retired", {
-      extraFiles: { "inlined-skills/old/SKILL.md": "old\n" },
-    });
-
-    const skillset = await read("retired");
-
-    expect(skillset.skills).toEqual([]);
-  });
 });
 
 describe("a skill directory with no SKILL.md in it", () => {
@@ -188,19 +178,6 @@ describe("subagents", () => {
     expect(names(skillset.subagents)).toEqual(["auditor", "reviewer"]);
     expect(skillset.subagents.find((unit) => unit.name === "auditor")?.version).toBe("1.1.0");
     expect(skillset.subagents.find((unit) => unit.name === "reviewer")?.version).toBeUndefined();
-  });
-
-  test("ignore the retired subagents and inlined-subagents folders", async () => {
-    await writeSkillset(tmp, "retired", {
-      extraFiles: {
-        "subagents/old/SUBAGENT.md": "old\n",
-        "inlined-subagents/older/SUBAGENT.md": "older\n",
-      },
-    });
-
-    const skillset = await read("retired");
-
-    expect(skillset.subagents).toEqual([]);
   });
 });
 

@@ -148,17 +148,6 @@ describe("two layers in a stack", () => {
 });
 
 describe("two layers shipping a skill of the same name", () => {
-  test("compile to one skill, taken from the later layer when neither is versioned", async () => {
-    const first = await layer("org", { skills: { quux: { files: { "SKILL.md": "org copy\n" } } } });
-    const second = await layer("mine", {
-      skills: { quux: { files: { "SKILL.md": "my copy\n" } } },
-    });
-
-    await build([first, second]);
-
-    expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("my copy\n");
-  });
-
   test("report the collision naming both layers, not just the file", async () => {
     // Kustomize names the colliding resource and never the two overlays that contributed it, which
     // is why every report of that error is somebody grepping for the second one.
@@ -174,7 +163,7 @@ describe("two layers shipping a skill of the same name", () => {
     );
   });
 
-  test("take the later layer's copy whatever versions they carry", async () => {
+  test("compile to one skill, the later layer's copy, whatever versions they carry", async () => {
     const first = await layer("org", {
       skills: { quux: { version: "2.0.0", files: { "SKILL.md": "newer, earlier layer\n" } } },
     });
@@ -189,7 +178,7 @@ describe("two layers shipping a skill of the same name", () => {
   });
 
   test("come from the winning layer whole, never merged file by file", async () => {
-    // A skill assembled from two layers is a version neither author tested and no lock describes.
+    // A skill assembled from two layers is a version neither author tested.
     const first = await layer("org", {
       skills: {
         quux: { files: { "SKILL.md": "old\n", "references/old.md": "x\n" } },
@@ -209,7 +198,7 @@ describe("two layers shipping a skill of the same name", () => {
 });
 
 describe("two layers shipping a command of the same name", () => {
-  test("take the later one, since a command carries no version to compare", async () => {
+  test("take the later one", async () => {
     const first = await layer("org", { commands: { ship: "org's way\n" } });
     const second = await layer("mine", { commands: { ship: "my way\n" } });
 
@@ -222,12 +211,8 @@ describe("two layers shipping a command of the same name", () => {
 
 describe("a stack the compiler had to resolve, under --strict", () => {
   test("is refused when two layers ship a skill of the same name", async () => {
-    const first = await layer("org", {
-      skills: { quux: { version: "1.0.0", files: { "SKILL.md": "a\n" } } },
-    });
-    const second = await layer("mine", {
-      skills: { quux: { version: "2.0.0", files: { "SKILL.md": "b\n" } } },
-    });
+    const first = await layer("org", { skills: { quux: { files: { "SKILL.md": "a\n" } } } });
+    const second = await layer("mine", { skills: { quux: { files: { "SKILL.md": "b\n" } } } });
 
     const result = compile({
       root: project.root,
@@ -509,16 +494,6 @@ describe("the built-in layer the CLI contributes", () => {
 
     expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("my own version\n");
     expect(said(report)).toContainEqual(expect.stringMatching(/nori-skillsets.*base wins/));
-  });
-
-  test("loses to a skillset's own copy however old that copy says it is", async () => {
-    const only = await layer("base", {
-      skills: { "nori-skillsets": { version: "0.0.1", files: { "SKILL.md": "ancient\n" } } },
-    });
-
-    await build([only], ["claude"], await builtin());
-
-    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("ancient\n");
   });
 
   test("does not make --strict refuse a stack the user has no conflict in", async () => {

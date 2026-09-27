@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { makeGitRepository, releaseGitUnit, type GitRepository } from "../testing/gitRepository.js";
+import {
+  makeGitRepository,
+  releaseGitUnit,
+  tagRelease,
+  type GitRepository,
+} from "../testing/gitRepository.js";
 import { projectSnapshot, writeProjectFiles } from "../testing/projects.js";
 import { runCli } from "../testing/runCli.js";
 import { writeSkillset } from "../testing/skillsets.js";
@@ -148,10 +153,9 @@ describe("repository-backed project workflows", () => {
     await publish("alpha");
     await select();
     await succeed(["layer", "alpha"]);
-    await publish("alpha", "2.0.0");
     await repo.write("skillsets/alpha/nori.json", "{broken");
     await repo.commit();
-    await repo.git("tag", "-f", "skillsets/alpha@2.0.0");
+    await tagRelease(repo, "skillsets/alpha", "2.0.0");
     const before = await projectSnapshot(project.root);
     const result = await invoke(["layer"]);
     expect(result.exitCode).toBe(1);

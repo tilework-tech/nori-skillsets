@@ -68,6 +68,42 @@ describe("published Git sources", () => {
     expect(layer?.subagents.map((unit) => unit.name)).toEqual(["auditor"]);
   });
 
+  test("contacts the repository twice for a release: one tag listing and one fetch", async () => {
+    await releaseGitUnit(repo, "skillsets/team", "1.0.0");
+    await releaseGitUnit(repo, "skillsets/team", "2.0.0");
+    const trace = path.join(repo.root, "..", `${path.basename(repo.root)}-trace.json`);
+    try {
+      await prepareSources(
+        { repository: repo.root, names: ["team"] },
+        { ...repo.env, GIT_TRACE2_EVENT: trace },
+      );
+      const events = (await fs.readFile(trace, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { event: string; name?: string; hierarchy?: string });
+      // Every conversation with the repository is served by one upload-pack on its side.
+      expect(
+        events
+          .filter((event) => event.event === "cmd_name" && event.name === "upload-pack")
+          .map((event) => event.hierarchy),
+      ).toEqual(["ls-remote/upload-pack", "fetch/upload-pack"]);
+    } finally {
+      await fs.rm(trace, { force: true });
+    }
+  });
+
+  test("fetches the release without the history behind it", async () => {
+    // The first draft's blob is deleted from the repository, so any fetch that walked history
+    // past the release commit would fail on it.
+    await writeGitUnit(repo, "skillsets/team", "1.0.0", { contents: "first draft" });
+    await repo.commit();
+    const draft = await repo.git("rev-parse", "HEAD:skillsets/team/AGENTS.md");
+    await releaseGitUnit(repo, "skillsets/team", "1.0.0", { contents: "released" });
+    await fs.rm(path.join(repo.root, ".git", "objects", draft.slice(0, 2), draft.slice(2)));
+
+    expect((await published()).layers[0]?.instructions).toBe("released");
+  });
+
   test("reads only the release, not what main holds now", async () => {
     await releaseGitUnit(repo, "skillsets/team", "1.0.0", { contents: "released" });
     await repo.write("skillsets/team/AGENTS.md", "committed later");

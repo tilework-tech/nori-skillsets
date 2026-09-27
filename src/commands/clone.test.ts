@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { saveCredentials } from "../core/credentials.js";
-import { tagRelease, type GitRepository } from "../testing/gitRepository.js";
+import { tagRelease } from "../testing/gitRepository.js";
 import { runCli } from "../testing/runCli.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 
@@ -253,11 +253,7 @@ describe("registrar authenticated Git transport", () => {
     await fs.writeFile(path.join(source, "skillsets/team/AGENTS.md"), "released over HTTP\n");
     await git(source, "add", ".");
     await git(source, "commit", "-m", "Team");
-    await tagRelease(
-      { root: source, env, git: (...args: string[]) => git(source, ...args) } as GitRepository,
-      "skillsets/team",
-      "1.0.0",
-    );
+    await tagRelease({ root: source, env }, "skillsets/team", "1.0.0");
     await git(source, "push", fixture.bare, "main", "refs/tags/*:refs/tags/*");
     const project = path.join(tmp.home, "project");
     await fs.mkdir(project);

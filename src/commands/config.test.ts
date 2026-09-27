@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -442,7 +443,7 @@ describe("the repository setting", () => {
   test("stores a checkout path as an absolute path", async () => {
     await configSet({ key: "repository", values: ["relative/checkout"] }, tmp.env);
     expect(entryOf(await configGet("repository", tmp.env)).value).toEqual([
-      `${process.cwd()}/relative/checkout`,
+      path.resolve("relative/checkout"),
     ]);
   });
 });

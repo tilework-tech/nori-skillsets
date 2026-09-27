@@ -194,11 +194,12 @@ describe("adopting with a repository given as a Git URL", () => {
       { key: "repository", values: ["https://registrar.example/git/repository.git"] },
       tmp.env,
     );
+    const before = await projectSnapshot(project.root);
 
     const result = await refused("adopted");
 
     expect(result.message).toMatch(/checkout/);
-    expect(await read("CLAUDE.md")).toBe("Always run the tests.\n");
+    expect(await projectSnapshot(project.root)).toEqual(before);
     // A URL read as a path would land relative to wherever the command ran.
     await expect(fs.access(path.resolve("https:"))).rejects.toThrow();
   });

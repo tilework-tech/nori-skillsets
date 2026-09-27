@@ -80,7 +80,7 @@ export const writeGitUnit = async (
  * or `agents/` folder.
  */
 export const tagRelease = async (
-  repo: GitRepository,
+  repo: Pick<GitRepository, "root" | "env">,
   unit: string,
   version: string,
   copies: ReadonlyArray<string> = [],
