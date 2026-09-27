@@ -95,10 +95,36 @@ const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
   const found = new Map<string, { dir: SharedDir; name: string }>();
   for (const relative of files.keys()) {
     const [dir, name, rest] = relative.split("/");
-    if ((dir === "skills" || dir === "agents") && name !== undefined && rest !== undefined)
+    if (
+      (dir === "skills" || dir === "agents") &&
+      name !== undefined &&
+      validSegment(name) &&
+      rest !== undefined
+    )
       found.set(`${dir}/${name}`, { dir, name });
   }
   return [...found.values()];
+};
+
+/**
+ * Checks every unit in a skillset folder that carries a manifest — a shared unit copied in — against
+ * the folder it sits in. A release read and a local preview apply the same check.
+ */
+const checkCopiedUnits = (files: Files, label: string): void => {
+  for (const { dir, name } of unitFolders(files)) {
+    const copy = within(files, `${dir}/${name}/`);
+    if (!copy.has("nori.json")) continue;
+    try {
+      manifestOf(`${dir}/${name}`, copy);
+    } catch (error) {
+      throw new Error(
+        `${label} carries ${dir}/${name} with a manifest that does not match it: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error },
+      );
+    }
+  }
 };
 
 /** A single batch reads all blobs for a unit, preserving binary bytes for diagnostics. */
@@ -200,16 +226,53 @@ const checkoutRoot = async (repository: string, env: NodeJS.ProcessEnv): Promise
  * Where releases are read from: a Git URL as given, or a checkout's `origin` remote (else its
  * first remote). A checkout without remotes is its own repository.
  */
-const remoteOf = async (repository: string, env: NodeJS.ProcessEnv): Promise<string> => {
-  if (isGitUrl(repository)) return repository;
+const remoteOf = async (
+  repository: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ url: string; config: string[] }> => {
+  if (isGitUrl(repository)) return { url: repository, config: [] };
   const root = await checkoutRoot(repository, env);
   const git = gitIn(root, env);
   const remotes = (await git("remote")).split("\n").filter(Boolean);
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
-  if (remote === undefined) return root;
+  if (remote === undefined) return { url: root, config: [] };
   const url = await git("remote", "get-url", remote);
-  return isGitUrl(url) ? url : path.resolve(root, url);
+  return {
+    url: isGitUrl(url) ? url : path.resolve(root, url),
+    config: await transportConfig(git),
+  };
 };
+
+/**
+ * The checkout's own settings for reaching its remote — HTTP headers and proxies, credential
+ * helpers, SSH commands — so a read from a scratch repository authenticates as the checkout would.
+ */
+const transportConfig = async (git: ReturnType<typeof gitIn>): Promise<string[]> => {
+  const listed = await git(
+    "config",
+    "--local",
+    "--null",
+    "--get-regexp",
+    "^(http\\..*|credential\\..*|core\\.sshcommand|ssh\\..*)$",
+  ).catch((error: { code?: number }) => {
+    // Exit status 1 means nothing matched.
+    if (error.code === 1) return "";
+    throw error;
+  });
+  return listed
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => {
+      const newline = entry.indexOf("\n");
+      return newline < 0 ? entry : `${entry.slice(0, newline)}=${entry.slice(newline + 1)}`;
+    });
+};
+
+/** Only the transports a release can live behind; no remote helpers, no `ext::`. */
+const TRANSPORTS = [
+  "protocol.allow=never",
+  ...["file", "git", "http", "https", "ssh"].map((name) => `protocol.${name}.allow=always`),
+];
 
 /** Reads a working-tree folder, refusing symlinks anywhere on the way to or inside it. */
 const readWorkingTree = async (root: string, unit: string): Promise<Source | null> => {
@@ -273,6 +336,7 @@ const readLocal = async (root: string, unit: string): Promise<Source> => {
       }
     }
   }
+  checkCopiedUnits(files, `${unit} in ${root}`);
   return { files, problems };
 };
 
@@ -333,21 +397,7 @@ const readRelease = async (
     const bytes = contents[index];
     if (bytes !== undefined) files.set(blob.relative, bytes);
   });
-  for (const { dir, name } of unitFolders(files)) {
-    const copy = within(files, `${dir}/${name}/`);
-    if (copy.has("nori.json")) {
-      try {
-        manifestOf(`${dir}/${name}`, copy);
-      } catch (error) {
-        throw new Error(
-          `Release ${tag} carries ${dir}/${name} with a manifest that does not match it: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          { cause: error },
-        );
-      }
-    }
-  }
+  checkCopiedUnits(files, `Release ${tag}`);
   return { files, problems, commit };
 };
 
@@ -378,24 +428,57 @@ export const prepareSources = async (
       const root = await checkoutRoot(options.repository, gitEnv);
       read = (unit) => readLocal(root, unit);
     } else {
-      const remote = await remoteOf(options.repository, gitEnv);
-      const credentials = await registrarCredentialConfig(remote, env);
-      const store = path.join(scratch, "releases.git");
-      await gitIn(scratch, gitEnv)("init", "--quiet", "--bare", store);
-      const git = gitIn(store, gitEnv, credentials);
+      const { url: remote, config } = await remoteOf(options.repository, gitEnv);
+      const settings = [
+        ...TRANSPORTS,
+        ...config,
+        ...(await registrarCredentialConfig(remote, env)),
+      ];
+      const stores = new Map<string, string>();
+      /** A scratch repository in the remote's object format, for its release commits. */
+      const storeFor = async (format: "sha1" | "sha256"): Promise<string> => {
+        const existing = stores.get(format);
+        if (existing !== undefined) return existing;
+        const store = path.join(scratch, `releases-${format}.git`);
+        await gitIn(scratch, gitEnv)(
+          "init",
+          "--quiet",
+          "--bare",
+          `--object-format=${format}`,
+          store,
+        );
+        stores.set(format, store);
+        return store;
+      };
       read = async (unit) => {
-        const refs = (await git("ls-remote", "--tags", "--refs", remote, `refs/tags/${unit}@*`))
+        const listed = (
+          await gitIn(scratch, gitEnv, settings)(
+            "ls-remote",
+            "--tags",
+            "--refs",
+            "--",
+            remote,
+            `refs/tags/${unit}@*`,
+          )
+        )
           .split("\n")
-          .map((line) => line.split("\t")[1] ?? "");
-        const version = latestVersion(unit, refs);
+          .filter(Boolean)
+          .map((line) => line.split("\t"));
+        const version = latestVersion(
+          unit,
+          listed.map(([, ref]) => ref ?? ""),
+        );
         if (version === undefined)
           throw new Error(`No published release tags for ${unit}; publish it or use layer --local`);
         const tag = `${unit}@${version}`;
-        await git(
+        const object = listed.find(([, ref]) => ref === `refs/tags/${tag}`)?.[0] ?? "";
+        const store = await storeFor(object.length === 64 ? "sha256" : "sha1");
+        await gitIn(store, gitEnv, settings)(
           "fetch",
           "--quiet",
           "--depth=1",
           "--no-tags",
+          "--",
           remote,
           `+refs/tags/${tag}:refs/tags/${tag}`,
         );

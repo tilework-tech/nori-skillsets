@@ -286,6 +286,42 @@ describe("registrar authenticated Git transport", () => {
     ).not.toContain(token);
   }, 30_000);
 
+  test("layer through a checkout uses the checkout's own Git configuration", async () => {
+    // A CI checkout authenticates with a header in its own config, and holds no nori login.
+    const fixture = await registrarServer();
+    await fs.mkdir(path.join(source, "skillsets/team"), { recursive: true });
+    await fs.writeFile(
+      path.join(source, "skillsets/team/nori.json"),
+      JSON.stringify({ name: "team", version: "1.0.0", type: "skillset" }),
+    );
+    await fs.writeFile(path.join(source, "skillsets/team/AGENTS.md"), "read through CI auth\n");
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "Team");
+    await tagRelease({ root: source, env }, "skillsets/team", "1.0.0");
+    await git(source, "push", fixture.bare, "main", "refs/tags/*:refs/tags/*");
+    const header = `Authorization: Basic ${Buffer.from(`ci:${token}`).toString("base64")}`;
+    const checkout = path.join(tmp.home, "ci-checkout");
+    await git(
+      tmp.home,
+      "clone",
+      "--config",
+      `http.${fixture.behavior.cloneUrl}.extraHeader=${header}`,
+      fixture.behavior.cloneUrl,
+      checkout,
+    );
+    expect((await runCli(["config", "logout"], env, tmp.home)).exitCode).toBe(0);
+    const project = path.join(tmp.home, "ci-project");
+    await fs.mkdir(project);
+    await runCli(["config", "set", "repository", "--value", checkout], env, project);
+
+    const result = await runCli(["layer", "team", "--agent", "claude"], env, project);
+
+    expect(result.exitCode, [result.stderr, ...fixture.backendErrors].join("\n")).toBe(0);
+    expect(await fs.readFile(path.join(project, "CLAUDE.md"), "utf8")).toContain(
+      "read through CI auth",
+    );
+  }, 30_000);
+
   test("a changed origin cannot receive nori-skillsets credentials", async () => {
     const fixture = await registrarServer();
     const received: string[] = [];

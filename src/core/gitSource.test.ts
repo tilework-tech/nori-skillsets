@@ -119,6 +119,27 @@ describe("published Git sources", () => {
     await expect(published()).rejects.toThrow(/outside skillsets\/team/);
   });
 
+  test("reads a release from a SHA-256 repository", async () => {
+    const sha256 = await makeGitRepository("sha256");
+    try {
+      const release = await releaseGitUnit(sha256, "skillsets/team", "1.0.0", {
+        contents: "from sha-256",
+      });
+      const result = await published(`file://${sha256.root}`);
+      expect(result.layers[0]?.instructions).toBe("from sha-256");
+      expect(result.identities[0]?.sha).toBe(release);
+    } finally {
+      await sha256.cleanup();
+    }
+  });
+
+  test("ignores a folder name no unit can have", async () => {
+    await repo.write("skillsets/team/skills/.draft/nori.json", "{}");
+    await repo.write("skillsets/team/skills/.draft/SKILL.md", "draft");
+    await releaseGitUnit(repo, "skillsets/team");
+    expect((await published()).layers[0]?.skills).toEqual([]);
+  });
+
   test("refuses a copied unit whose manifest names another unit", async () => {
     await writeGitUnit(repo, "skills/review");
     await repo.write(
@@ -161,6 +182,27 @@ describe("published Git sources", () => {
     await repo.commit();
     await tagRelease(repo, "skillsets/team", "1.0.0");
     await expect(published()).rejects.toThrow(/scripts.*skill/i);
+  });
+});
+
+describe("repository values that are not repositories", () => {
+  test("never hands a value that looks like an option to Git", async () => {
+    const marker = path.join(repo.root, "..", `${path.basename(repo.root)}-ran`);
+    await expect(
+      prepareSources(
+        { repository: "--upload-pack=touch $NORI_MARKER;false :x", names: ["team"] },
+        { ...repo.env, NORI_MARKER: marker },
+      ),
+    ).rejects.toThrow();
+    await expect(fs.access(marker)).rejects.toThrow();
+  });
+
+  test("refuses a remote helper transport", async () => {
+    const marker = path.join(repo.root, "..", `${path.basename(repo.root)}-helper-ran`);
+    await expect(
+      prepareSources({ repository: `ext::sh -c touch% ${marker}`, names: ["team"] }, repo.env),
+    ).rejects.toThrow();
+    await expect(fs.access(marker)).rejects.toThrow();
   });
 });
 
@@ -259,6 +301,16 @@ describe("local source preview and safety", () => {
     expect(layer?.problems.join("\n")).toMatch(
       /skillsets\/team\/skills\/review.*skills\/review|skills\/review.*skillsets\/team\/skills\/review/,
     );
+  });
+
+  test("refuses a unit whose manifest does not match its folder, as a release read would", async () => {
+    await writeGitUnit(repo, "skillsets/team");
+    await repo.write("skillsets/team/skills/review/SKILL.md", "review");
+    await repo.write(
+      "skillsets/team/skills/review/nori.json",
+      JSON.stringify({ name: "other", version: "1.0.0", type: "skill" }),
+    );
+    await expect(local()).rejects.toThrow(/skills\/review/);
   });
 
   test("refuses a shared dependency the working tree does not have", async () => {

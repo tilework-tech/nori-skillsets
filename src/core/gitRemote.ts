@@ -4,10 +4,14 @@ import { fileURLToPath } from "node:url";
 import { resolveCredentials } from "./credentials.js";
 import { registrarGitUrl } from "./gitCredential.js";
 
-/** Whether a repository value names a Git URL rather than a checkout on this machine. */
+/**
+ * Whether a repository value names a Git URL rather than a checkout on this machine. A value that
+ * starts with `-` is never a URL: Git would read it as an option.
+ */
 export const isGitUrl = (value: string): boolean =>
-  /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
-  (!path.isAbsolute(value) && /^[^/\\:]+(?:@[^/\\:]+)?:/.test(value));
+  !value.startsWith("-") &&
+  (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
+    (!path.isAbsolute(value) && /^[^/\\:]+(?:@[^/\\:]+)?:/.test(value)));
 
 /** A repository value as stored: a Git URL as given, a checkout path made absolute. */
 export const repositoryLocation = (value: string, cwd: string = process.cwd()): string =>

@@ -15,7 +15,9 @@ export type GitRepository = {
   cleanup: () => Promise<void>;
 };
 
-export const makeGitRepository = async (): Promise<GitRepository> => {
+export const makeGitRepository = async (
+  objectFormat: "sha1" | "sha256" = "sha1",
+): Promise<GitRepository> => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "nori-git-test-"));
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -31,7 +33,7 @@ export const makeGitRepository = async (): Promise<GitRepository> => {
   };
   const git = async (...args: string[]): Promise<string> =>
     (await exec("git", args, { cwd: root, env })).stdout.trim();
-  await git("init", "--initial-branch=main");
+  await git("init", "--initial-branch=main", `--object-format=${objectFormat}`);
   const write = async (relative: string, contents: string): Promise<void> => {
     const target = path.join(root, relative);
     await fs.mkdir(path.dirname(target), { recursive: true });
