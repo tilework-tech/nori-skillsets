@@ -5,7 +5,7 @@ Path: @/assets
 ### Overview
 
 - Package content shipped beside compiled TypeScript.
-- The bundled skill teaches agents the supported repository editing and application workflow.
+- The bundled skill teaches agents the supported repository editing, release, and application workflow.
 
 ### How it fits into the larger codebase
 
@@ -15,7 +15,7 @@ Path: @/assets
 ### Core Implementation
 
 - Every nonempty stack includes the bundled skill unless authored content overrides its name. It receives normal target mapping and ownership protection.
-- The instructions direct agents to source checkout editing, local preview, Git release tags, and the standalone lock utility.
+- The instructions cover choosing a Git URL or checkout repository, checkout editing layout (skillset-owned `skills/` and `agents/` without manifests, shared top-level units with manifests declared under `dependencies.skills`/`dependencies.agents`), local preview, and releasing through the registrar or the standalone `nori-release` utility, which produce bundled release tags.
 
 ### Things to Know
 
