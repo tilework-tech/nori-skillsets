@@ -1,25 +1,23 @@
 /**
- * Reading a cache entry into the shape the compiler works on.
+ * Reading a skillset folder into the shape the compiler works on.
  *
- * `~/.nori/skillsets/<name>/` holds the intermediate representation: agent-neutral source whose
- * template markers are still unresolved, which is what makes one cached copy compilable for every
- * target. The tree mirrors spec §2.1's repo layout, plus the two trees §5.3's materialized
- * dependencies need:
+ * A skillset folder holds agent-neutral source whose template markers are still unresolved, which is
+ * what makes one copy compilable for every target:
  *
  * ```
- * nori.json                                  the unit's own manifest
- * AGENTS.md                                  instruction text, markers unresolved
- * inlined-skills/<skill>/SKILL.md            authored inside this skillset
- * inlined-subagents/<sub>/SUBAGENT.md
+ * nori.json                     the skillset's own manifest
+ * AGENTS.md                     instruction text, markers unresolved
+ * skills/<skill>/SKILL.md       every skill the skillset ships
+ * agents/<sub>/SUBAGENT.md      every subagent the skillset ships
  * commands/<command>.md
- * skills/<skill>/                            materialized from a dependency
- * subagents/<sub>/
+ * hooks.json
  * ```
  *
- * That choice makes §5.1's "IR → repo layout" transform, which is described nowhere, into the rule
- * "drop `skills/` and `subagents/`" — every other path is identical between the cache and the repo.
- * Telling the two apart by cross-referencing `nori.json`'s dependency keys instead would mean a
- * rename in one place silently reclassifying content in another.
+ * `skills/` and `agents/` hold all of the skillset's units alike: the ones authored as members of
+ * the skillset, and, in a release, the shared units copied in from the repository's top-level
+ * `skills/` and `agents/`. A copied unit carries its own `nori.json` recording its name and version;
+ * a member has none. Nothing else distinguishes them, so the reader does not either — it keeps only
+ * the version, when a unit records one.
  */
 
 import fs from "node:fs/promises";
@@ -32,8 +30,6 @@ import { skillsetDir, skillsetsDir } from "./paths.js";
 import { nearestMatches } from "./suggest.js";
 import { readTextTree } from "./textTree.js";
 
-export type UnitOrigin = "inlined" | "dependency";
-
 export type SkillsetFile = { relative: string; contents: string };
 
 /** A skill or subagent, with everything it ships and the version it can prove. */
@@ -41,7 +37,6 @@ export type SkillsetUnit = {
   name: string;
   /** Absent when nothing recorded one, which puts the unit at the bottom of any comparison. */
   version: string | undefined;
-  origin: UnitOrigin;
   files: Array<SkillsetFile>;
 };
 
@@ -54,10 +49,8 @@ export type Skillset = {
   skills: Array<SkillsetUnit>;
   subagents: Array<SkillsetUnit>;
   commands: Array<SkillsetFile>;
-  /** Hooks as read from `hooks.json` at the cache entry root, or absent when there are none. */
+  /** Hooks as read from `hooks.json` at the skillset folder root, or absent when there are none. */
   hooks: Record<string, unknown> | undefined;
-  /** What a layer asserts it needs, as declared, whatever happens to be materialized. */
-  floors: { skills: Record<string, string>; subagents: Record<string, string> };
   /** Everything that degraded this entry without making it unusable. */
   problems: Array<string>;
 };
@@ -119,7 +112,7 @@ const unitFiles = async (
 ): Promise<Array<SkillsetFile>> =>
   readTextTree({ dir, label, problems, accept: (relative) => relative !== MANIFEST_FILE });
 
-/** The version a materialized unit recorded for itself, if it recorded a readable one. */
+/** The version a copied-in unit recorded for itself, if it recorded a readable one. */
 const unitVersion = async (
   dir: string,
   label: string,
@@ -151,7 +144,6 @@ const readUnits = async (
   root: string,
   tree: string,
   entryFile: string,
-  origin: UnitOrigin,
   problems: Array<string>,
 ): Promise<Array<SkillsetUnit>> => {
   const dir = path.join(root, tree);
@@ -166,39 +158,10 @@ const readUnits = async (
     units.push({
       name,
       version: await unitVersion(unitDir, `${tree}/${name}`, problems),
-      origin,
       files,
     });
   }
   return units;
-};
-
-/**
- * Merges the authored units with the materialized ones.
- *
- * The authored copy wins: the author wrote one of these deliberately and merely depends on the
- * other, so it is the more specific statement of intent. There is one slot per name in the compiled
- * output either way, so the collision was always going to be reported — this reports it a step
- * earlier, where the two copies are still distinguishable.
- */
-const mergeUnits = (
-  inlined: ReadonlyArray<SkillsetUnit>,
-  materialized: ReadonlyArray<SkillsetUnit>,
-  kind: string,
-  problems: Array<string>,
-): Array<SkillsetUnit> => {
-  const byName = new Map(inlined.map((unit) => [unit.name, unit]));
-  for (const unit of materialized) {
-    if (byName.has(unit.name)) {
-      problems.push(
-        `${kind} "${unit.name}" is both authored here and materialized from a dependency; ` +
-          "the authored copy is the one that compiles",
-      );
-      continue;
-    }
-    byName.set(unit.name, unit);
-  }
-  return [...byName.values()].sort((left, right) => left.name.localeCompare(right.name));
 };
 
 const readCommands = async (
@@ -303,18 +266,8 @@ export const readSkillsetAt = async (
 
   const problems: Array<string> = [];
   const instructions = await readInstructions(dir, problems);
-  const skills = mergeUnits(
-    await readUnits(dir, "inlined-skills", "SKILL.md", "inlined", problems),
-    await readUnits(dir, "skills", "SKILL.md", "dependency", problems),
-    "skill",
-    problems,
-  );
-  const subagents = mergeUnits(
-    await readUnits(dir, "inlined-subagents", "SUBAGENT.md", "inlined", problems),
-    await readUnits(dir, "subagents", "SUBAGENT.md", "dependency", problems),
-    "subagent",
-    problems,
-  );
+  const skills = await readUnits(dir, "skills", "SKILL.md", problems);
+  const subagents = await readUnits(dir, "agents", "SUBAGENT.md", problems);
 
   const hooksRead = await readJsonFile(path.join(dir, "hooks.json"));
   let hooks: Record<string, unknown> | undefined;
@@ -335,10 +288,6 @@ export const readSkillsetAt = async (
       subagents,
       commands: await readCommands(dir, problems),
       hooks,
-      floors: {
-        skills: parsed.value.dependencies?.skills ?? {},
-        subagents: parsed.value.dependencies?.subagents ?? {},
-      },
       problems,
     },
   };

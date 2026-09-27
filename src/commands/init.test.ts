@@ -96,6 +96,15 @@ describe("adopting a folder's agent configuration", () => {
     expect(entry.skillset.commands.map((one) => one.relative)).toEqual(["ship.md"]);
   });
 
+  test("writes captured skills and subagents into the skillset's skills and agents folders", async () => {
+    await init("adopted");
+
+    expect(await sourceFile("adopted", "skills", "alpha", "SKILL.md")).toBe("# alpha\n");
+    expect(await sourceFile("adopted", "agents", "reviewer", "SUBAGENT.md")).toBe(
+      "review carefully\n",
+    );
+  });
+
   test("leaves the instruction prose in the project exactly once", async () => {
     // The prose is adopted into the skillset and compiled straight back into the same file. Copying
     // rather than moving it puts it in the file twice, which every other assertion here would miss.
@@ -178,6 +187,23 @@ describe("adopting under a name the checkout already has", () => {
   });
 });
 
+describe("adopting with a repository given as a Git URL", () => {
+  test("refuses, because captured content is written into a checkout", async () => {
+    await writeProjectFiles(project.root, { "CLAUDE.md": "Always run the tests.\n" });
+    await configSet(
+      { key: "repository", values: ["https://registrar.example/git/repository.git"] },
+      tmp.env,
+    );
+
+    const result = await refused("adopted");
+
+    expect(result.message).toMatch(/checkout/);
+    expect(await read("CLAUDE.md")).toBe("Always run the tests.\n");
+    // A URL read as a path would land relative to wherever the command ran.
+    await expect(fs.access(path.resolve("https:"))).rejects.toThrow();
+  });
+});
+
 describe("adopting for a target nobody recognises", () => {
   test("refuses before writing anything, and suggests the name it meant", async () => {
     await writeProjectFiles(project.root, { "CLAUDE.md": "Always run the tests.\n" });
@@ -223,7 +249,7 @@ describe("adoption with a removed earlier source", () => {
     await writeProjectFiles(project.root, { ".claude/skills/mine/SKILL.md": "by hand\n" });
     await init("second");
     expect(await read("CLAUDE.md")).toContain("my own rules");
-    expect(await sourceFile("second", "inlined-skills/mine/SKILL.md")).toBe("by hand\n");
+    expect(await sourceFile("second", "skills/mine/SKILL.md")).toBe("by hand\n");
   });
 });
 
@@ -240,8 +266,8 @@ describe("adopting a folder nori-skillsets has already compiled into", () => {
   test("takes the hand-written addition and not its own output", async () => {
     await init("second");
 
-    expect(await sourceFile("second", "inlined-skills/mine/SKILL.md")).toBe("written by hand\n");
-    expect(await inCache("second", "inlined-skills/theirs")).toBe(false);
+    expect(await sourceFile("second", "skills/mine/SKILL.md")).toBe("written by hand\n");
+    expect(await inCache("second", "skills/theirs")).toBe(false);
   });
 
   test("carries no instruction file when every line in one was already nori-skillsets'", async () => {
@@ -287,8 +313,8 @@ describe("compiled output nori-skillsets no longer has a manifest for", () => {
 
     await init("second");
 
-    expect(await inCache("second", "inlined-skills/mine")).toBe(true);
-    expect(await inCache("second", "inlined-skills/alpha")).toBe(false);
+    expect(await inCache("second", "skills/mine")).toBe(true);
+    expect(await inCache("second", "skills/alpha")).toBe(false);
   });
 });
 
@@ -488,9 +514,7 @@ describe("init --assist", () => {
 
     await assisted(env, { agents: ["claude", "cursor"] });
 
-    expect(await sourceFile("chosen", "inlined-skills", "alpha", "SKILL.md")).toBe(
-      "the cursor copy\n",
-    );
+    expect(await sourceFile("chosen", "skills", "alpha", "SKILL.md")).toBe("the cursor copy\n");
   });
 
   test("keeps the first copy when the agent cannot be reached to choose", async () => {
@@ -505,9 +529,7 @@ describe("init --assist", () => {
     if (!result.ok) {
       throw new Error(`expected an adoption, got ${result.code}: ${result.message}`);
     }
-    expect(await sourceFile("degraded", "inlined-skills", "alpha", "SKILL.md")).toBe(
-      "the claude copy\n",
-    );
+    expect(await sourceFile("degraded", "skills", "alpha", "SKILL.md")).toBe("the claude copy\n");
   });
 
   test("adopts exactly what a run without the flag would, when the agent cannot be reached", async () => {

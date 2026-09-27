@@ -19,7 +19,6 @@ import {
   type CompiledFileRecord,
   type CompiledLayer,
   type CompiledManifestFailureCode,
-  type CompiledSelection,
 } from "./compiled.js";
 import { hashBytes, hashText, readPath } from "./digest.js";
 import { readJsonFile } from "./fsutil.js";
@@ -52,7 +51,6 @@ export type DriftEntry = {
 export type CompiledState = {
   layers: Array<CompiledLayer>;
   agents: Array<string>;
-  selected: Record<string, CompiledSelection>;
   entries: Array<DriftEntry>;
 };
 
@@ -227,7 +225,6 @@ export const inspectCompiled = async (root: string): Promise<InspectResult> => {
     state: {
       layers: load.manifest.layers,
       agents: load.manifest.agents,
-      selected: load.manifest.selected ?? {},
       entries,
     },
   };

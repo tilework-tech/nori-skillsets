@@ -44,18 +44,6 @@ const fileSchema = z.strictObject({
 });
 
 /**
- * What one versioned unit resolved to, and which layer asked for what.
- *
- * Selection is highest-wins, and the floor that lost is recorded here because it cannot be
- * reconstructed afterwards: Go resolves the same way and reports nothing, which is why "which
- * requirement picked this version?" has been an open request against it for years.
- */
-const selectionSchema = z.looseObject({
-  version: z.string().min(1).optional(),
-  floors: z.record(z.string(), z.string()),
-});
-
-/**
  * `looseObject` at the top level, `strictObject` inside.
  *
  * Two clients sharing a folder is ordinary — a newer CLI in one shell, an older one in another —
@@ -67,7 +55,6 @@ const sourceFileSchema = z.object({ relative: z.string(), contents: z.string() }
 const sourceUnitSchema = z.object({
   name: z.string(),
   version: z.string().optional(),
-  origin: z.enum(["inlined", "dependency"]),
   files: z.array(sourceFileSchema),
 });
 const sourceShape = z.object({
@@ -79,10 +66,6 @@ const sourceShape = z.object({
   subagents: z.array(sourceUnitSchema),
   commands: z.array(sourceFileSchema),
   hooks: z.record(z.string(), z.unknown()).optional(),
-  floors: z.object({
-    skills: z.record(z.string(), z.string()),
-    subagents: z.record(z.string(), z.string()),
-  }),
   problems: z.array(z.string()),
 });
 const snapshotSchema = z.custom<Skillset>((value) => sourceShape.safeParse(value).success);
@@ -94,14 +77,11 @@ const compiledManifestSchema = z.looseObject({
   layers: z.array(layerSchema),
   agents: z.array(z.string()),
   files: z.array(fileSchema),
-  /** Optional so that a manifest written before selection existed still reads. */
-  selected: z.record(z.string(), selectionSchema).optional(),
 });
 
 export type CompiledManifest = z.infer<typeof compiledManifestSchema>;
 export type CompiledLayer = z.infer<typeof layerSchema>;
 export type CompiledFileRecord = z.infer<typeof fileSchema>;
-export type CompiledSelection = z.infer<typeof selectionSchema>;
 
 export type CompiledManifestFailureCode =
   "MANIFEST_UNREADABLE" | "MANIFEST_UNPARSEABLE" | "MANIFEST_INVALID" | "MANIFEST_TOO_NEW";

@@ -431,3 +431,18 @@ describe("configInteractive", () => {
     expect(prompterCalled).toBe(false);
   });
 });
+
+describe("the repository setting", () => {
+  test("stores a Git URL as given, so no clone is needed", async () => {
+    const url = "https://registrar.example/git/repository.git";
+    await configSet({ key: "repository", values: [url] }, tmp.env);
+    expect(entryOf(await configGet("repository", tmp.env)).value).toEqual([url]);
+  });
+
+  test("stores a checkout path as an absolute path", async () => {
+    await configSet({ key: "repository", values: ["relative/checkout"] }, tmp.env);
+    expect(entryOf(await configGet("repository", tmp.env)).value).toEqual([
+      `${process.cwd()}/relative/checkout`,
+    ]);
+  });
+});

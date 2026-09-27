@@ -42,7 +42,6 @@ export type StatusSuccess = {
   repository?: string;
   layers: CompiledState["layers"];
   agents: Array<string>;
-  selected: CompiledState["selected"];
   entries: Array<DriftEntry>;
   counts: Record<DriftState, number>;
 };
@@ -112,7 +111,6 @@ export const statusOf = async (options: { root: string }): Promise<StatusResult>
       compiled: false,
       layers: [],
       agents: [],
-      selected: {},
       entries: [],
       counts: { ...EMPTY_COUNTS },
     };
@@ -126,7 +124,6 @@ export const statusOf = async (options: { root: string }): Promise<StatusResult>
     repository: loaded.status === "ok" ? loaded.manifest.repository : undefined,
     layers: state.layers,
     agents: state.agents,
-    selected: state.selected,
     entries: state.entries,
     counts: countStates(state.entries),
   };

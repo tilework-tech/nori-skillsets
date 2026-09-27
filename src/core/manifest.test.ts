@@ -31,7 +31,7 @@ describe("parseManifest", () => {
       keywords: ["a", "b"],
       dependencies: {
         skills: { "foo-skill": "1.0.0" },
-        subagents: { "bar-subagent": "0.3.0" },
+        agents: { "bar-subagent": "0.3.0" },
       },
       scripts: ["setup.sh"],
     };
@@ -70,6 +70,12 @@ describe("parseManifest", () => {
     expect(errorFor({ ...valid, dependencies: { skil: { "foo-skill": "1.0.0" } } })).toContain(
       "skil",
     );
+  });
+
+  test("rejects the retired subagents dependency group, naming it", () => {
+    expect(
+      errorFor({ ...valid, dependencies: { subagents: { "bar-subagent": "0.3.0" } } }),
+    ).toContain("subagents");
   });
 
   test.each([

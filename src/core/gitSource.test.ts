@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   makeGitRepository,
   releaseGitUnit,
+  tagRelease,
   writeGitUnit,
   type GitRepository,
 } from "../testing/gitRepository.js";
@@ -18,7 +19,10 @@ beforeEach(async () => {
 afterEach(async () => {
   await repo.cleanup();
 });
-const published = () => prepareSources({ repository: repo.root, names: ["team"] }, repo.env);
+const published = (repository = repo.root) =>
+  prepareSources({ repository, names: ["team"] }, repo.env);
+const local = () =>
+  prepareSources({ repository: repo.root, names: ["team"], local: true }, repo.env);
 
 describe("published Git sources", () => {
   test("selects highest stable version despite newer prereleases and tag creation order", async () => {
@@ -36,223 +40,202 @@ describe("published Git sources", () => {
     expect((await published()).layers[0]?.instructions).toContain("beta.10");
   });
 
-  test("reads annotated release tags", async () => {
+  test("reads a release from a Git URL without a clone", async () => {
+    const release = await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
+      contents: "from the remote",
+    });
+    const result = await published(`file://${repo.root}`);
+    expect(result.layers[0]?.instructions).toBe("from the remote");
+    expect(result.identities[0]).toMatchObject({ version: "1.0.0", sha: release });
+  });
+
+  test("reads the skillset's own units and the shared units its release copied in", async () => {
+    await writeGitUnit(repo, "skills/review", "2.1.0", { contents: "shared review" });
+    await writeGitUnit(repo, "agents/auditor", "1.0.0", { contents: "shared auditor" });
+    await repo.write("skillsets/team/skills/own/SKILL.md", "own skill");
+    await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { review: "2.0.0" } },
+      copies: ["skills/review", "agents/auditor"],
+    });
+
+    const [layer] = (await published()).layers;
+
+    expect(layer?.skills.map((unit) => [unit.name, unit.version])).toEqual([
+      ["own", undefined],
+      ["review", "2.1.0"],
+    ]);
+    expect(layer?.skills[1]?.files).toEqual([{ relative: "SKILL.md", contents: "shared review" }]);
+    expect(layer?.subagents.map((unit) => unit.name)).toEqual(["auditor"]);
+  });
+
+  test("reads only the release, not what main holds now", async () => {
+    await releaseGitUnit(repo, "skillsets/team", "1.0.0", { contents: "released" });
+    await repo.write("skillsets/team/AGENTS.md", "committed later");
+    await repo.commit();
+    expect((await published()).layers[0]?.instructions).toBe("released");
+  });
+
+  test("refuses a release that holds files outside the skillset folder", async () => {
+    await writeGitUnit(repo, "skills/review");
     await writeGitUnit(repo, "skillsets/team");
-    const sha = await repo.commit();
-    await repo.git("tag", "-a", "skillsets/team@1.0.0", "-m", "release");
-    expect((await published()).identities[0]?.sha).toBe(sha);
+    await repo.commit();
+    await repo.git("tag", "-a", "-m", "release", "skillsets/team@1.0.0");
+    await expect(published()).rejects.toThrow(/outside skillsets\/team/);
+  });
+
+  test("refuses a copied unit whose manifest names another unit", async () => {
+    await writeGitUnit(repo, "skills/review");
+    await repo.write(
+      "skills/review/nori.json",
+      JSON.stringify({ name: "other", version: "1.0.0", type: "skill" }),
+    );
+    await releaseGitUnit(repo, "skillsets/team", "1.0.0", { copies: ["skills/review"] });
+    await expect(published()).rejects.toThrow(/skills\/review/);
   });
 
   test("does not silently fall back when the highest release is malformed", async () => {
     await releaseGitUnit(repo, "skillsets/team");
     await repo.write("skillsets/team/nori.json", "{broken");
     await repo.commit();
-    await repo.git("tag", "skillsets/team@2.0.0");
+    await tagRelease(repo, "skillsets/team", "2.0.0");
     await expect(published()).rejects.toThrow(/manifest|nori.json|invalid|parse/i);
   });
 
-  test("requires a published tag even if authored content exists", async () => {
+  test("requires a release tag even if authored content exists", async () => {
     await writeGitUnit(repo, "skillsets/team");
     await repo.commit();
-    await expect(published()).rejects.toThrow(/release|tag|published/i);
+    await expect(published()).rejects.toThrow(/layer --local/);
   });
 
-  test("keeps dependency source and supporting files at the locked historical commit", async () => {
-    await repo.write("skills/review/reference.md", "old supporting content");
-    const sha = await releaseGitUnit(repo, "skills/review");
-    await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-      dependencies: { skills: { review: "1.0.0" } },
-      resolved: { "skills/review": { version: "1.0.0", sha } },
-    });
-    await repo.write("skills/review/reference.md", "new supporting content");
-    await releaseGitUnit(repo, "skills/review", "2.0.0");
-    const source = (await published()).layers[0];
-    expect(source?.skills.find((unit) => unit.name === "review")?.files).toContainEqual({
-      relative: "reference.md",
-      contents: "old supporting content",
-    });
-    expect(source?.skills.find((unit) => unit.name === "review")?.version).toBe("1.0.0");
-  });
-
-  test("materializes a complete pinned transitive closure", async () => {
-    const base = await releaseGitUnit(repo, "skills/base");
-    const review = await releaseGitUnit(repo, "skills/review", "1.0.0", {
-      dependencies: { skills: { base: "1.0.0" } },
-      resolved: { "skills/base": { version: "1.0.0", sha: base } },
-    });
-    await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-      dependencies: { skills: { review: "1.0.0" } },
-      resolved: {
-        "skills/base": { version: "1.0.0", sha: base },
-        "skills/review": { version: "1.0.0", sha: review },
-      },
-    });
-    expect((await published()).layers[0]?.skills.map((unit) => unit.name).sort()).toEqual([
-      "base",
-      "review",
-    ]);
-  });
-
-  test.each([
-    "missing",
-    "extraneous",
-    "floor",
-    "absent-object",
-    "wrong-version",
-    "wrong-unit",
-    "incomplete-transitive",
-  ])("rejects a %s dependency lock", async (fault) => {
-    const base = await releaseGitUnit(repo, "skills/base");
-    const sha = await releaseGitUnit(
-      repo,
-      "skills/review",
-      "1.0.0",
-      fault === "incomplete-transitive"
-        ? {
-            dependencies: { skills: { base: "1.0.0" } },
-            resolved: { "skills/base": { version: "1.0.0", sha: base } },
-          }
-        : {},
-    );
-    const resolved: Record<string, { version: string; sha: string }> =
-      fault === "missing"
-        ? {}
-        : {
-            "skills/review": {
-              version: fault === "wrong-version" ? "9.0.0" : "1.0.0",
-              sha: fault === "absent-object" ? "1".repeat(40) : fault === "wrong-unit" ? base : sha,
-            },
-          };
-    if (fault === "extraneous") resolved["skills/base"] = { version: "1.0.0", sha: base };
-    await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-      dependencies: { skills: { review: fault === "floor" ? "2.0.0" : "1.0.0" } },
-      resolved,
-    });
-    await expect(published()).rejects.toThrow(
-      /lock|dependency|resolved|commit|version|closure|object|unit/i,
-    );
-  });
-
-  test.each(["missing", "malformed", "identity", "version", "format"])(
-    "rejects %s root lock",
-    async (fault) => {
-      await writeGitUnit(repo, "skillsets/team");
-      if (fault === "missing") await fs.rm(path.join(repo.root, "skillsets/team/nori.lock"));
-      else
-        await repo.write(
-          "skillsets/team/nori.lock",
-          fault === "malformed"
-            ? "["
-            : JSON.stringify({
-                lockfileVersion: fault === "format" ? 99 : 1,
-                unit: fault === "identity" ? "skillsets/other" : "skillsets/team",
-                version: fault === "version" ? "9.0.0" : "1.0.0",
-                resolved: {},
-              }),
-        );
-      await repo.commit();
-      await repo.git("tag", "skillsets/team@1.0.0");
-      await expect(published()).rejects.toThrow(/lock|version|identity|format|parse/i);
-    },
-  );
-
-  test.each([
-    { name: "wrong", type: "skillset", version: "1.0.0" },
-    { name: "team", type: "skill", version: "1.0.0" },
-    { name: "team", type: "skillset", version: "2.0.0" },
-  ])("rejects inconsistent tagged manifest %j", async (manifest) => {
+  test("rejects a published root symlink", async () => {
     await writeGitUnit(repo, "skillsets/team");
-    await repo.write("skillsets/team/nori.json", JSON.stringify(manifest));
+    await fs.rm(path.join(repo.root, "skillsets/team/AGENTS.md"));
+    await fs.symlink("../../../outside", path.join(repo.root, "skillsets/team/AGENTS.md"));
     await repo.commit();
-    await repo.git("tag", "skillsets/team@1.0.0");
-    await expect(published()).rejects.toThrow(/identity|name|type|version|manifest/i);
+    await tagRelease(repo, "skillsets/team", "1.0.0");
+    await expect(published()).rejects.toThrow(/symlink|unsafe/i);
   });
 
-  test("failed remote fetch preserves branch and authored edits instead of using stale tags", async () => {
+  test("rejects scripts on a non-skill manifest under registrar manifest rules", async () => {
+    await writeGitUnit(repo, "skillsets/team");
+    await repo.write(
+      "skillsets/team/nori.json",
+      JSON.stringify({ name: "team", type: "skillset", version: "1.0.0", scripts: ["run.sh"] }),
+    );
+    await repo.commit();
+    await tagRelease(repo, "skillsets/team", "1.0.0");
+    await expect(published()).rejects.toThrow(/scripts.*skill/i);
+  });
+});
+
+describe("the repository a checkout names", () => {
+  test("reads releases from the checkout's origin without changing the checkout", async () => {
+    const checkout = await makeGitRepository();
+    try {
+      await releaseGitUnit(repo, "skillsets/team");
+      await checkout.git("remote", "add", "origin", repo.root);
+      await checkout.git("fetch", "origin", "main");
+      await checkout.git("checkout", "-b", "editing", "origin/main");
+      await checkout.write("skillsets/team/AGENTS.md", "local author work");
+      const newer = await releaseGitUnit(repo, "skillsets/team", "2.0.0");
+
+      const result = await published(checkout.root);
+
+      expect(result.layers[0]?.instructions).toContain("team 2.0.0");
+      expect(result.identities[0]?.sha).toBe(newer);
+      expect(await checkout.git("tag", "--list")).toBe("");
+      expect(await checkout.git("branch", "--show-current")).toBe("editing");
+      expect(await fs.readFile(path.join(checkout.root, "skillsets/team/AGENTS.md"), "utf8")).toBe(
+        "local author work",
+      );
+    } finally {
+      await checkout.cleanup();
+    }
+  });
+
+  test("fails rather than reading stale local tags when the remote cannot be reached", async () => {
     await releaseGitUnit(repo, "skillsets/team");
-    await repo.git("checkout", "-b", "editing");
-    await repo.write("skillsets/team/AGENTS.md", "uncommitted edit");
     await repo.git("remote", "add", "origin", path.join(repo.root, "missing-remote"));
-    await expect(published()).rejects.toThrow(/fetch|remote|repository/i);
-    expect(await repo.git("branch", "--show-current")).toBe("editing");
-    expect(await fs.readFile(path.join(repo.root, "skillsets/team/AGENTS.md"), "utf8")).toBe(
-      "uncommitted edit",
-    );
+    await expect(published()).rejects.toThrow(/missing-remote|repository|remote/i);
   });
-});
 
-test("fetches newly published tags without changing the checkout or local edits", async () => {
-  const remote = await makeGitRepository();
-  try {
-    await releaseGitUnit(remote, "skillsets/team");
-    await repo.git("remote", "add", "origin", remote.root);
-    await repo.git("fetch", "origin", "--tags");
-    await repo.git("checkout", "-b", "editing", "origin/main");
-    await repo.write("skillsets/team/AGENTS.md", "local author work");
-    const newer = await releaseGitUnit(remote, "skillsets/team", "2.0.0");
-    const result = await published();
-    expect(result.layers[0]?.instructions).toContain("team 2.0.0");
-    expect(result.identities[0]?.sha).toBe(newer);
-    expect(await repo.git("branch", "--show-current")).toBe("editing");
-    expect(await fs.readFile(path.join(repo.root, "skillsets/team/AGENTS.md"), "utf8")).toBe(
-      "local author work",
-    );
-  } finally {
-    await remote.cleanup();
-  }
-});
-
-test("rejects a dependency SHA that has the right identity/version but differs from its release tag", async () => {
-  await releaseGitUnit(repo, "skills/review");
-  await repo.write("skills/review/SKILL.md", "unreleased same-version changes");
-  const forged = await repo.commit();
-  await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-    dependencies: { skills: { review: "1.0.0" } },
-    resolved: { "skills/review": { version: "1.0.0", sha: forged } },
+  test("uses the selected checkout despite ambient Git repository overrides", async () => {
+    const other = await makeGitRepository();
+    try {
+      await releaseGitUnit(repo, "skillsets/team", "1.0.0", { contents: "selected source" });
+      await releaseGitUnit(other, "skillsets/team", "1.0.0", { contents: "other source" });
+      const result = await prepareSources(
+        { repository: repo.root, names: ["team"] },
+        {
+          ...repo.env,
+          GIT_DIR: path.join(other.root, ".git"),
+          GIT_WORK_TREE: other.root,
+        },
+      );
+      expect(result.layers[0]?.instructions).toBe("selected source");
+    } finally {
+      await other.cleanup();
+    }
   });
-  await expect(published()).rejects.toThrow(/commit|tag|mapping|release|sha/i);
-});
-
-test("rejects a published root symlink", async () => {
-  await writeGitUnit(repo, "skillsets/team");
-  await fs.rm(path.join(repo.root, "skillsets/team/AGENTS.md"));
-  await fs.symlink("../../../outside", path.join(repo.root, "skillsets/team/AGENTS.md"));
-  await repo.commit();
-  await repo.git("tag", "skillsets/team@1.0.0");
-  await expect(published()).rejects.toThrow(/symlink|unsafe/i);
-});
-
-test("terminates a published dependency cycle and retains each pinned unit once", async () => {
-  await writeGitUnit(repo, "skills/a", "1.0.0", { dependencies: { skills: { b: "1.0.0" } } });
-  await writeGitUnit(repo, "skills/b", "1.0.0", { dependencies: { skills: { a: "1.0.0" } } });
-  const sha = await repo.commit();
-  await repo.git("tag", "skills/a@1.0.0");
-  await repo.git("tag", "skills/b@1.0.0");
-  await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-    dependencies: { skills: { a: "1.0.0" } },
-    resolved: { "skills/a": { version: "1.0.0", sha }, "skills/b": { version: "1.0.0", sha } },
-  });
-  expect((await published()).layers[0]?.skills.map((unit) => unit.name).sort()).toEqual(["a", "b"]);
 });
 
 describe("local source preview and safety", () => {
-  test("reads uncommitted root and sibling dependency content without contacting origin", async () => {
-    await writeGitUnit(repo, "skills/review", "1.0.0", { contents: "uncommitted review" });
+  test("reads uncommitted content and copies shared dependencies from the working tree", async () => {
+    await writeGitUnit(repo, "agents/auditor", "1.0.0", { contents: "uncommitted auditor" });
+    await writeGitUnit(repo, "skills/review", "1.2.0", {
+      contents: "uncommitted review",
+      dependencies: { agents: { auditor: "1.0.0" } },
+    });
     await writeGitUnit(repo, "skillsets/team", "1.0.0", {
       contents: "uncommitted root",
       dependencies: { skills: { review: "1.0.0" } },
     });
     await repo.git("remote", "add", "origin", path.join(repo.root, "unavailable"));
-    const result = await prepareSources(
-      { repository: repo.root, names: ["team"], local: true },
-      repo.env,
-    );
-    expect(result.layers[0]?.instructions).toBe("uncommitted root");
-    expect(result.layers[0]?.skills[0]?.files).toContainEqual({
+
+    const result = await local();
+
+    const [layer] = result.layers;
+    expect(layer?.instructions).toBe("uncommitted root");
+    expect(layer?.skills.map((unit) => [unit.name, unit.version])).toEqual([["review", "1.2.0"]]);
+    expect(layer?.skills[0]?.files).toContainEqual({
       relative: "SKILL.md",
       contents: "uncommitted review",
     });
+    expect(layer?.subagents.map((unit) => unit.name)).toEqual(["auditor"]);
     expect(result.identities[0]?.mode).toBe("local");
+  });
+
+  test("keeps the skillset's own unit over a shared one of the same name, and says so", async () => {
+    await writeGitUnit(repo, "agents/auditor");
+    await writeGitUnit(repo, "skills/review", "1.0.0", {
+      contents: "shared review",
+      dependencies: { agents: { auditor: "1.0.0" } },
+    });
+    await writeGitUnit(repo, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { review: "1.0.0" } },
+    });
+    await repo.write("skillsets/team/skills/review/SKILL.md", "own review");
+
+    const [layer] = (await local()).layers;
+
+    expect(layer?.skills[0]?.files).toEqual([{ relative: "SKILL.md", contents: "own review" }]);
+    expect(layer?.subagents.map((unit) => unit.name)).toEqual(["auditor"]);
+    expect(layer?.problems.join("\n")).toMatch(
+      /skillsets\/team\/skills\/review.*skills\/review|skills\/review.*skillsets\/team\/skills\/review/,
+    );
+  });
+
+  test("refuses a shared dependency the working tree does not have", async () => {
+    await writeGitUnit(repo, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { review: "1.0.0" } },
+    });
+    await expect(local()).rejects.toThrow(/skills\/review/);
+  });
+
+  test("needs a checkout rather than a Git URL", async () => {
+    await expect(
+      prepareSources({ repository: `file://${repo.root}`, names: ["team"], local: true }, repo.env),
+    ).rejects.toThrow(/checkout/i);
   });
 
   test.each(["../outside", "/tmp/outside", "team/../../outside"])(
@@ -274,9 +257,7 @@ describe("local source preview and safety", () => {
         path.join(outside.root, "secret"),
         path.join(repo.root, "skillsets/team/AGENTS.md"),
       );
-      await expect(
-        prepareSources({ repository: repo.root, names: ["team"], local: true }, repo.env),
-      ).rejects.toThrow(/symlink|outside|unsafe/i);
+      await expect(local()).rejects.toThrow(/symlink|outside|unsafe/i);
     } finally {
       await outside.cleanup();
     }
@@ -297,100 +278,21 @@ describe("local source preview and safety", () => {
         path.join(outside.root, "secret"),
         path.join(repo.root, "skillsets/team", file),
       );
-      await expect(
-        prepareSources({ repository: repo.root, names: ["team"], local: true }, repo.env),
-      ).rejects.toThrow(/symlink|outside|unsafe/i);
+      await expect(local()).rejects.toThrow(/symlink|outside|unsafe/i);
     } finally {
       await outside.cleanup();
     }
   });
 
-  test("rejects a working-tree dependency below its declared floor", async () => {
-    await writeGitUnit(repo, "skills/review");
-    await writeGitUnit(repo, "skillsets/team", "1.0.0", {
-      dependencies: { skills: { review: "2.0.0" } },
-    });
-    await expect(
-      prepareSources({ repository: repo.root, names: ["team"], local: true }, repo.env),
-    ).rejects.toThrow(/floor|version|dependency|require/i);
-  });
-
   test("reports unsupported supporting files without corrupting their bytes into text", async () => {
     await writeGitUnit(repo, "skillsets/team");
-    await repo.write("skillsets/team/inlined-skills/review/SKILL.md", "review");
+    await repo.write("skillsets/team/skills/review/SKILL.md", "review");
     await fs.writeFile(
-      path.join(repo.root, "skillsets/team/inlined-skills/review/image.bin"),
+      path.join(repo.root, "skillsets/team/skills/review/image.bin"),
       Buffer.from([0xff, 0xfe]),
     );
-    const result = await prepareSources(
-      { repository: repo.root, names: ["team"], local: true },
-      repo.env,
-    );
+    const result = await local();
     expect(result.layers[0]?.problems.join("\n")).toMatch(/image.bin.*(text|unsupported)/i);
     expect(result.layers[0]?.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
   });
-});
-
-test("rejects scripts on a non-skill manifest under registrar manifest rules", async () => {
-  await writeGitUnit(repo, "skillsets/team");
-  await repo.write(
-    "skillsets/team/nori.json",
-    JSON.stringify({ name: "team", type: "skillset", version: "1.0.0", scripts: ["run.sh"] }),
-  );
-  await repo.commit();
-  await repo.git("tag", "skillsets/team@1.0.0");
-  await expect(published()).rejects.toThrow(/scripts.*skill/i);
-});
-
-test("recursively peels nested annotated release tags to their commit", async () => {
-  await writeGitUnit(repo, "skillsets/team");
-  const sha = await repo.commit();
-  await repo.git("tag", "-a", "inner", "-m", "inner annotation");
-  await repo.git("tag", "-a", "skillsets/team@1.0.0", "inner", "-m", "outer annotation");
-  expect((await published()).identities[0]?.sha).toBe(sha);
-});
-
-test("validates each requested dependency version even when roots share its commit", async () => {
-  const sha = await releaseGitUnit(repo, "skills/review");
-  await repo.git("tag", "skills/review@2.0.0", sha);
-  await releaseGitUnit(repo, "skillsets/first", "1.0.0", {
-    dependencies: { skills: { review: "1.0.0" } },
-    resolved: { "skills/review": { version: "1.0.0", sha } },
-  });
-  await releaseGitUnit(repo, "skillsets/second", "1.0.0", {
-    dependencies: { skills: { review: "1.0.0" } },
-    resolved: { "skills/review": { version: "2.0.0", sha } },
-  });
-  await expect(
-    prepareSources({ repository: repo.root, names: ["first", "second"] }, repo.env),
-  ).rejects.toThrow(/identity|version/i);
-});
-
-test("uses the selected checkout despite ambient Git repository overrides", async () => {
-  const other = await makeGitRepository();
-  try {
-    await releaseGitUnit(repo, "skillsets/team", "1.0.0", { contents: "selected source" });
-    await releaseGitUnit(other, "skillsets/team", "1.0.0", { contents: "other source" });
-    const result = await prepareSources(
-      { repository: repo.root, names: ["team"] },
-      {
-        ...repo.env,
-        GIT_DIR: path.join(other.root, ".git"),
-        GIT_WORK_TREE: other.root,
-      },
-    );
-    expect(result.layers[0]?.instructions).toBe("selected source");
-  } finally {
-    await other.cleanup();
-  }
-});
-
-test("reads the locked Git object instead of a local replacement object", async () => {
-  const original = await releaseGitUnit(repo, "skillsets/team", "1.0.0", {
-    contents: "published source",
-  });
-  await repo.write("skillsets/team/AGENTS.md", "replacement source");
-  const replacement = await repo.commit();
-  await repo.git("replace", original, replacement);
-  expect((await published()).layers[0]?.instructions).toBe("published source");
 });

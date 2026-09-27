@@ -31,7 +31,7 @@ const manifestSchema = z.strictObject({
   dependencies: z
     .strictObject({
       skills: dependencyFloors.optional(),
-      subagents: dependencyFloors.optional(),
+      agents: dependencyFloors.optional(),
     })
     .optional(),
   scripts: z.array(z.string()).optional(),

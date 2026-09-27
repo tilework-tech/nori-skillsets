@@ -49,7 +49,7 @@ const gitIsInstalled = (): boolean => spawnSync("git", ["--version"]).status ===
 const seed = async (name: string): Promise<void> => {
   await writeSkillset(tmp, name, {
     instructions: `${name} instructions\n`,
-    inlinedSkills: { [name]: { "SKILL.md": `${name} skill\n` } },
+    skills: { [name]: { files: { "SKILL.md": `${name} skill\n` } } },
   });
 };
 
@@ -319,8 +319,8 @@ describe("a setting naming an agent this version does not know", () => {
 
 describe("compiling a stack the compiler had to resolve, under strict", () => {
   test("refuses and leaves the folder exactly as it was", async () => {
-    await writeSkillset(tmp, "org", { inlinedSkills: { quux: { "SKILL.md": "org\n" } } });
-    await writeSkillset(tmp, "mine", { inlinedSkills: { quux: { "SKILL.md": "mine\n" } } });
+    await writeSkillset(tmp, "org", { skills: { quux: { files: { "SKILL.md": "org\n" } } } });
+    await writeSkillset(tmp, "mine", { skills: { quux: { files: { "SKILL.md": "mine\n" } } } });
 
     const result = await applyTestStack(
       { local: true, root: project.root, names: ["org", "mine"], strict: true },
@@ -424,7 +424,7 @@ describe("ignoring the compiled output", () => {
   const seedTwo = async (name: string): Promise<void> => {
     await writeSkillset(tmp, name, {
       instructions: `${name} instructions\n`,
-      inlinedSkills: { [name]: { "SKILL.md": `${name} skill\n` } },
+      skills: { [name]: { files: { "SKILL.md": `${name} skill\n` } } },
       commands: { [`${name}-hello`]: `say hello\n` },
     });
   };
@@ -600,7 +600,10 @@ describe("ignoring the compiled output", () => {
       // the compiled file tracked and silently ignore a hand-written `a1` instead.
       execFileSync("git", ["init", "-q", project.root]);
       await writeSkillset(tmp, "alpha", {
-        inlinedSkills: { "a[1]": { "SKILL.md": "bracketed\n" }, plain: { "SKILL.md": "plain\n" } },
+        skills: {
+          "a[1]": { files: { "SKILL.md": "bracketed\n" } },
+          plain: { files: { "SKILL.md": "plain\n" } },
+        },
       });
       ok(await applyTestStack({ local: true, root: project.root, names: ["alpha"] }, tmp.env));
       await fs.mkdir(path.join(project.root, ".claude", "skills", "a1"), { recursive: true });

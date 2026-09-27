@@ -31,6 +31,7 @@ import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
 import { addLayer, removeLayer, resolveAgents, type StackResult } from "../commands/stack.js";
 import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { CONFIG_KEYS } from "../core/config.js";
+import { repositoryLocation } from "../core/gitRemote.js";
 import {
   loadCompiledManifest,
   saveCompiledManifest,
@@ -351,7 +352,7 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
     .action(async (key: string, options: { value: Array<string>; project?: string }) => {
       const values =
         key === "repository"
-          ? options.value.map((value) => path.resolve(io.cwd, value))
+          ? options.value.map((value) => repositoryLocation(value, io.cwd))
           : options.value;
       if (options.project !== undefined) {
         if (key !== "repository" || values.length !== 1) {
@@ -666,7 +667,7 @@ const statusOutcome = (result: StatusResult): Outcome => {
     return {
       ok: true,
       lines: [],
-      data: { compiled: false, layers: [], agents: [], selected: {}, entries: [], counts: {} },
+      data: { compiled: false, layers: [], agents: [], entries: [], counts: {} },
       notes: ["nothing has been compiled into this folder"],
     };
   }
@@ -687,7 +688,6 @@ const statusOutcome = (result: StatusResult): Outcome => {
       layers: result.layers,
       repository: result.repository,
       agents: result.agents,
-      selected: result.selected,
       entries: result.entries,
       counts: result.counts,
     },
