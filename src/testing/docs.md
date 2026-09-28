@@ -22,6 +22,7 @@ Path: @/src/testing
 
 ### Things to Know
 
+- [setup.ts](setup.ts) fails the run if the real `~/.nori` changed, but it snapshots only what nori-skillsets writes there (the `skillsets/` tree and whether the config and credentials files exist, with locations taken from [paths.ts](../core/paths.ts)), because other tools such as the Nori CLI write under the same directory during a run.
 - New tests must avoid personal credentials, production repositories, and real project output. Pass explicit roots and environments.
 - Build before packaged-helper tests. A missing executable or unrelated hook failure is not evidence of the intended negative behavior.
 - Assert observable output and preservation, not mock call counts or only schema shapes.

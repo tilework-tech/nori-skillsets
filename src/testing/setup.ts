@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { afterAll } from "vitest";
+
+import { configPath, credentialsPath, noriHome, skillsetsDir } from "../core/paths.js";
 
 /**
  * Fails the run if any test wrote into the real nori-skillsets home.
@@ -10,12 +10,24 @@ import { afterAll } from "vitest";
  * Every test is supposed to pass an explicit `NORI_HOME` pointing at a temp directory. An
  * implementation that ignores that override would otherwise silently scribble on the developer's
  * own skillsets, and nothing else in the suite would notice.
+ *
+ * Only what nori-skillsets itself writes is watched: other tools keep their own files under the
+ * same `~/.nori` and may write them while the suite runs.
  */
-const realNoriHome = path.join(os.homedir(), ".nori");
+const realHome: NodeJS.ProcessEnv = {};
+const realNoriHome = noriHome(realHome);
 
 const snapshot = async (): Promise<string> => {
-  const entries = await fs.readdir(realNoriHome, { recursive: true }).catch(() => []);
-  return entries.sort().join("\n");
+  const skillsets = await fs.readdir(skillsetsDir(realHome), { recursive: true }).catch(() => []);
+  const files = await Promise.all(
+    [configPath(realHome), credentialsPath(realHome)].map((file) =>
+      fs.access(file).then(
+        () => `${file} present`,
+        () => `${file} absent`,
+      ),
+    ),
+  );
+  return [...skillsets.sort(), ...files].join("\n");
 };
 
 const before = await snapshot();
