@@ -70,10 +70,10 @@ output changes.
 `--local` previews a checkout's working tree, including uncommitted changes, without a fetch or
 published-release requirement. It copies the shared skills and agents the skillset depends on from
 the working tree, as a release would; a shared unit with the same name as one of the skillset's
-own is left out and reported. Unit manifests are checked against their folders as for a release.
+own is left out and reported.
 It applies only to that invocation. The next ordinary `layer`
-returns to published releases. Source symlinks and unsafe paths are rejected; unsupported content
-is reported.
+returns to published releases. Unsafe paths are rejected; symlinks are skipped, never followed, and
+reported along with other unsupported content.
 
 `layer` and `unlayer` support `--project`, repeatable `--agent`, and `--strict`. Agent choices
 come from explicit flags, then project state, then machine configuration; directories do not

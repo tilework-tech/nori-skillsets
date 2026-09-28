@@ -140,26 +140,6 @@ describe("published Git sources", () => {
     expect((await published()).layers[0]?.skills).toEqual([]);
   });
 
-  test.each([
-    ["names another unit", { name: "other", type: "skill" }],
-    ["gives another type", { name: "review", type: "subagent" }],
-  ])("refuses a copied unit whose manifest %s", async (_, identity) => {
-    await writeGitUnit(repo, "skills/review");
-    await repo.write("skills/review/nori.json", JSON.stringify({ ...identity, version: "1.0.0" }));
-    await releaseGitUnit(repo, "skillsets/team", "1.0.0", { copies: ["skills/review"] });
-    await expect(published()).rejects.toThrow(/skills\/review/);
-  });
-
-  test("refuses a unit manifest in a folder whose name is not a valid unit name", async () => {
-    await repo.write(
-      "skillsets/team/skills/review.lock/nori.json",
-      JSON.stringify({ name: "review", version: "1.0.0", type: "skill" }),
-    );
-    await repo.write("skillsets/team/skills/review.lock/SKILL.md", "review");
-    await releaseGitUnit(repo, "skillsets/team");
-    await expect(published()).rejects.toThrow(/review\.lock/);
-  });
-
   test("does not silently fall back when the highest release is malformed", async () => {
     await releaseGitUnit(repo, "skillsets/team");
     await repo.write("skillsets/team/nori.json", "{broken");
@@ -174,13 +154,15 @@ describe("published Git sources", () => {
     await expect(published()).rejects.toThrow(/layer --local/);
   });
 
-  test("rejects a published root symlink", async () => {
-    await writeGitUnit(repo, "skillsets/team");
-    await fs.rm(path.join(repo.root, "skillsets/team/AGENTS.md"));
-    await fs.symlink("../../../outside", path.join(repo.root, "skillsets/team/AGENTS.md"));
-    await repo.commit();
-    await tagRelease(repo, "skillsets/team", "1.0.0");
-    await expect(published()).rejects.toThrow(/symlink|unsafe/i);
+  test("skips a symlink in a release and says so", async () => {
+    await repo.write("skillsets/team/skills/own/SKILL.md", "own skill");
+    await fs.symlink("SKILL.md", path.join(repo.root, "skillsets/team/skills/own/LINK.md"));
+    await releaseGitUnit(repo, "skillsets/team");
+
+    const [layer] = (await published()).layers;
+
+    expect(layer?.skills[0]?.files).toEqual([{ relative: "SKILL.md", contents: "own skill" }]);
+    expect(layer?.problems.join("\n")).toMatch(/skills\/own\/LINK\.md/);
   });
 
   test("rejects scripts on a non-skill manifest under registrar manifest rules", async () => {
@@ -313,16 +295,6 @@ describe("local source preview and safety", () => {
     );
   });
 
-  test("refuses a unit whose manifest does not match its folder, as a release read would", async () => {
-    await writeGitUnit(repo, "skillsets/team");
-    await repo.write("skillsets/team/skills/review/SKILL.md", "review");
-    await repo.write(
-      "skillsets/team/skills/review/nori.json",
-      JSON.stringify({ name: "other", version: "1.0.0", type: "skill" }),
-    );
-    await expect(local()).rejects.toThrow(/skills\/review/);
-  });
-
   test("refuses a shared dependency the working tree does not have", async () => {
     await writeGitUnit(repo, "skillsets/team", "1.0.0", {
       dependencies: { skills: { review: "1.0.0" } },
@@ -345,7 +317,7 @@ describe("local source preview and safety", () => {
     },
   );
 
-  test("rejects a root instruction symlink escaping the repository", async () => {
+  test("skips a symlink escaping the repository without reading what it points at", async () => {
     const outside = await makeGitRepository();
     try {
       await outside.write("secret", "outside contents");
@@ -355,28 +327,30 @@ describe("local source preview and safety", () => {
         path.join(outside.root, "secret"),
         path.join(repo.root, "skillsets/team/AGENTS.md"),
       );
-      await expect(local()).rejects.toThrow(/symlink|outside|unsafe/i);
+
+      const [layer] = (await local()).layers;
+
+      expect(layer?.instructions ?? "").not.toContain("outside contents");
+      expect(layer?.problems.join("\n")).toMatch(/AGENTS\.md/);
     } finally {
       await outside.cleanup();
     }
   });
 
-  test.each(["nori.json", "hooks.json"])("rejects an escaping root %s symlink", async (file) => {
+  test("refuses a skillset whose manifest is a symlink, as it has no manifest of its own", async () => {
     const outside = await makeGitRepository();
     try {
       await writeGitUnit(repo, "skillsets/team");
       await outside.write(
         "secret",
-        file === "nori.json"
-          ? JSON.stringify({ name: "team", version: "1.0.0", type: "skillset" })
-          : "{}",
+        JSON.stringify({ name: "team", version: "1.0.0", type: "skillset" }),
       );
-      await fs.rm(path.join(repo.root, "skillsets/team", file), { force: true });
+      await fs.rm(path.join(repo.root, "skillsets/team/nori.json"));
       await fs.symlink(
         path.join(outside.root, "secret"),
-        path.join(repo.root, "skillsets/team", file),
+        path.join(repo.root, "skillsets/team/nori.json"),
       );
-      await expect(local()).rejects.toThrow(/symlink|outside|unsafe/i);
+      await expect(local()).rejects.toThrow(/nori\.json/);
     } finally {
       await outside.cleanup();
     }

@@ -80,14 +80,6 @@ const manifestOf = (unit: string, files: Files, version?: string): Manifest => {
   return parsed.value;
 };
 
-/** The files below `prefix`, keyed by their path relative to it. */
-const within = (files: Files, prefix: string): Files =>
-  new Map(
-    [...files]
-      .filter(([relative]) => relative.startsWith(prefix))
-      .map(([relative, bytes]) => [relative.slice(prefix.length), bytes]),
-  );
-
 /** The unit folders under a skillset's `skills/` and `agents/`: every folder that is not hidden. */
 const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
   const found = new Map<string, { dir: SharedDir; name: string }>();
@@ -102,28 +94,6 @@ const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
       found.set(`${dir}/${name}`, { dir, name });
   }
   return [...found.values()];
-};
-
-/**
- * Checks every unit in a skillset folder that carries a manifest against the folder it sits in:
- * the manifest must give that folder's name and type. A release read and a local preview apply
- * the same check.
- */
-const checkCopiedUnits = (files: Files, label: string): void => {
-  for (const { dir, name } of unitFolders(files)) {
-    const copy = within(files, `${dir}/${name}/`);
-    if (!copy.has("nori.json")) continue;
-    try {
-      manifestOf(`${dir}/${name}`, copy);
-    } catch (error) {
-      throw new Error(
-        `${label} carries ${dir}/${name} with a manifest that does not match it: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        { cause: error },
-      );
-    }
-  }
 };
 
 /** A single batch reads all blobs for a unit, preserving binary bytes for diagnostics. */
@@ -319,7 +289,10 @@ export const TRANSPORTS = [
   ...["file", "git", "http", "https", "ssh"].map((name) => `protocol.${name}.allow=always`),
 ];
 
-/** Reads a working-tree folder, refusing symlinks anywhere on the way to or inside it. */
+/**
+ * Reads a working-tree folder. A symlink on the way to it is refused; one inside it is skipped with
+ * a problem, never followed.
+ */
 const readWorkingTree = async (root: string, unit: string): Promise<Source | null> => {
   const files: Files = new Map();
   const problems: string[] = [];
@@ -338,8 +311,9 @@ const readWorkingTree = async (root: string, unit: string): Promise<Source | nul
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const relative = prefix + entry.name;
       const absolute = path.join(dir, entry.name);
-      if (entry.isSymbolicLink()) throw new Error(`Unsafe source symlink ${unit}/${relative}`);
-      if (entry.isDirectory()) await walk(absolute, `${relative}/`);
+      if (entry.isSymbolicLink())
+        problems.push(`${unit}/${relative} is a symlink, which is not followed, and was skipped`);
+      else if (entry.isDirectory()) await walk(absolute, `${relative}/`);
       else if (entry.isFile()) files.set(relative, await fs.readFile(absolute));
       else problems.push(`${unit}/${relative} is unsupported and was skipped`);
     }
@@ -381,7 +355,6 @@ const readLocal = async (root: string, unit: string): Promise<Source> => {
       }
     }
   }
-  checkCopiedUnits(files, `${unit} in ${root}`);
   return { files, problems };
 };
 
@@ -394,8 +367,7 @@ export const latestVersion = (candidates: ReadonlyArray<string>): string | undef
 
 /**
  * Reads one release: the tag's commit, fetched without history into `store`, whose tree must hold
- * nothing but the skillset's folder. Any unit that carries a manifest must match the folder it
- * sits in.
+ * nothing but the skillset's folder. Symlinks in it are skipped with a problem.
  */
 const readRelease = async (
   store: string,
@@ -421,7 +393,10 @@ const readRelease = async (
         .some((part) => part === ".." || part === "." || part === "" || part.includes("\\"))
     )
       throw new Error(`Unsafe source path ${full}`);
-    if (mode === "120000") throw new Error(`Unsafe published source symlink ${full}`);
+    if (mode === "120000") {
+      problems.push(`${full} is a symlink, which is not followed, and was skipped`);
+      continue;
+    }
     if (type !== "blob" || !["100644", "100755"].includes(mode ?? "")) {
       problems.push(`${full} is unsupported and was skipped`);
       continue;
@@ -438,7 +413,6 @@ const readRelease = async (
     const bytes = contents[index];
     if (bytes !== undefined) files.set(blob.relative, bytes);
   });
-  checkCopiedUnits(files, `Release ${tag}`);
   return { files, problems, commit };
 };
 
