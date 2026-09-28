@@ -96,7 +96,8 @@ nori-skillsets layer team --project <project>
 and release tags without touching local tags or branches, builds from the remote's `main` (never
 local commits, other branches or uncommitted work), creates the commit and tag locally, and
 pushes nothing. A checkout without a remote releases its own `main`. Release shared dependencies
-first if they have no satisfying release; `release` names them. It refuses a repository whose
+first if they have no satisfying release, and push their tags before releasing the skillset;
+`release` names them. It refuses a repository whose
 remote is the registrar's: publish through the registrar there. Pushed release tags cannot be
 moved or deleted only where the registrar or the Git host's tag protection enforces it.
 
