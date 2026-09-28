@@ -1,14 +1,6 @@
 import semver from "semver";
 
-import {
-  gitRunner,
-  latestVersion,
-  readBlobs,
-  readReleaseTree,
-  ReleaseShapeError,
-  validSegment,
-  type GitRunner,
-} from "./gitSource.js";
+import { gitRunner, latestVersion, readBlobs, validSegment, type GitRunner } from "./gitSource.js";
 import { parseManifest, scriptsProblem, type Manifest } from "./manifest.js";
 
 /**
@@ -632,8 +624,6 @@ export type BuildResult =
   | { kind: "unit_not_found"; unit: string }
   | { kind: "manifest_invalid"; unit: string; messages: Array<string> }
   | { kind: "unresolved"; unpublished: Array<string>; messages: Array<string> }
-  /** The release would hold content that `layer` refuses to read. */
-  | { kind: "release_invalid"; unit: string; messages: Array<string> }
   /** A release of this version stands with other content. */
   | { kind: "version_conflict"; tag: string; commit: string }
   /** A tag only in `refs/tags/`, not among `releases`, that is not the release built now. */
@@ -757,16 +747,8 @@ export const buildRelease = async (input: {
 
   if (existingRef !== null && already !== null) return settle(existingRef, already, alreadyOnHead);
 
-  const tree = await writeRelease(objects, plan);
-  // A tag cannot be taken back, so a release is only created when `layer` can read it.
-  try {
-    await readReleaseTree(repository.root, repository.env, unit.path, tree, `Release ${tag}`);
-  } catch (error) {
-    if (!(error instanceof ReleaseShapeError)) throw error;
-    return { kind: "release_invalid", unit: unit.path, messages: [error.message] };
-  }
   const commit = await objects.createCommit({
-    tree,
+    tree: await writeRelease(objects, plan),
     parents: [head],
     message: authoredBy(`Release ${unit.path} ${version}`, actor),
     author: identityOf(actor),

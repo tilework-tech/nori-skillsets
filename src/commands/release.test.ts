@@ -579,34 +579,6 @@ describe("release", () => {
     );
     expect(result.stdout).toContain("Created skillsets/team@1.0.0.");
   });
-
-  test("refuses a unit holding a symlink, which layer cannot read", async () => {
-    await writeGitUnit(checkout, "skills/x", "1.0.0");
-    await fs.symlink("SKILL.md", path.join(checkout.root, "skills/x/LINK.md"));
-    await merge();
-
-    const error = await refused("skills/x");
-
-    expect(error.code).toBe("RELEASE_INVALID");
-    expect(error.message).toContain("skills/x/LINK.md");
-    expect(await localTags()).toEqual([]);
-  });
-
-  test("refuses a skillset whose own member carries a manifest for another unit", async () => {
-    await writeGitUnit(checkout, "skillsets/team", "1.0.0");
-    await checkout.write("skillsets/team/skills/own/SKILL.md", "own\n");
-    await checkout.write(
-      "skillsets/team/skills/own/nori.json",
-      '{"name":"other","version":"1.0.0","type":"skill"}\n',
-    );
-    await merge();
-
-    const error = await refused("skillsets/team");
-
-    expect(error.code).toBe("RELEASE_INVALID");
-    expect(error.message).toContain("skills/own");
-    expect(await localTags()).toEqual([]);
-  });
 });
 
 /**
@@ -630,6 +602,7 @@ const writeConformanceFixture = async (repo: GitRepository): Promise<void> => {
   };
   for (const [file, contents] of Object.entries(files)) await repo.write(file, `${contents}\n`);
   await fs.chmod(path.join(repo.root, "skills/base/scripts/run.sh"), 0o755);
+  await fs.symlink("SKILL.md", path.join(repo.root, "skillsets/team/skills/clash/LINK.md"));
 };
 /**
  * After the fixture is merged, each stage merges its changes and then releases and pushes its
@@ -659,7 +632,7 @@ const runConformanceStages = async (publish: (unit: string) => Promise<void>): P
   }
 };
 /** The tree the registrar's conformance test expects for `skillsets/team@1.0.0` (SHA-1). */
-const CONFORMANCE_TREE = "bbaf5979287ec4532bbba6b53b915572971892cc";
+const CONFORMANCE_TREE = "2f98a5689116cfc00f67744cecfd4c585093afd2";
 
 describe("release conformance", () => {
   test("builds the tree the registrar builds for the shared fixture", async () => {
