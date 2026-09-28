@@ -24,7 +24,7 @@ registrar / nori-skillsets release  nori-skillsets layer
 ### Core Implementation
 
 - Global settings and credentials live under `NORI_HOME` (default `~/.nori`). Project repository identity, saved input snapshots, applied releases, and output ownership live in the project `.nori/manifest.json`.
-- Published application lists release tags on the remote and shallow-fetches only the latest tag into a temporary bare repository; `layer` never fetches into or modifies the user's checkout. `release` does fetch into the checkout: the remote's `main` into `refs/remotes/<remote>/main` and its release tags (never overwriting a differing local tag), then creates the release commit and tag there without pushing. Explicit local preview (`layer --local`) reads a checkout's working tree and copies shared dependencies from it the way a release would. Removal uses saved source snapshots. Inspection uses only project state and disk.
+- Published application lists release tags on the remote and shallow-fetches only the latest tag into a temporary bare repository; `layer` never fetches into or modifies the user's checkout. `release` does fetch into the checkout, but only the remote's `main` into `refs/remotes/<remote>/main` and its release tags into `refs/nori/remote-tags/<remote>/` (never local tags or branches), then creates the release commit and its one new tag in `refs/tags/` without pushing. Explicit local preview (`layer --local`) reads a checkout's working tree and copies shared dependencies from it the way a release would. Removal uses saved source snapshots. Inspection uses only project state and disk.
 - The package builds TypeScript to `dist` and ships [assets](assets/docs.md) beside it. Help resolves installed implementation paths.
 
 ### Things to Know

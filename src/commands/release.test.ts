@@ -119,11 +119,47 @@ describe("release", () => {
     await merge();
     await checkout.git("reset", "--quiet", "--hard", stale);
     await checkout.git("update-ref", "refs/remotes/origin/main", stale);
+    const branches = await checkout.git("for-each-ref", "refs/heads");
+    const head = await checkout.git("symbolic-ref", "HEAD");
 
     const data = await released("skills/x");
 
     expect(data.tag).toBe("skills/x@1.1.0");
     expect(await show("skills/x@1.1.0", "skills/x/SKILL.md")).toBe("merged elsewhere");
+    expect(await checkout.git("for-each-ref", "refs/heads")).toBe(branches);
+    expect(await checkout.git("symbolic-ref", "HEAD")).toBe(head);
+    expect(await checkout.git("rev-parse", "main")).toBe(stale);
+  });
+
+  test("keeps unpushed release tags when Git is configured to prune on fetch", async () => {
+    await checkout.git("config", "fetch.prune", "true");
+    await checkout.git("config", "fetch.pruneTags", "true");
+    await writeGitUnit(checkout, "skills/x", "1.0.0");
+    await writeGitUnit(checkout, "skills/y", "1.0.0");
+    await merge();
+    await released("skills/x");
+
+    await released("skills/y");
+
+    expect(await localTags()).toEqual(["skills/x@1.0.0", "skills/y@1.0.0"]);
+  });
+
+  test("stops counting a dependency release once the remote deletes its tag", async () => {
+    await writeGitUnit(checkout, "skills/base", "1.0.0");
+    await writeGitUnit(checkout, "skills/other", "1.0.0");
+    await writeGitUnit(checkout, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { base: "1.0.0" } },
+    });
+    await merge();
+    await push(`refs/tags/${(await released("skills/base")).tag}`);
+    await checkout.git("tag", "-d", "skills/base@1.0.0");
+    await released("skills/other");
+    await remoteGit("tag", "-d", "skills/base@1.0.0");
+
+    const error = await refused("skillsets/team");
+
+    expect(error.code).toBe("UNRESOLVED");
+    expect(error.message).toContain("Release these first: skills/base");
   });
 
   test("ignores the checked-out branch and uncommitted work", async () => {
@@ -155,6 +191,25 @@ describe("release", () => {
     expect(result.stdout.trim()).toBe("Created skills/x@1.0.0.");
     expect(await checkout.git("rev-parse", "skills/x@1.0.0^{commit}^")).toBe(main);
     expect(await show("skills/x@1.0.0", "skills/x/SKILL.md")).toBe("local");
+  });
+
+  test("treats a checkout's own tags as the releases when it has no remote", async () => {
+    await checkout.git("remote", "remove", "origin");
+    await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "first\n" });
+    await checkout.commit();
+    await released("skills/x");
+
+    const again = await release("skills/x");
+
+    expect(again.stdout.trim()).toBe("skills/x@1.0.0 already exists with this content.");
+
+    await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "changed\n" });
+    await checkout.commit();
+
+    const error = await refused("skills/x");
+
+    expect(error.code).toBe("VERSION_CONFLICT");
+    expect(error.message).toContain("Bump the version");
   });
 
   test("releases a skillset in a SHA-256 repository", async () => {
@@ -322,19 +377,21 @@ describe("release", () => {
     expect(await localTags()).toEqual(["skills/base@1.0.0"]);
   });
 
-  test("answers a repeated release as already done and refuses changed content", async () => {
+  test("answers a release the remote already has as done and refuses changed content", async () => {
     await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "first\n" });
     await merge();
     const first = await released("skills/x");
-    const tagObject = await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0");
+    await push("refs/tags/skills/x@1.0.0");
+    const tagObject = await remoteGit("rev-parse", "refs/tags/skills/x@1.0.0");
+    await checkout.git("tag", "-d", "skills/x@1.0.0");
 
     const again = await release("skills/x");
 
     expect(again.exitCode, again.stderr).toBe(0);
     expect(again.stdout.trim()).toBe("skills/x@1.0.0 already exists with this content.");
-    expect(await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0")).toBe(tagObject);
     expect((await released("skills/x")).created).toBe(false);
     expect(first.created).toBe(true);
+    expect(await localTags()).toEqual([]);
 
     await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "changed\n" });
     await merge();
@@ -343,24 +400,45 @@ describe("release", () => {
 
     expect(error.code).toBe("VERSION_CONFLICT");
     expect(error.message).toContain("skills/x@1.0.0");
-    expect(await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0")).toBe(tagObject);
+    expect(error.message).toContain("Bump the version");
+    expect(await remoteGit("rev-parse", "refs/tags/skills/x@1.0.0")).toBe(tagObject);
+    expect(await localTags()).toEqual([]);
   });
 
-  test("answers a release the remote already has as already done", async () => {
+  test("answers a repeated release that was never pushed with the push command", async () => {
     await writeGitUnit(checkout, "skills/x", "1.0.0");
     await merge();
     await released("skills/x");
-    await push("refs/tags/skills/x@1.0.0");
     const tagObject = await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0");
-    await checkout.git("tag", "-d", "skills/x@1.0.0");
 
-    const data = await released("skills/x");
+    const again = await release("skills/x");
 
-    expect(data.created).toBe(false);
+    expect(again.exitCode, again.stderr).toBe(0);
+    expect(again.stdout.trim()).toBe(
+      "skills/x@1.0.0 already exists in this checkout. " +
+        "Push it with: git push origin refs/tags/skills/x@1.0.0",
+    );
     expect(await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0")).toBe(tagObject);
   });
 
-  test("refuses to overwrite a local release tag that differs from the remote's", async () => {
+  test("tells a stale unpushed release tag apart from a version conflict", async () => {
+    await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "first\n" });
+    await merge();
+    await released("skills/x");
+    const tagObject = await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0");
+    await writeGitUnit(checkout, "skills/x", "1.0.0", { contents: "changed\n" });
+    await merge();
+
+    const error = await refused("skills/x");
+
+    expect(error.code).toBe("LOCAL_TAG_UNPUSHED");
+    expect(error.message).not.toContain("Bump the version");
+    expect(error.message).toContain("git tag -d skills/x@1.0.0");
+    expect(error.message).toContain("git push origin refs/tags/skills/x@1.0.0");
+    expect(await checkout.git("rev-parse", "refs/tags/skills/x@1.0.0")).toBe(tagObject);
+  });
+
+  test("reports a local release tag that differs from the remote's", async () => {
     await writeGitUnit(checkout, "skills/x", "1.0.0");
     await merge();
     await released("skills/x");
@@ -370,8 +448,9 @@ describe("release", () => {
 
     const error = await refused("skills/x");
 
-    expect(error.code).toBe("FETCH_FAILED");
-    expect(error.message).toContain("skills/x@1.0.0");
+    expect(error.code).toBe("LOCAL_TAG_DIFFERS");
+    expect(error.message).toContain("origin");
+    expect(error.message).toContain("git tag -d skills/x@1.0.0");
     expect(await checkout.git("cat-file", "-t", "refs/tags/skills/x@1.0.0")).toBe("commit");
   });
 
@@ -470,6 +549,7 @@ const writeConformanceFixture = async (repo: GitRepository): Promise<void> => {
   const files: Record<string, string> = {
     "skills/base/nori.json": '{"name":"base","version":"1.0.0","type":"skill"}',
     "skills/base/SKILL.md": "# base",
+    "skills/base/scripts/run.sh": "#!/bin/sh",
     "skills/clash/nori.json": '{"name":"clash","version":"1.0.0","type":"skill"}',
     "skills/clash/SKILL.md": "# shared clash",
     "agents/helper/nori.json":
@@ -481,19 +561,44 @@ const writeConformanceFixture = async (repo: GitRepository): Promise<void> => {
     "skillsets/team/skills/clash/SKILL.md": "# own clash",
   };
   for (const [file, contents] of Object.entries(files)) await repo.write(file, `${contents}\n`);
+  await fs.chmod(path.join(repo.root, "skills/base/scripts/run.sh"), 0o755);
+  await fs.symlink("SKILL.md", path.join(repo.root, "skillsets/team/skills/clash/LINK.md"));
 };
-const CONFORMANCE_DEPENDENCIES = ["skills/base", "skills/clash", "agents/helper"];
+/**
+ * After the fixture is merged, each stage merges its changes and then releases and pushes its
+ * units, in order. `skillsets/team` is released last.
+ */
+const CONFORMANCE_STAGES: Array<{ changes: Record<string, string>; releases: Array<string> }> = [
+  { changes: {}, releases: ["skills/base", "skills/clash", "agents/helper"] },
+  {
+    changes: {
+      "agents/helper/nori.json":
+        '{"name":"helper","version":"2.1.0-rc.1","type":"subagent","dependencies":{"skills":{"base":"1.0.0"}}}',
+      "agents/helper/SUBAGENT.md": "# helper rc",
+    },
+    releases: ["agents/helper"],
+  },
+  { changes: { "skills/base/SKILL.md": "# base changed" }, releases: [] },
+];
+/** Builds the fixture and runs every stage, handing each release to `publish`. */
+const runConformanceStages = async (publish: (unit: string) => Promise<void>): Promise<void> => {
+  await writeConformanceFixture(checkout);
+  await merge();
+  for (const stage of CONFORMANCE_STAGES) {
+    const changes = Object.entries(stage.changes);
+    for (const [file, contents] of changes) await checkout.write(file, `${contents}\n`);
+    if (changes.length > 0) await merge();
+    for (const unit of stage.releases) await publish(unit);
+  }
+};
 /** The tree the registrar's conformance test expects for `skillsets/team@1.0.0` (SHA-1). */
-const CONFORMANCE_TREE = "1ba8ff9a69d086cccaa722388279b4ad2a0f8174";
+const CONFORMANCE_TREE = "2f98a5689116cfc00f67744cecfd4c585093afd2";
 
 describe("release conformance", () => {
   test("builds the tree the registrar builds for the shared fixture", async () => {
-    await writeConformanceFixture(checkout);
-    await merge();
-    for (const unit of CONFORMANCE_DEPENDENCIES)
+    await runConformanceStages(async (unit) => {
       await push(`refs/tags/${(await released(unit)).tag}`);
-    await checkout.write("skills/base/SKILL.md", "# base changed\n");
-    await merge();
+    });
 
     const data = await released("skillsets/team");
 
@@ -519,8 +624,6 @@ describe("release conformance", () => {
       const { gitObjects } = await import(path.join(build, "providers/forge/git-objects.js"));
       const { forgeCatalog } = await import(path.join(build, "providers/forge/catalog.js"));
 
-      await writeConformanceFixture(checkout);
-      await merge();
       const other = await fs.mkdtemp(path.join(os.tmpdir(), "nori-release-registrar-"));
       cleanups.push(() => fs.rm(other, { recursive: true, force: true }));
       await exec("git", ["clone", "--quiet", remote, other], { env });
@@ -555,14 +658,12 @@ describe("release conformance", () => {
         return otherGit("rev-parse", `${result.tag}^{tree}`);
       };
 
-      for (const unit of CONFORMANCE_DEPENDENCIES) {
+      await runConformanceStages(async (unit) => {
         const { tag } = await released(unit);
         expect(await registrarRelease(unit)).toBe(await checkout.git("rev-parse", `${tag}^{tree}`));
         otherGit("tag", "-d", tag);
         await push(`refs/tags/${tag}`);
-      }
-      await checkout.write("skills/base/SKILL.md", "# base changed\n");
-      await merge();
+      });
 
       await released("skillsets/team");
 

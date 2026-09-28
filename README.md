@@ -153,15 +153,20 @@ sks release skillsets/team
 git -C /path/to/checkout push origin refs/tags/skillsets/team@1.2.0
 ```
 
-It fetches the remote's `main` and its release tags into the checkout, then builds the release
-from the remote's `main`, the same commit a registrar would read. Your local `main`, other
-branches, and uncommitted work are never released, so push and merge the version change first. A
-checkout without a remote is its own repository, and there `release` builds from the checkout's
-`main`. The release commit and annotated tag are created in the checkout, and nothing is pushed.
-A local release tag that differs from the remote's makes the fetch fail rather than being
-overwritten. Dependencies are copied only from releases the remote has: push a dependency's tag
-before releasing the skillsets that use it. Running `release` again for a tag that already holds the same content reports that it
-exists and writes nothing; the same version with other content is refused, so bump the version.
+It fetches the remote's `main` into `refs/remotes/<remote>/main` and the remote's release tags
+into `refs/nori/remote-tags/<remote>/`, then builds the release from the remote's `main`, the
+same commit a registrar would read. The fetch writes no tags or branches of yours, so it never
+changes or prunes your local tags, even with `fetch.prune` set. Your local `main`, other branches,
+and uncommitted work are never released, so push and merge the version change first. A checkout
+without a remote is its own repository, and there `release` builds from the checkout's `main`.
+The only ref `release` writes in `refs/tags/` is the new release tag, and nothing is pushed.
+Dependencies are copied only from releases the remote has: push a dependency's tag before
+releasing the skillsets that use it. Running `release` again when the remote's tag already holds
+the same content reports that it exists and writes nothing; the same version with other content
+is refused, so bump the version. A tag you created but have not pushed is reported with its push
+command if it still matches; if it no longer does (for example `main` moved), `release` says so
+and suggests deleting it with `git tag -d` or pushing it as it is. A local tag that differs from
+the remote's tag of the same name is refused; delete yours.
 When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
 kept and a warning names both. `release` refuses a repository whose remote is the logged-in
 registrar's Git endpoint: publish through the registrar there. It uses the machine's ordinary Git

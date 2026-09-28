@@ -93,11 +93,12 @@ nori-skillsets layer team --project <project>
 ```
 
 `release` works in the checkout the `repository` setting names. It fetches the remote's `main`
-and release tags, builds from the remote's `main` (never local commits, other branches or
-uncommitted work), creates the commit and tag locally, and pushes nothing. A checkout without a
-remote releases its own `main`. Release shared dependencies first if they have no satisfying
-release; `release` names them. It refuses a repository whose remote is the registrar's: publish
-through the registrar there. Release tags cannot be moved once pushed.
+and release tags without touching local tags or branches, builds from the remote's `main` (never
+local commits, other branches or uncommitted work), creates the commit and tag locally, and
+pushes nothing. A checkout without a remote releases its own `main`. Release shared dependencies
+first if they have no satisfying release; `release` names them. It refuses a repository whose
+remote is the registrar's: publish through the registrar there. Pushed release tags cannot be
+moved or deleted only where the registrar or the Git host's tag protection enforces it.
 
 Ordinary `layer` lists the skillset's release tags and fetches only the latest release's commit:
 the highest stable version, or the highest prerelease when no stable release exists. Invalid

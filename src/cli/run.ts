@@ -188,11 +188,15 @@ const releaseOutcome = (result: ReleaseResult): Outcome => {
       source: sourceFile("commands/release"),
     };
   }
-  const line = !result.created
-    ? `${result.tag} already exists with this content.`
+  const done = result.created
+    ? `Created ${result.tag}.`
     : result.remote === null
-      ? `Created ${result.tag}.`
-      : `Created ${result.tag}. Push it with: git push ${result.remote} refs/tags/${result.tag}`;
+      ? `${result.tag} already exists with this content.`
+      : `${result.tag} already exists in this checkout.`;
+  const line =
+    result.remote === null
+      ? done
+      : `${done} Push it with: git push ${result.remote} refs/tags/${result.tag}`;
   return {
     ok: true,
     lines: [line],

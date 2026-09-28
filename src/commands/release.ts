@@ -2,8 +2,14 @@ import { loadConfig } from "../core/config.js";
 import { resolveCredentials } from "../core/credentials.js";
 import { registrarGitUrl } from "../core/gitCredential.js";
 import { isGitUrl, repositoryLocation } from "../core/gitRemote.js";
-import { TRANSPORTS, checkoutRemote, checkoutRoot, isolatedGitEnv } from "../core/gitSource.js";
-import { buildRelease, gitRunner, parseUnitPath, type BuildResult } from "../core/release.js";
+import {
+  TRANSPORTS,
+  checkoutRemote,
+  checkoutRoot,
+  gitRunner,
+  isolatedGitEnv,
+} from "../core/gitSource.js";
+import { buildRelease, parseUnitPath, type BuildResult } from "../core/release.js";
 
 export type ReleaseResult =
   | {
@@ -14,7 +20,10 @@ export type ReleaseResult =
       commit: string;
       created: boolean;
       warnings: Array<string>;
-      /** The remote the tag is to be pushed to, or null for a checkout without one. */
+      /**
+       * The remote the tag is to be pushed to, or null when the remote already has it or the
+       * checkout has no remote.
+       */
       remote: string | null;
     }
   | { ok: false; code: string; message: string; usage: boolean };
@@ -36,6 +45,7 @@ const normalized = (url: string): string => (URL.canParse(url) ? new URL(url).hr
 const refusal = (
   result: Exclude<BuildResult, { kind: "released" }>,
   source: string,
+  remote = "the remote",
 ): ReleaseResult => {
   switch (result.kind) {
     case "invalid_unit":
@@ -76,14 +86,29 @@ const refusal = (
         "VERSION_CONFLICT",
         `${result.tag} already exists with other content. Bump the version.`,
       );
+    case "local_tag_unpushed":
+      return failure(
+        "LOCAL_TAG_UNPUSHED",
+        `${result.tag} is a tag in this checkout that ${remote} does not have, and it is not ` +
+          `the release ${source} gives now. Delete it with \`git tag -d ${result.tag}\` and ` +
+          `release again, or push it as it is with \`git push ${remote} refs/tags/${result.tag}\`.`,
+      );
+    case "local_tag_differs":
+      return failure(
+        "LOCAL_TAG_DIFFERS",
+        `The tag ${result.tag} in this checkout is not ${remote}'s ${result.tag}, which is the ` +
+          `release. Delete yours with \`git tag -d ${result.tag}\`.`,
+      );
   }
 };
 
 /**
  * Builds a unit's release commit and annotated tag in the checkout the `repository` setting names,
  * from the remote's `main`, and pushes nothing. The remote's `main` and release tags are fetched
- * first, so the release is built from the commit a registrar would read. A checkout without a
- * remote is its own repository and releases its own `main`.
+ * first, into `refs/remotes/<remote>/main` and `refs/nori/remote-tags/<remote>/`, so the release
+ * is built from the commit a registrar would read and resolves only to releases the remote has.
+ * The fetch writes no tags and no branches; the only tag written is the new release's. A checkout
+ * without a remote is its own repository and releases its own `main`.
  */
 export const releaseUnit = async (
   options: { unit: string },
@@ -112,6 +137,7 @@ export const releaseUnit = async (
   try {
     const gitEnv = isolatedGitEnv(env);
     const root = await checkoutRoot(repositoryLocation(repository), gitEnv);
+    const git = gitRunner(root, gitEnv, TRANSPORTS);
     const remote = await checkoutRemote(root, gitEnv);
     let source = "refs/heads/main";
     let releases = "refs/tags/";
@@ -129,19 +155,17 @@ export const releaseUnit = async (
       source = `refs/remotes/${remote.name}/main`;
       // Dependencies resolve only to releases the remote has, as a registrar reading it would.
       releases = `refs/nori/remote-tags/${remote.name}/`;
-      const fetched = await gitRunner(
-        root,
-        gitEnv,
-        TRANSPORTS,
-      )([
+      // Only the destinations named here are written or pruned; `--refmap=` keeps the remote's
+      // configured refspecs from writing anything else.
+      const fetched = await git([
         "fetch",
         "--no-tags",
+        "--prune",
+        "--refmap=",
         "--no-write-fetch-head",
         "--",
         remote.name,
         `+refs/heads/main:${source}`,
-        // Without `+`: a local release tag that differs from the remote's fails the fetch.
-        ...RELEASE_TAG_DIRS.map((dir) => `refs/tags/${dir}/*:refs/tags/${dir}/*`),
         ...RELEASE_TAG_DIRS.map((dir) => `+refs/tags/${dir}/*:${releases}${dir}/*`),
       ]).then(
         () => null,
@@ -154,7 +178,7 @@ export const releaseUnit = async (
         );
     }
 
-    const ident = await gitRunner(root, gitEnv)(["var", "GIT_AUTHOR_IDENT"]);
+    const ident = await git(["var", "GIT_AUTHOR_IDENT"]);
     const [, name = "", email = ""] = /^(.*) <(.*)> \d+ [+-]\d{4}$/.exec(ident.trim()) ?? [];
     const result = await buildRelease({
       repository: { root, env: gitEnv },
@@ -169,10 +193,7 @@ export const releaseUnit = async (
       const unpushed = (
         await Promise.all(
           result.unpublished.map((unitPath) =>
-            gitRunner(
-              root,
-              gitEnv,
-            )(["for-each-ref", "--format=%(refname)", `refs/tags/${unitPath}@*`]),
+            git(["for-each-ref", "--format=%(refname)", `refs/tags/${unitPath}@*`]),
           ),
         )
       )
@@ -184,7 +205,7 @@ export const releaseUnit = async (
           ...unpushed.map((ref) => `  git push ${remote.name} ${ref}`),
         );
     }
-    if (result.kind !== "released") return refusal(result, label);
+    if (result.kind !== "released") return refusal(result, label, remote?.name);
     return {
       ok: true,
       unit: result.unit,
@@ -193,7 +214,7 @@ export const releaseUnit = async (
       commit: result.commit,
       created: result.created,
       warnings: result.warnings,
-      remote: remote?.name ?? null,
+      remote: result.published ? null : (remote?.name ?? null),
     };
   } catch (error) {
     return failure("RELEASE_FAILED", error instanceof Error ? error.message : String(error));

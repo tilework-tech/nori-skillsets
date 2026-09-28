@@ -1,9 +1,7 @@
-import { spawn } from "node:child_process";
-
 import semver from "semver";
 
-import { readBlobs, validSegment } from "./gitSource.js";
-import { parseManifest, type Manifest } from "./manifest.js";
+import { gitRunner, latestVersion, readBlobs, validSegment, type GitRunner } from "./gitSource.js";
+import { parseManifest, scriptsProblem, type Manifest } from "./manifest.js";
 
 /**
  * The release build: closure resolution and the release tree, commit and tag, written against
@@ -12,44 +10,6 @@ import { parseManifest, type Manifest } from "./manifest.js";
  * specification, so the same inputs give the same tree. The conformance tests in
  * `src/commands/release.test.ts` hold them to that.
  */
-
-/** Runs one Git command in a repository and answers its stdout. */
-export type GitRunner = (
-  args: Array<string>,
-  input?: string,
-  env?: NodeJS.ProcessEnv,
-) => Promise<string>;
-
-/** A Git runner for `root`, which can feed a command its standard input. */
-export const gitRunner =
-  (root: string, env: NodeJS.ProcessEnv, config: Array<string> = []): GitRunner =>
-  (args, input, extra) =>
-    new Promise((resolve, reject) => {
-      const child = spawn("git", [...config.flatMap((item) => ["-c", item]), "-C", root, ...args], {
-        env: { ...env, ...extra },
-        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      });
-      const out: Array<Buffer> = [];
-      const errors: Array<Buffer> = [];
-      child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
-      child.stderr?.on("data", (chunk: Buffer) => errors.push(chunk));
-      child.on("error", reject);
-      // A command that exits before reading its input is reported by its exit status instead.
-      child.stdin?.on("error", () => undefined);
-      child.on("close", (code) => {
-        if (code === 0) {
-          resolve(Buffer.concat(out).toString("utf8"));
-          return;
-        }
-        const stderr = Buffer.concat(errors).toString("utf8").trim();
-        reject(
-          Object.assign(new Error(stderr || `git ${args[0] ?? ""} exited with ${code}`), {
-            exitCode: code,
-          }),
-        );
-      });
-      child.stdin?.end(input);
-    });
 
 export const MANIFEST_FILE = "nori.json";
 const SKILLS_DIR = "skills";
@@ -124,11 +84,8 @@ const readManifest = (source: string): { value: Manifest | null; messages: Array
   }
   const parsed = parseManifest(raw);
   if (!parsed.ok) return { value: null, messages: [parsed.message] };
-  if (parsed.value.type !== "skill" && (parsed.value.scripts?.length ?? 0) > 0)
-    return {
-      value: null,
-      messages: [`scripts are only allowed on a skill, not on a ${parsed.value.type}`],
-    };
+  const scripts = scriptsProblem(parsed.value);
+  if (scripts !== null) return { value: null, messages: [scripts] };
   return { value: parsed.value, messages: [] };
 };
 
@@ -147,6 +104,9 @@ const gitObjects = (raw: GitRunner) => {
   };
   return {
     resolve,
+    /** The object a ref names, without peeling it. */
+    ref: (name: string): Promise<string | null> =>
+      git(["rev-parse", "--verify", "--quiet", name]).catch(() => null),
     file: async (path: string, ref: string): Promise<string | null> => {
       const commit = await resolve(ref);
       if (commit === null) return null;
@@ -280,12 +240,8 @@ const edgesOf = (from: string, manifest: Manifest): Array<Edge> =>
 const highestPublished = (
   versions: ReadonlyArray<{ version: string; sha: string }>,
 ): { version: string; sha: string } | null => {
-  const exact = versions.filter((release) => isExactVersion(release.version));
-  const stable = exact.filter((release) => semver.prerelease(release.version) === null);
-  const ordered = [...(stable.length > 0 ? stable : exact)].sort((a, b) =>
-    semver.rcompare(a.version, b.version),
-  );
-  return ordered[0] ?? null;
+  const latest = latestVersion(versions.map((release) => release.version));
+  return versions.find((release) => release.version === latest) ?? null;
 };
 
 type Graph = ReadonlyMap<string, Set<string>>;
@@ -657,6 +613,8 @@ export type BuildResult =
       commit: string;
       /** False when the tag was already there, built from the same inputs. */
       created: boolean;
+      /** True when the tag was already among `releases`, rather than only in `refs/tags/`. */
+      published: boolean;
       /** Copied units left out because the skillset has its own of that name. */
       warnings: Array<string>;
     }
@@ -666,21 +624,33 @@ export type BuildResult =
   | { kind: "unit_not_found"; unit: string }
   | { kind: "manifest_invalid"; unit: string; messages: Array<string> }
   | { kind: "unresolved"; unpublished: Array<string>; messages: Array<string> }
-  | { kind: "version_conflict"; tag: string; commit: string };
+  /** A release of this version stands with other content. */
+  | { kind: "version_conflict"; tag: string; commit: string }
+  /** A tag only in `refs/tags/`, not among `releases`, that is not the release built now. */
+  | { kind: "local_tag_unpushed"; tag: string; commit: string }
+  /** The tag in `refs/tags/` is not the one of the same name among `releases`. */
+  | { kind: "local_tag_differs"; tag: string };
+
+const LOCAL_TAGS = "refs/tags/";
 
 /**
  * Builds one unit's release in `repository`: reads its manifest at `source`'s commit C, resolves
- * the dependency closure from the release tags under `releases`, and creates a commit whose only parent is C and an
- * annotated tag on it. No branch is written.
+ * the dependency closure from the release tags under `releases`, and creates a commit whose only
+ * parent is C and an annotated tag on it in `refs/tags/`. No branch is written.
  *
- * An existing tag is a replay when its commit has C as its only parent and exactly the planned
- * tree, and a version conflict otherwise. A replay writes nothing. The unit's own tag is always
- * looked up in `refs/tags/`, where it is created.
+ * The unit's own tag is looked up among `releases` first, then in `refs/tags/`. An existing tag is
+ * a replay when its commit has C as its only parent and exactly the planned tree; a replay writes
+ * nothing. Otherwise a tag among `releases` is a version conflict, and a tag only in `refs/tags/`
+ * is a local tag that was never published. A tag in `refs/tags/` that is not the one among
+ * `releases` is refused before anything is built.
  */
 export const buildRelease = async (input: {
   repository: { root: string; env: NodeJS.ProcessEnv };
   source: string;
-  /** The ref namespace whose tags are the releases dependencies resolve to, ending in `/`. */
+  /**
+   * The ref namespace whose tags are the releases, ending in `/`: `refs/tags/` for a repository
+   * that is its own source of releases.
+   */
   releases: string;
   unit: string;
   actor: Actor;
@@ -712,15 +682,28 @@ export const buildRelease = async (input: {
   const tag = formatTag(unit.path, version);
   if (tag === null) return { kind: "invalid_unit", unit: unit.path };
 
+  const publishedRef = `${input.releases}${tag}`;
+  const localRef = `${LOCAL_TAGS}${tag}`;
+  const published = await objects.ref(publishedRef);
+  const local = publishedRef === localRef ? null : await objects.ref(localRef);
+  if (published !== null && local !== null && local !== published)
+    return { kind: "local_tag_differs", tag };
+  const existingRef = published !== null ? publishedRef : local !== null ? localRef : null;
+
+  /** Why an existing tag is not this release. */
+  const refuse = (ref: string, commit: string): BuildResult =>
+    ref === publishedRef
+      ? { kind: "version_conflict", tag, commit }
+      : { kind: "local_tag_unpushed", tag, commit };
   /** An existing release commit, when it was built on this same head. */
   const releasedOnHead = async (existing: string): Promise<CommitObject | null> => {
     const found = await objects.commitObject(existing);
     return found !== null && found.parents.length === 1 && found.parents[0] === head ? found : null;
   };
-  const already = await objects.resolve(`refs/tags/${tag}`);
+  const already = existingRef === null ? null : await objects.resolve(existingRef);
   const alreadyOnHead = already === null ? null : await releasedOnHead(already);
-  if (already !== null && alreadyOnHead === null)
-    return { kind: "version_conflict", tag, commit: already };
+  if (existingRef !== null && already !== null && alreadyOnHead === null)
+    return refuse(existingRef, already);
 
   const { resolved, unpublished, diagnostics } = await resolveClosure({
     unitPath: unit.path,
@@ -743,21 +726,26 @@ export const buildRelease = async (input: {
         ? Object.entries(resolved).map(([unitPath, entry]) => ({ unitPath, commit: entry.sha }))
         : [],
   });
-  const released = (commit: string, created: boolean): BuildResult => ({
+  const released = (commit: string, created: boolean, ref: string | null): BuildResult => ({
     kind: "released",
     unit: unit.path,
     version,
     tag,
     commit,
     created,
+    published: ref === publishedRef,
     warnings: plan.warnings,
   });
-  const settle = async (existing: string, found: CommitObject | null): Promise<BuildResult> =>
+  const settle = async (
+    ref: string,
+    existing: string,
+    found: CommitObject | null,
+  ): Promise<BuildResult> =>
     found !== null && (await matchesRelease(objects, plan, found.tree))
-      ? released(existing, false)
-      : { kind: "version_conflict", tag, commit: existing };
+      ? released(existing, false, ref)
+      : refuse(ref, existing);
 
-  if (already !== null) return settle(already, alreadyOnHead);
+  if (existingRef !== null && already !== null) return settle(existingRef, already, alreadyOnHead);
 
   const commit = await objects.createCommit({
     tree: await writeRelease(objects, plan),
@@ -772,10 +760,10 @@ export const buildRelease = async (input: {
     tagger: identityOf(actor),
   });
   if (outcome === "exists") {
-    const raced = await objects.resolve(`refs/tags/${tag}`);
+    const raced = await objects.resolve(localRef);
     return raced === null
-      ? { kind: "version_conflict", tag, commit }
-      : settle(raced, await releasedOnHead(raced));
+      ? refuse(localRef, commit)
+      : settle(localRef, raced, await releasedOnHead(raced));
   }
-  return released(commit, true);
+  return released(commit, true, null);
 };

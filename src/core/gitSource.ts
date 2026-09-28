@@ -1,17 +1,15 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import semver from "semver";
 
 import { isGitUrl, registrarCredentialConfig } from "./gitRemote.js";
-import { parseManifest, type Manifest } from "./manifest.js";
+import { parseManifest, scriptsProblem, type Manifest } from "./manifest.js";
 import { validateUnitName } from "./names.js";
 import { readSkillsetAt, type Skillset } from "./skillset.js";
 
-const exec = promisify(execFile);
 export type SourceIdentity = {
   name: string;
   version: string;
@@ -69,8 +67,8 @@ const manifestOf = (unit: string, files: Files, version?: string): Manifest => {
   if (bytes === undefined) throw new Error(`Missing manifest ${unit}/nori.json`);
   const parsed = parseManifest(parseSourceJson(bytes, `${unit}/nori.json`));
   if (!parsed.ok) throw new Error(`Invalid manifest ${unit}/nori.json: ${parsed.message}`);
-  if (parsed.value.type !== "skill" && (parsed.value.scripts?.length ?? 0) > 0)
-    throw new Error(`Invalid manifest ${unit}: scripts are only allowed on a skill`);
+  const scripts = scriptsProblem(parsed.value);
+  if (scripts !== null) throw new Error(`Invalid manifest ${unit}: ${scripts}`);
   const { name, kind } = unitParts(unit);
   const type = kind === "skillsets" ? "skillset" : kind === "skills" ? "skill" : "subagent";
   if (
@@ -199,15 +197,51 @@ export const isolatedGitEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   return gitEnv;
 };
 
-const gitIn =
-  (dir: string, env: NodeJS.ProcessEnv, config: string[] = []) =>
-  async (...args: string[]): Promise<string> =>
-    (
-      await exec("git", [...config.flatMap((item) => ["-c", item]), "-C", dir, ...args], {
-        env,
-        maxBuffer: 64 * 1024 * 1024,
-      })
-    ).stdout.trimEnd();
+/** Runs one Git command in a repository and answers its stdout. */
+export type GitRunner = (
+  args: Array<string>,
+  input?: string,
+  env?: NodeJS.ProcessEnv,
+) => Promise<string>;
+
+/**
+ * A Git runner for `dir`, which can feed a command its standard input. A failure carries Git's
+ * stderr as its message and the exit status as `exitCode`.
+ */
+export const gitRunner =
+  (dir: string, env: NodeJS.ProcessEnv, config: Array<string> = []): GitRunner =>
+  (args, input, extra) =>
+    new Promise((resolve, reject) => {
+      const child = spawn("git", [...config.flatMap((item) => ["-c", item]), "-C", dir, ...args], {
+        env: { ...env, ...extra },
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      });
+      const out: Array<Buffer> = [];
+      const errors: Array<Buffer> = [];
+      child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
+      child.stderr?.on("data", (chunk: Buffer) => errors.push(chunk));
+      child.on("error", reject);
+      // A command that exits before reading its input is reported by its exit status instead.
+      child.stdin?.on("error", () => undefined);
+      child.on("close", (code) => {
+        if (code === 0) {
+          resolve(Buffer.concat(out).toString("utf8"));
+          return;
+        }
+        const stderr = Buffer.concat(errors).toString("utf8").trim();
+        reject(
+          Object.assign(new Error(stderr || `git ${args[0] ?? ""} exited with ${code}`), {
+            exitCode: code,
+          }),
+        );
+      });
+      child.stdin?.end(input);
+    });
+
+const gitIn = (dir: string, env: NodeJS.ProcessEnv, config: string[] = []) => {
+  const run = gitRunner(dir, env, config);
+  return async (...args: string[]): Promise<string> => (await run(args)).trimEnd();
+};
 
 /** The root of the checkout `repository` names, refusing anything else. */
 export const checkoutRoot = async (repository: string, env: NodeJS.ProcessEnv): Promise<string> => {
@@ -264,9 +298,9 @@ const transportConfig = async (git: ReturnType<typeof gitIn>): Promise<string[]>
     "--null",
     "--get-regexp",
     "^(http\\..*|credential\\..*|core\\.sshcommand|ssh\\..*)$",
-  ).catch((error: { code?: number }) => {
+  ).catch((error: { exitCode?: number }) => {
     // Exit status 1 means nothing matched.
-    if (error.code === 1) return "";
+    if (error.exitCode === 1) return "";
     throw error;
   });
   return listed
@@ -350,13 +384,9 @@ const readLocal = async (root: string, unit: string): Promise<Source> => {
   return { files, problems };
 };
 
-/** The latest release among `<unit>@<version>` tag names: highest stable, else highest prerelease. */
-const latestVersion = (unit: string, refs: string[]): string | undefined => {
-  const prefix = `refs/tags/${unit}@`;
-  const versions = refs
-    .filter((ref) => ref.startsWith(prefix))
-    .map((ref) => ref.slice(prefix.length))
-    .filter((version) => semver.valid(version) === version);
+/** The latest release among exact versions: the highest stable, else the highest prerelease. */
+export const latestVersion = (candidates: ReadonlyArray<string>): string | undefined => {
+  const versions = candidates.filter((version) => semver.valid(version) === version);
   const stable = versions.filter((version) => semver.prerelease(version) === null);
   return (stable.length ? stable : versions).sort(semver.rcompare)[0];
 };
@@ -474,9 +504,12 @@ export const prepareSources = async (
           .split("\n")
           .filter(Boolean)
           .map((line) => line.split("\t"));
+        const prefix = `refs/tags/${unit}@`;
         const version = latestVersion(
-          unit,
-          listed.map(([, ref]) => ref ?? ""),
+          listed
+            .map(([, ref]) => ref ?? "")
+            .filter((ref) => ref.startsWith(prefix))
+            .map((ref) => ref.slice(prefix.length)),
         );
         if (version === undefined)
           throw new Error(`No published release tags for ${unit}; publish it or use layer --local`);
