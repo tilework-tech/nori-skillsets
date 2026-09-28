@@ -133,21 +133,31 @@ describe("published Git sources", () => {
     }
   });
 
-  test("ignores a folder name no unit can have", async () => {
+  test("ignores a hidden folder among a skillset's units", async () => {
     await repo.write("skillsets/team/skills/.draft/nori.json", "{}");
     await repo.write("skillsets/team/skills/.draft/SKILL.md", "draft");
     await releaseGitUnit(repo, "skillsets/team");
     expect((await published()).layers[0]?.skills).toEqual([]);
   });
 
-  test("refuses a copied unit whose manifest names another unit", async () => {
+  test.each([
+    ["names another unit", { name: "other", type: "skill" }],
+    ["gives another type", { name: "review", type: "subagent" }],
+  ])("refuses a copied unit whose manifest %s", async (_, identity) => {
     await writeGitUnit(repo, "skills/review");
-    await repo.write(
-      "skills/review/nori.json",
-      JSON.stringify({ name: "other", version: "1.0.0", type: "skill" }),
-    );
+    await repo.write("skills/review/nori.json", JSON.stringify({ ...identity, version: "1.0.0" }));
     await releaseGitUnit(repo, "skillsets/team", "1.0.0", { copies: ["skills/review"] });
     await expect(published()).rejects.toThrow(/skills\/review/);
+  });
+
+  test("refuses a unit manifest in a folder whose name is not a valid unit name", async () => {
+    await repo.write(
+      "skillsets/team/skills/review.lock/nori.json",
+      JSON.stringify({ name: "review", version: "1.0.0", type: "skill" }),
+    );
+    await repo.write("skillsets/team/skills/review.lock/SKILL.md", "review");
+    await releaseGitUnit(repo, "skillsets/team");
+    await expect(published()).rejects.toThrow(/review\.lock/);
   });
 
   test("does not silently fall back when the highest release is malformed", async () => {

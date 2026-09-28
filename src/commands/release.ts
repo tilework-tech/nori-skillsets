@@ -38,8 +38,18 @@ const failure = (code: string, message: string, usage = false): ReleaseResult =>
 /** The release tag folders fetched from the remote. */
 const RELEASE_TAG_DIRS = ["skillsets", "skills", "agents"];
 
-/** A URL in the form `registrarGitUrl` writes it, so equal endpoints compare equal. */
-const normalized = (url: string): string => (URL.canParse(url) ? new URL(url).href : url);
+/**
+ * A URL reduced to the endpoint it names, so spellings Git treats alike compare equal: no user
+ * name or password, and no trailing `/` or `.git`.
+ */
+const normalized = (url: string): string => {
+  if (!URL.canParse(url)) return url;
+  const parsed = new URL(url);
+  parsed.username = "";
+  parsed.password = "";
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "").replace(/\.git$/, "");
+  return parsed.href;
+};
 
 /** Why a build did not create a release, as a failure a terminal user can act on. */
 const refusal = (

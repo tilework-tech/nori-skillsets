@@ -250,6 +250,22 @@ describe("release", () => {
     expect(await localTags()).toEqual([]);
   });
 
+  test.each([
+    ["without .git", "http://127.0.0.1:9/git/repository"],
+    ["with a trailing slash", "http://127.0.0.1:9/git/repository.git/"],
+    ["with a user name", "http://someone@127.0.0.1:9/git/repository.git"],
+  ])("refuses a remote that names the logged-in registrar's repository %s", async (_, url) => {
+    await saveCredentials(
+      { registrar: "http://127.0.0.1:9", token: `nori_testorg_${"a".repeat(64)}` },
+      env,
+    );
+    await checkout.git("remote", "set-url", "origin", url);
+    await writeGitUnit(checkout, "skills/x", "1.0.0");
+    await checkout.commit();
+
+    expect((await refused("skills/x")).code).toBe("REGISTRAR_REMOTE");
+  });
+
   test("refuses a repository setting that is a Git URL", async () => {
     await useRepository("https://example.invalid/skillsets.git");
 
@@ -497,6 +513,30 @@ describe("release", () => {
       "agents/helper@1.0.0",
       "skills/base@1.0.0",
       "skills/clash@1.0.0",
+    ]);
+  });
+
+  test("copies the dependencies of a shared unit that the skillset's own unit replaces", async () => {
+    await writeGitUnit(checkout, "skills/base", "1.0.0");
+    await writeGitUnit(checkout, "skills/clash", "1.0.0", {
+      dependencies: { skills: { base: "1.0.0" } },
+    });
+    await writeGitUnit(checkout, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { clash: "1.0.0" } },
+    });
+    await checkout.write("skillsets/team/skills/clash/SKILL.md", "own clash\n");
+    await merge();
+    for (const unit of ["skills/base", "skills/clash"])
+      await push(`refs/tags/${(await released(unit)).tag}`);
+
+    await released("skillsets/team");
+
+    expect(await files("skillsets/team@1.0.0")).toEqual([
+      "skillsets/team/AGENTS.md",
+      "skillsets/team/nori.json",
+      "skillsets/team/skills/base/SKILL.md",
+      "skillsets/team/skills/base/nori.json",
+      "skillsets/team/skills/clash/SKILL.md",
     ]);
   });
 

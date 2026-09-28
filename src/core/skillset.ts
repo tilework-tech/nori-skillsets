@@ -35,7 +35,7 @@ export type SkillsetFile = { relative: string; contents: string };
 /** A skill or subagent, with everything it ships and the version it can prove. */
 export type SkillsetUnit = {
   name: string;
-  /** Absent when nothing recorded one, which puts the unit at the bottom of any comparison. */
+  /** Absent when the unit carries no readable `nori.json`. Shown only; never compared. */
   version: string | undefined;
   files: Array<SkillsetFile>;
 };
@@ -112,7 +112,7 @@ const unitFiles = async (
 ): Promise<Array<SkillsetFile>> =>
   readTextTree({ dir, label, problems, accept: (relative) => relative !== MANIFEST_FILE });
 
-/** The version a copied-in unit recorded for itself, if it recorded a readable one. */
+/** The version a unit's `nori.json` records, if it carries a readable one. */
 const unitVersion = async (
   dir: string,
   label: string,

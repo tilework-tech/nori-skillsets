@@ -88,7 +88,7 @@ const within = (files: Files, prefix: string): Files =>
       .map(([relative, bytes]) => [relative.slice(prefix.length), bytes]),
   );
 
-/** The unit folders under a skillset's `skills/` and `agents/`. */
+/** The unit folders under a skillset's `skills/` and `agents/`: every folder that is not hidden. */
 const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
   const found = new Map<string, { dir: SharedDir; name: string }>();
   for (const relative of files.keys()) {
@@ -96,7 +96,7 @@ const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
     if (
       (dir === "skills" || dir === "agents") &&
       name !== undefined &&
-      validSegment(name) &&
+      !name.startsWith(".") &&
       rest !== undefined
     )
       found.set(`${dir}/${name}`, { dir, name });
@@ -105,8 +105,9 @@ const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
 };
 
 /**
- * Checks every unit in a skillset folder that carries a manifest — a shared unit copied in — against
- * the folder it sits in. A release read and a local preview apply the same check.
+ * Checks every unit in a skillset folder that carries a manifest against the folder it sits in:
+ * the manifest must give that folder's name and type. A release read and a local preview apply
+ * the same check.
  */
 const checkCopiedUnits = (files: Files, label: string): void => {
   for (const { dir, name } of unitFolders(files)) {
@@ -393,8 +394,8 @@ export const latestVersion = (candidates: ReadonlyArray<string>): string | undef
 
 /**
  * Reads one release: the tag's commit, fetched without history into `store`, whose tree must hold
- * nothing but the skillset's folder. Copied shared units must carry a manifest that matches the
- * folder they sit in.
+ * nothing but the skillset's folder. Any unit that carries a manifest must match the folder it
+ * sits in.
  */
 const readRelease = async (
   store: string,

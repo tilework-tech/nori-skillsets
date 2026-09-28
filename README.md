@@ -63,13 +63,15 @@ existing selection neither duplicates it nor changes its position.
 The latest release is the highest stable semantic version, or the highest prerelease when no
 stable release exists. A release already contains every shared skill and agent the skillset
 depends on, so nothing else is fetched. The release must hold only `skillsets/<name>/`; any other
-content, or a copied unit whose manifest does not match its folder, fails visibly. All requested
-sources are prepared before project output changes.
+content, or a `nori.json` in any of the skillset's `skills/` or `agents/` folders that does not
+give that folder's name and type, fails visibly. All requested sources are prepared before project
+output changes.
 
 `--local` previews a checkout's working tree, including uncommitted changes, without a fetch or
 published-release requirement. It copies the shared skills and agents the skillset depends on from
 the working tree, as a release would; a shared unit with the same name as one of the skillset's
-own is left out and reported. It applies only to that invocation. The next ordinary `layer`
+own is left out and reported. Unit manifests are checked against their folders as for a release.
+It applies only to that invocation. The next ordinary `layer`
 returns to published releases. Source symlinks and unsafe paths are rejected; unsupported content
 is reported.
 
@@ -169,7 +171,8 @@ and suggests deleting it with `git tag -d` or pushing it as it is. A local tag t
 the remote's tag of the same name is refused; delete yours.
 When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
 kept and a warning names both. `release` refuses a repository whose remote is the logged-in
-registrar's Git endpoint: publish through the registrar there. It uses the machine's ordinary Git
+registrar's Git endpoint, however the URL spells it (with or without a user name, a trailing `/`
+or `.git`): publish through the registrar there. It uses the machine's ordinary Git
 credentials. See [the command](src/commands/release.ts) and [the build](src/core/release.ts).
 
 ### Hosting releases without a registrar
