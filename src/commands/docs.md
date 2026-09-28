@@ -44,14 +44,14 @@ releaseUnit (commands/release.ts)
 - Compile refusals are per-path outcomes. They do not mean every desired path was written, and must remain visible to callers.
 - `release` outcomes for the unit's own tag with a remote (the build's result kinds are translated to user-facing codes here). Without a remote, local tags are the releases, so only the first, second and last rows apply and there is never a push hint:
 
-| Situation | Outcome |
-| --- | --- |
-| Remote already has the tag with the same planned content | Success, `created: false`, `remote: null` (nothing to push, no local tag written) |
-| Remote has the tag with other content | `VERSION_CONFLICT` |
-| Only a local tag exists and it matches | Success, `created: false`, push hint for the remote |
-| Only a local tag exists and it does not match | `LOCAL_TAG_UNPUSHED` (delete with `git tag -d` or push it as it is) |
-| Local tag is a different object from the remote's tag of the same name | `LOCAL_TAG_DIFFERS`, before anything is built |
-| No tag anywhere | Tag created in `refs/tags/`, push hint for the remote |
+| Situation                                                              | Outcome                                                                           |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Remote already has the tag with the same planned content               | Success, `created: false`, `remote: null` (nothing to push, no local tag written) |
+| Remote has the tag with other content                                  | `VERSION_CONFLICT`                                                                |
+| Only a local tag exists and it matches                                 | Success, `created: false`, push hint for the remote                               |
+| Only a local tag exists and it does not match                          | `LOCAL_TAG_UNPUSHED` (delete with `git tag -d` or push it as it is)               |
+| Local tag is a different object from the remote's tag of the same name | `LOCAL_TAG_DIFFERS`, before anything is built                                     |
+| No tag anywhere                                                        | Tag created in `refs/tags/`, push hint for the remote                             |
 
 - Invalid unit paths and skillset members are the only usage failures (exit 2); every other refusal, including `RELEASE_FAILED` for unexpected Git errors, is exit 1.
 
