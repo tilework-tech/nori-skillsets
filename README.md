@@ -159,7 +159,8 @@ branches, and uncommitted work are never released, so push and merge the version
 checkout without a remote is its own repository, and there `release` builds from the checkout's
 `main`. The release commit and annotated tag are created in the checkout, and nothing is pushed.
 A local release tag that differs from the remote's makes the fetch fail rather than being
-overwritten. Running `release` again for a tag that already holds the same content reports that it
+overwritten. Dependencies are copied only from releases the remote has: push a dependency's tag
+before releasing the skillsets that use it. Running `release` again for a tag that already holds the same content reports that it
 exists and writes nothing; the same version with other content is refused, so bump the version.
 When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
 kept and a warning names both. `release` refuses a repository whose remote is the logged-in

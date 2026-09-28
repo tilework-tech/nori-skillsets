@@ -289,6 +289,22 @@ describe("release", () => {
     expect(await localTags()).toEqual([]);
   });
 
+  test("does not count a dependency release that was never pushed", async () => {
+    await writeGitUnit(checkout, "skills/base", "1.0.0");
+    await writeGitUnit(checkout, "skillsets/team", "1.0.0", {
+      dependencies: { skills: { base: "1.0.0" } },
+    });
+    await merge();
+    await released("skills/base");
+
+    const error = await refused("skillsets/team");
+
+    expect(error.code).toBe("UNRESOLVED");
+    expect(error.message).toContain("Release these first: skills/base");
+    expect(error.message).toContain("git push origin refs/tags/skills/base@1.0.0");
+    expect(await localTags()).toEqual(["skills/base@1.0.0"]);
+  });
+
   test("refuses a dependency whose releases are all below its floor", async () => {
     await writeGitUnit(checkout, "skills/base", "1.0.0");
     await merge();

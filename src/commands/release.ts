@@ -114,6 +114,7 @@ export const releaseUnit = async (
     const root = await checkoutRoot(repositoryLocation(repository), gitEnv);
     const remote = await checkoutRemote(root, gitEnv);
     let source = "refs/heads/main";
+    let releases = "refs/tags/";
     if (remote !== null) {
       const credentials = await resolveCredentials(env);
       if (
@@ -126,6 +127,8 @@ export const releaseUnit = async (
             "Publish through the registrar instead.",
         );
       source = `refs/remotes/${remote.name}/main`;
+      // Dependencies resolve only to releases the remote has, as a registrar reading it would.
+      releases = `refs/nori/remote-tags/${remote.name}/`;
       const fetched = await gitRunner(
         root,
         gitEnv,
@@ -139,6 +142,7 @@ export const releaseUnit = async (
         `+refs/heads/main:${source}`,
         // Without `+`: a local release tag that differs from the remote's fails the fetch.
         ...RELEASE_TAG_DIRS.map((dir) => `refs/tags/${dir}/*:refs/tags/${dir}/*`),
+        ...RELEASE_TAG_DIRS.map((dir) => `+refs/tags/${dir}/*:${releases}${dir}/*`),
       ]).then(
         () => null,
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -155,10 +159,31 @@ export const releaseUnit = async (
     const result = await buildRelease({
       repository: { root, env: gitEnv },
       source,
+      releases,
       unit: unit.path,
       actor: { login: name, name, email },
     });
     const label = remote === null ? "main" : `${remote.name}/main`;
+    if (result.kind === "unresolved" && remote !== null) {
+      // A release tag only this checkout has does not count until it is pushed.
+      const unpushed = (
+        await Promise.all(
+          result.unpublished.map((unitPath) =>
+            gitRunner(
+              root,
+              gitEnv,
+            )(["for-each-ref", "--format=%(refname)", `refs/tags/${unitPath}@*`]),
+          ),
+        )
+      )
+        .flatMap((listed) => listed.split("\n"))
+        .filter(Boolean);
+      if (unpushed.length > 0)
+        result.messages.push(
+          "These releases exist only in this checkout. Push them first:",
+          ...unpushed.map((ref) => `  git push ${remote.name} ${ref}`),
+        );
+    }
     if (result.kind !== "released") return refusal(result, label);
     return {
       ok: true,

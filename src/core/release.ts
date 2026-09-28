@@ -152,10 +152,12 @@ const gitObjects = (raw: GitRunner) => {
       if (commit === null) return null;
       return raw(["cat-file", "blob", `${commit}:${path}`]).catch(() => null);
     },
-    tagNames: async (): Promise<Array<string>> =>
-      (await git(["for-each-ref", "--format=%(refname:strip=2)", "refs/tags/"]))
+    /** The ref names under `namespace`, without it. */
+    tagNames: async (namespace: string): Promise<Array<string>> =>
+      (await git(["for-each-ref", "--format=%(refname)", namespace]))
         .split("\n")
-        .filter(Boolean),
+        .filter((ref) => ref.startsWith(namespace))
+        .map((ref) => ref.slice(namespace.length)),
     subtree: async (commit: string, path: string): Promise<string | null> => {
       const sha = await git(["rev-parse", "--verify", "--quiet", `${commit}:${path}`]).catch(
         () => null,
@@ -243,14 +245,14 @@ type Catalog = {
   manifest: (unitPath: string, version: string) => Promise<string | null>;
 };
 
-/** The catalog of releases, read from the repository's release tags. */
-const tagCatalog = (objects: Objects): Catalog => ({
+/** The catalog of releases, read from the release tags under `namespace`. */
+const tagCatalog = (objects: Objects, namespace: string): Catalog => ({
   versions: async (unitPath) => {
     const found = await Promise.all(
-      (await objects.tagNames()).map(async (name) => {
+      (await objects.tagNames(namespace)).map(async (name) => {
         const tag = parseTag(name);
         if (tag === null || tag.unitPath !== unitPath) return null;
-        const sha = await objects.resolve(`refs/tags/${name}`);
+        const sha = await objects.resolve(`${namespace}${name}`);
         return sha === null ? null : { version: tag.version, sha };
       }),
     );
@@ -258,7 +260,7 @@ const tagCatalog = (objects: Objects): Catalog => ({
   },
   manifest: async (unitPath, version) => {
     const tag = formatTag(unitPath, version);
-    return tag === null ? null : objects.file(`${unitPath}/${MANIFEST_FILE}`, `refs/tags/${tag}`);
+    return tag === null ? null : objects.file(`${unitPath}/${MANIFEST_FILE}`, `${namespace}${tag}`);
   },
 });
 
@@ -668,15 +670,18 @@ export type BuildResult =
 
 /**
  * Builds one unit's release in `repository`: reads its manifest at `source`'s commit C, resolves
- * the dependency closure from the release tags, and creates a commit whose only parent is C and an
+ * the dependency closure from the release tags under `releases`, and creates a commit whose only parent is C and an
  * annotated tag on it. No branch is written.
  *
  * An existing tag is a replay when its commit has C as its only parent and exactly the planned
- * tree, and a version conflict otherwise. A replay writes nothing.
+ * tree, and a version conflict otherwise. A replay writes nothing. The unit's own tag is always
+ * looked up in `refs/tags/`, where it is created.
  */
 export const buildRelease = async (input: {
   repository: { root: string; env: NodeJS.ProcessEnv };
   source: string;
+  /** The ref namespace whose tags are the releases dependencies resolve to, ending in `/`. */
+  releases: string;
   unit: string;
   actor: Actor;
 }): Promise<BuildResult> => {
@@ -720,7 +725,7 @@ export const buildRelease = async (input: {
   const { resolved, unpublished, diagnostics } = await resolveClosure({
     unitPath: unit.path,
     manifest,
-    catalog: tagCatalog(objects),
+    catalog: tagCatalog(objects, input.releases),
     mainManifests: await sharedManifests(git, repository, head),
   });
   if (resolved === null)
