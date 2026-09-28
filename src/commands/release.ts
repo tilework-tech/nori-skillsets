@@ -91,6 +91,12 @@ const refusal = (
           ...result.messages,
         ].join("\n"),
       );
+    case "release_invalid":
+      return failure(
+        "RELEASE_INVALID",
+        `${result.unit} on ${source} cannot be released, because layer could not read the ` +
+          `release: ${result.messages.join("; ")}`,
+      );
     case "version_conflict":
       return failure(
         "VERSION_CONFLICT",

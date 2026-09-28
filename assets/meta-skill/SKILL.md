@@ -98,7 +98,8 @@ local commits, other branches or uncommitted work), creates the commit and tag l
 pushes nothing. A checkout without a remote releases its own `main`. Release shared dependencies
 first if they have no satisfying release, and push their tags before releasing the skillset;
 `release` names them. It refuses a repository whose
-remote is the registrar's: publish through the registrar there. Pushed release tags cannot be
+remote is the registrar's: publish through the registrar there. It also refuses, before tagging,
+a release `layer` could not read, such as one holding a symlink. Pushed release tags cannot be
 moved or deleted only where the registrar or the Git host's tag protection enforces it.
 
 Ordinary `layer` lists the skillset's release tags and fetches only the latest release's commit:

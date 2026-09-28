@@ -168,7 +168,9 @@ the same content reports that it exists and writes nothing; the same version wit
 is refused, so bump the version. A tag you created but have not pushed is reported with its push
 command if it still matches; if it no longer does (for example `main` moved), `release` says so
 and suggests deleting it with `git tag -d` or pushing it as it is. A local tag that differs from
-the remote's tag of the same name is refused; delete yours.
+the remote's tag of the same name is refused; delete yours. A release that `layer` could not read
+(a symlink anywhere in it, or a skill or agent folder in a skillset whose `nori.json` does not give
+that folder's name and type) is refused with `RELEASE_INVALID` before any commit or tag is made.
 When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
 kept and a warning names both. `release` refuses a repository whose remote is the logged-in
 registrar's Git endpoint, however the URL spells it (with or without a user name, a trailing `/`

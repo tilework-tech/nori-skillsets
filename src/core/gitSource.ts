@@ -104,6 +104,9 @@ const unitFolders = (files: Files): Array<{ dir: SharedDir; name: string }> => {
   return [...found.values()];
 };
 
+/** A release whose content `layer` refuses to read. */
+export class ReleaseShapeError extends Error {}
+
 /**
  * Checks every unit in a skillset folder that carries a manifest against the folder it sits in:
  * the manifest must give that folder's name and type. A release read and a local preview apply
@@ -116,7 +119,7 @@ const checkCopiedUnits = (files: Files, label: string): void => {
     try {
       manifestOf(`${dir}/${name}`, copy);
     } catch (error) {
-      throw new Error(
+      throw new ReleaseShapeError(
         `${label} carries ${dir}/${name} with a manifest that does not match it: ${
           error instanceof Error ? error.message : String(error)
         }`,
@@ -393,35 +396,34 @@ export const latestVersion = (candidates: ReadonlyArray<string>): string | undef
 };
 
 /**
- * Reads one release: the tag's commit, fetched without history into `store`, whose tree must hold
- * nothing but the skillset's folder. Any unit that carries a manifest must match the folder it
- * sits in.
+ * Reads the release tree `treeish` in `repository` the way `layer` reads a release: it must hold
+ * nothing but `unit`'s folder, no symlinks, and any unit that carries a manifest must match the
+ * folder it sits in. Content `layer` refuses throws a `ReleaseShapeError`.
  */
-const readRelease = async (
-  store: string,
+export const readReleaseTree = async (
+  repository: string,
   env: NodeJS.ProcessEnv,
   unit: string,
-  tag: string,
-): Promise<Source & { commit: string }> => {
-  const git = gitIn(store, env);
-  const commit = await git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
-  const listed = await git("ls-tree", "-r", "-z", commit);
+  treeish: string,
+  label: string,
+): Promise<Source> => {
+  const listed = await gitIn(repository, env)("ls-tree", "-r", "-z", treeish);
   const blobs: Array<{ relative: string; sha: string }> = [];
   const problems: string[] = [];
   for (const record of listed.split("\0").filter(Boolean)) {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(record);
-    if (match === null) throw new Error(`Invalid Git tree for ${tag}`);
+    if (match === null) throw new Error(`Invalid Git tree for ${label}`);
     const [, mode, type, sha, full] = match;
     if (full === undefined || sha === undefined || !full.startsWith(`${unit}/`))
-      throw new Error(`Release ${tag} holds ${full ?? "a file"}, outside ${unit}/`);
+      throw new ReleaseShapeError(`${label} holds ${full ?? "a file"}, outside ${unit}/`);
     const relative = full.slice(unit.length + 1);
     if (
       relative
         .split("/")
         .some((part) => part === ".." || part === "." || part === "" || part.includes("\\"))
     )
-      throw new Error(`Unsafe source path ${full}`);
-    if (mode === "120000") throw new Error(`Unsafe published source symlink ${full}`);
+      throw new ReleaseShapeError(`Unsafe source path ${full}`);
+    if (mode === "120000") throw new ReleaseShapeError(`Unsafe published source symlink ${full}`);
     if (type !== "blob" || !["100644", "100755"].includes(mode ?? "")) {
       problems.push(`${full} is unsupported and was skipped`);
       continue;
@@ -429,7 +431,7 @@ const readRelease = async (
     blobs.push({ relative, sha });
   }
   const contents = await readBlobs(
-    store,
+    repository,
     env,
     blobs.map((blob) => blob.sha),
   );
@@ -438,8 +440,19 @@ const readRelease = async (
     const bytes = contents[index];
     if (bytes !== undefined) files.set(blob.relative, bytes);
   });
-  checkCopiedUnits(files, `Release ${tag}`);
-  return { files, problems, commit };
+  checkCopiedUnits(files, label);
+  return { files, problems };
+};
+
+/** Reads one release: the tag's commit, fetched without history into `store`. */
+const readRelease = async (
+  store: string,
+  env: NodeJS.ProcessEnv,
+  unit: string,
+  tag: string,
+): Promise<Source & { commit: string }> => {
+  const commit = await gitIn(store, env)("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
+  return { ...(await readReleaseTree(store, env, unit, commit, `Release ${tag}`)), commit };
 };
 
 /**
