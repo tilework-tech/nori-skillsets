@@ -15,7 +15,7 @@ Path: @/assets
 ### Core Implementation
 
 - Every nonempty stack includes the bundled skill unless authored content overrides its name. It receives normal target mapping and ownership protection.
-- The instructions cover choosing a Git URL or checkout repository, checkout editing layout (skillset-owned `skills/` and `agents/` without manifests, shared top-level units with manifests declared under `dependencies.skills`/`dependencies.agents`), local preview, and releasing through the registrar or the standalone `nori-release` utility, which produce bundled release tags.
+- The instructions cover choosing a Git URL or checkout repository, checkout editing layout (skillset-owned `skills/` and `agents/` without manifests, shared top-level units with manifests declared under `dependencies.skills`/`dependencies.agents`), local preview, and releasing through the registrar or `nori-skillsets release`, which produce bundled release tags.
 
 ### Things to Know
 

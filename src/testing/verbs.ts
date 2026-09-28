@@ -6,7 +6,7 @@
  * `help` is commander's own and appears under every command that has subcommands, so it is not
  * listed here — see `HELP_COMMAND`.
  */
-export const VERBS = ["clone", "layer", "unlayer", "init", "status", "config"];
+export const VERBS = ["clone", "release", "layer", "unlayer", "init", "status", "config"];
 
 /** Commander adds this under every command that has subcommands of its own. */
 export const HELP_COMMAND = "help";

@@ -26,7 +26,7 @@ const SHARED_DIRS = ["skills", "agents"] as const;
 type SharedDir = (typeof SHARED_DIRS)[number];
 
 /** Registrar unit names must be legal individual Git ref components. */
-const validSegment = (value: string): boolean =>
+export const validSegment = (value: string): boolean =>
   value !== "" &&
   !/[ ~^:?*[\\]/.test(value) &&
   ![...value].some(
@@ -128,7 +128,7 @@ const checkCopiedUnits = (files: Files, label: string): void => {
 };
 
 /** A single batch reads all blobs for a unit, preserving binary bytes for diagnostics. */
-const readBlobs = (
+export const readBlobs = (
   repository: string,
   env: NodeJS.ProcessEnv,
   hashes: string[],
@@ -179,7 +179,7 @@ const readBlobs = (
   });
 
 /** An environment in which Git reads only the repository this invocation names. */
-const isolatedGitEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+export const isolatedGitEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const gitEnv: NodeJS.ProcessEnv = {
     ...env,
     GIT_TERMINAL_PROMPT: "0",
@@ -210,7 +210,7 @@ const gitIn =
     ).stdout.trimEnd();
 
 /** The root of the checkout `repository` names, refusing anything else. */
-const checkoutRoot = async (repository: string, env: NodeJS.ProcessEnv): Promise<string> => {
+export const checkoutRoot = async (repository: string, env: NodeJS.ProcessEnv): Promise<string> => {
   const root = path.resolve(repository);
   const git = gitIn(root, env);
   const inside = await git("rev-parse", "--is-inside-work-tree").catch(() => "false");
@@ -223,8 +223,24 @@ const checkoutRoot = async (repository: string, env: NodeJS.ProcessEnv): Promise
 };
 
 /**
- * Where releases are read from: a Git URL as given, or a checkout's `origin` remote (else its
- * first remote). A checkout without remotes is its own repository.
+ * A checkout's `origin` remote, else its first remote, with its URL; a relative path is resolved
+ * against the checkout. Null for a checkout without remotes, which is its own repository.
+ */
+export const checkoutRemote = async (
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ name: string; url: string } | null> => {
+  const git = gitIn(root, env);
+  const remotes = (await git("remote")).split("\n").filter(Boolean);
+  const name = remotes.includes("origin") ? "origin" : remotes[0];
+  if (name === undefined) return null;
+  const url = await git("remote", "get-url", name);
+  return { name, url: isGitUrl(url) ? url : path.resolve(root, url) };
+};
+
+/**
+ * Where releases are read from: a Git URL as given, or a checkout's remote (see
+ * `checkoutRemote`). A checkout without remotes is its own repository.
  */
 const remoteOf = async (
   repository: string,
@@ -232,15 +248,9 @@ const remoteOf = async (
 ): Promise<{ url: string; config: string[] }> => {
   if (isGitUrl(repository)) return { url: repository, config: [] };
   const root = await checkoutRoot(repository, env);
-  const git = gitIn(root, env);
-  const remotes = (await git("remote")).split("\n").filter(Boolean);
-  const remote = remotes.includes("origin") ? "origin" : remotes[0];
-  if (remote === undefined) return { url: root, config: [] };
-  const url = await git("remote", "get-url", remote);
-  return {
-    url: isGitUrl(url) ? url : path.resolve(root, url),
-    config: await transportConfig(git),
-  };
+  const remote = await checkoutRemote(root, env);
+  if (remote === null) return { url: root, config: [] };
+  return { url: remote.url, config: await transportConfig(gitIn(root, env)) };
 };
 
 /**
@@ -269,7 +279,7 @@ const transportConfig = async (git: ReturnType<typeof gitIn>): Promise<string[]>
 };
 
 /** Only the transports a release can live behind; no remote helpers, no `ext::`. */
-const TRANSPORTS = [
+export const TRANSPORTS = [
   "protocol.allow=never",
   ...["file", "git", "http", "https", "ssh"].map((name) => `protocol.${name}.allow=always`),
 ];

@@ -16,6 +16,7 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cloneRepository } from "../commands/clone.js";
+import { releaseUnit, type ReleaseResult } from "../commands/release.js";
 import {
   explainPath,
   statusOf,
@@ -153,11 +154,59 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
       },
     );
 
+  program
+    .command("release")
+    .description("Tag a unit's release from the remote's main in the checkout; push it with Git")
+    .argument("<unit>", "unit path: skillsets/<name>, skills/<name> or agents/<name>")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText(
+      "after",
+      "\nFetches the remote's main and release tags into the checkout the repository setting names,\n" +
+        "builds the release from the remote's main, and creates the tag locally. Nothing is pushed.\n" +
+        "A checkout without a remote releases its own main.\n" +
+        `\nSource: ${sourceFile("commands/release")}`,
+    )
+    .action(async (unit: string) => {
+      collect(releaseOutcome(await releaseUnit({ unit }, io.env)));
+    });
+
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+/** A release reports its tag on stdout, and copies it left out as notes on stderr. */
+const releaseOutcome = (result: ReleaseResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/release"),
+    };
+  }
+  const line = !result.created
+    ? `${result.tag} already exists with this content.`
+    : result.remote === null
+      ? `Created ${result.tag}.`
+      : `Created ${result.tag}. Push it with: git push ${result.remote} refs/tags/${result.tag}`;
+  return {
+    ok: true,
+    lines: [line],
+    data: {
+      unit: result.unit,
+      version: result.version,
+      tag: result.tag,
+      commit: result.commit,
+      created: result.created,
+      warnings: result.warnings,
+      remote: result.remote,
+    },
+    notes: result.warnings,
+  };
 };
 
 const loginOutcome = (result: LoginResult): Outcome => {

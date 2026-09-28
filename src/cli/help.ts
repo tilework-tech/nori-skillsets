@@ -45,7 +45,7 @@ export const rootHelp = (program: Command): string => {
     "",
     "Choose a repository: config set repository --value <git-url-or-checkout>.",
     "Edit a checkout with an editor and Git. Preview with layer --local.",
-    "Release with the registrar or the standalone nori-release utility, then push the tag.",
+    "Release with the registrar, or run release <unit> in the checkout and push the tag with Git.",
     "Run layer to fetch and apply published releases; unlayer removes from saved snapshots.",
     `Editing and release instructions: ${packageRoot}/assets/meta-skill/SKILL.md`,
     "Exit codes: 0 success, 1 command failed, 2 bad usage.",

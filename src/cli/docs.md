@@ -5,7 +5,7 @@ Path: @/src/cli
 ### Overview
 
 - Public parsing, output formatting, and executable entry points.
-- [run.ts](run.ts) registers clone, layer, unlayer, init, status, and config.
+- [run.ts](run.ts) registers clone, release, layer, unlayer, init, status, and config.
 
 ### How it fits into the larger codebase
 
@@ -22,6 +22,7 @@ Path: @/src/cli
 
 - Exit codes are 0 for successful outcomes, 1 for failures, and 2 for usage errors. Output refusals and observed drift are successful outcomes with explicit diagnostics.
 - The Git credential helper is a separate protocol entry point, not a public skillsets command. It returns credentials only for the exact configured endpoint and ignores store requests.
-- Root help describes the release flow (registrar or `nori-release`, then push the tag) and must stay aligned with [README](../../README.md) and the [meta-skill](../../assets/meta-skill/SKILL.md).
+- `release <unit>` prints `Created <tag>. Push it with: git push <remote> refs/tags/<tag>` (just `Created <tag>.` without a remote) or `<tag> already exists with this content.` on stdout, and shadowed-dependency warnings as notes on stderr. Its JSON data holds unit, version, tag, commit, created, warnings and remote. An invalid unit path or a skillset member is a usage error (exit 2).
+- Root help describes the release flow (registrar or `release`, then push the tag) and must stay aligned with [README](../../README.md) and the [meta-skill](../../assets/meta-skill/SKILL.md).
 
 Created and maintained by Nori.

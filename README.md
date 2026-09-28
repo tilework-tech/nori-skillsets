@@ -31,6 +31,7 @@ Relative checkout paths are resolved from the command's working directory.
 | Command                             | Purpose                                                                              |
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
 | `clone [source] [destination]`      | Clone a whole backing repository; optionally discover a registrar repository.        |
+| `release <unit>`                    | Tag a unit's release from the remote's `main` in the checkout; push it with Git.     |
 | `layer [name]`                      | Add a skillset or refresh every selected layer in order.                             |
 | `unlayer <name>` or `unlayer --all` | Remove selections using saved sources and ownership.                                 |
 | `init [name]`                       | Capture existing project agent configuration into the checkout and apply it locally. |
@@ -56,7 +57,7 @@ Ordinary `layer` lists the skillset's release tags with `git ls-remote`, picks t
 fetches only that tag's commit, without history, into a temporary repository. A Git URL is read
 directly. A checkout is read through its `origin` remote, or its first remote if `origin` is
 absent; a checkout without remotes is read as a local repository. A remote failure is an error.
-The editable checkout is never fetched into, checked out, merged, stashed, or reset. Adding an
+`layer` never fetches into, checks out, merges, stashes, or resets the editable checkout. Adding an
 existing selection neither duplicates it nor changes its position.
 
 The latest release is the highest stable semantic version, or the highest prerelease when no
@@ -140,26 +141,40 @@ closure, taken from their releases. Nothing is written to `main` by a release.
    name; a branch does not create a new unit name.
 2. Run `sks layer team --local --project /path/to/project` to preview changes.
 3. Set the new `version` in the manifest, commit, and push to `main`.
-4. Release it through the registrar's Publish action, or with the standalone `nori-release`
-   utility below. Release shared dependencies first if they have no satisfying release.
+4. Release it through the registrar's Publish action, or with `sks release` below. Release shared
+   dependencies first if they have no satisfying release.
 5. Run ordinary `sks layer` in the project to apply the release.
 
-`nori-release` is distributed by the companion `nori-registrar-v2` package, requires Node 22.16+
-and Git, and does not require a running registrar. Install it with
-`npm install -g nori-registrar-v2`, or from a source checkout of that repository after `npm ci`
-and `npm run build`. Its source is `server/bin/release.ts`. From the backing checkout, with
-`main` checked out at the commit to release:
+`sks release <unit-path>` builds a release without a registrar. It works in the checkout the
+`repository` setting names:
 
 ```sh
-git fetch origin 'refs/tags/*:refs/tags/*'
-nori-release --repository . --unit skillsets/team
-git push origin refs/tags/skillsets/team@1.2.0
+sks release skillsets/team
+git -C /path/to/checkout push origin refs/tags/skillsets/team@1.2.0
 ```
 
-The utility builds the release commit and tag in the checkout and pushes nothing. It builds the
-same release the registrar would. Registrar Git hooks accept only well-formed release tag names
-and refuse to move or delete a release tag. Other hosts may have different policies, so the
-client also checks the shape of every release it reads.
+It fetches the remote's `main` and its release tags into the checkout, then builds the release
+from the remote's `main`, the same commit a registrar would read. Your local `main`, other
+branches, and uncommitted work are never released, so push and merge the version change first. A
+checkout without a remote is its own repository, and there `release` builds from the checkout's
+`main`. The release commit and annotated tag are created in the checkout, and nothing is pushed.
+A local release tag that differs from the remote's makes the fetch fail rather than being
+overwritten. Running `release` again for a tag that already holds the same content reports that it
+exists and writes nothing; the same version with other content is refused, so bump the version.
+When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
+kept and a warning names both. `release` refuses a repository whose remote is the logged-in
+registrar's Git endpoint: publish through the registrar there. It uses the machine's ordinary Git
+credentials. See [the command](src/commands/release.ts) and [the build](src/core/release.ts).
+
+### Hosting releases without a registrar
+
+Without a registrar, the Git host's tag permissions decide who may create release tags. Use, for
+example, GitLab protected tags, a GitHub tag ruleset, or a `pre-receive` hook on a self-hosted
+server. Protect `skillsets/**`, `skills/**` and `agents/**`: allow only the people who release to
+create these tags, and block updates and deletion. The host must serve the smart Git protocol
+over HTTPS or SSH and accept tag pushes. `release` and `layer` use the machine's ordinary Git
+credentials. If two people push the same new tag, the second push is refused because the tag
+exists. The client also checks the shape of every release it reads.
 
 ## Adopt existing configuration
 

@@ -17,6 +17,7 @@ Path: @/src/testing
 - Git fixtures set test identities and disable personal/system Git configuration. Unit writers produce real manifests (with `dependencies.skills` / `dependencies.agents`) and entry files on `main`.
 - Release fixtures mirror the registrar: an annotated `<unit>@<version>` tag on a commit whose single parent is `main` and whose tree holds only the unit's folder, optionally with named shared units from `main` copied into the skillset's own `skills/` or `agents/`. No lock files are written.
 - Command tests verify generated files, selected releases, offline snapshots, preservation on failure, and ownership outcomes. Clone tests use a local HTTP Git backend to exercise credential-helper behavior.
+- [release.test.ts](../commands/release.test.ts) uses a bare repository as the remote and a checkout with `origin` pointing at it. Its conformance test builds a fixed fixture and expects the tree hash the registrar's own test expects. Its side-by-side test runs only when `NORI_REGISTRAR_DIR` names a registrar checkout with a `build/` (run `npm run build` there first): `NORI_REGISTRAR_DIR=/path/to/nori-registrar-v2 npx vitest run src/commands/release.test.ts`. It imports the registrar's built `publishUnit`, `gitObjects` and `forgeCatalog` and compares release trees built from two clones of one remote.
 - The CI smoke test in `.github/workflows/ci.yml` builds a slim release the same way with plain Git plumbing and layers it from a `file://` URL without cloning.
 
 ### Things to Know

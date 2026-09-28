@@ -83,19 +83,21 @@ dependency closure, each with its own `nori.json`. Releasing writes nothing to `
 
 Set the new manifest version, commit, and push it to `main`. Then release it with the registrar's
 Publish action, or with the registrar's pull-request flow where a merge authorizes the release,
-or with the standalone `nori-release` utility from the `nori-registrar-v2` package (source
-`server/bin/release.ts`). The utility needs Git and no running registrar:
+or, for a repository without a registrar, with `nori-skillsets release`. It needs Git and no
+registrar:
 
 ```sh
-git -C <checkout> fetch origin 'refs/tags/*:refs/tags/*'
-nori-release --repository <checkout> --unit skillsets/team
+nori-skillsets release skillsets/team
 git -C <checkout> push origin refs/tags/skillsets/team@1.0.0
 nori-skillsets layer team --project <project>
 ```
 
-It releases the checkout's `HEAD`, builds the commit and tag locally, and pushes nothing. Release
-shared dependencies first if they have no satisfying release; the utility names them. Release
-tags are immutable on the registrar.
+`release` works in the checkout the `repository` setting names. It fetches the remote's `main`
+and release tags, builds from the remote's `main` (never local commits, other branches or
+uncommitted work), creates the commit and tag locally, and pushes nothing. A checkout without a
+remote releases its own `main`. Release shared dependencies first if they have no satisfying
+release; `release` names them. It refuses a repository whose remote is the registrar's: publish
+through the registrar there. Release tags cannot be moved once pushed.
 
 Ordinary `layer` lists the skillset's release tags and fetches only the latest release's commit:
 the highest stable version, or the highest prerelease when no stable release exists. Invalid
