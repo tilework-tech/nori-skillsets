@@ -9,7 +9,8 @@ Path: @/src/cli
 
 ### How it fits into the larger codebase
 
-- Calls [command modules](../commands/docs.md) and formats their outcomes without implementing release resolution.
+- Calls [command modules](../commands/docs.md) and formats their outcomes without implementing release resolution or release building.
+- [testing/verbs.ts](../testing/verbs.ts) lists the public verbs the CLI tests expect `run.ts` to register, so adding or removing a verb means updating both.
 - [sourceLocation.ts](sourceLocation.ts) links help and diagnostics to installed implementation paths. The credential helper bridges ordinary Git to [credential scope checking](../core/gitCredential.ts); [gitRemote.ts](../core/gitRemote.ts) locates it under `dist` when building per-command Git configuration.
 
 ### Core Implementation
@@ -22,7 +23,7 @@ Path: @/src/cli
 
 - Exit codes are 0 for successful outcomes, 1 for failures, and 2 for usage errors. Output refusals and observed drift are successful outcomes with explicit diagnostics.
 - The Git credential helper is a separate protocol entry point, not a public skillsets command. It returns credentials only for the exact configured endpoint and ignores store requests.
-- `release <unit>` prints `Created <tag>. Push it with: git push <remote> refs/tags/<tag>` (just `Created <tag>.` without a remote) or `<tag> already exists with this content.` on stdout, and shadowed-dependency warnings as notes on stderr. Its JSON data holds unit, version, tag, commit, created, warnings and remote. An invalid unit path or a skillset member is a usage error (exit 2).
+- `release <unit>` prints one stdout line built from `created` and `remote`: `Created <tag>.` for a new tag, `<tag> already exists in this checkout.` for a matching unpushed local tag, or `<tag> already exists with this content.` when there is nothing to push; whenever `remote` is set, ` Push it with: git push <remote> refs/tags/<tag>` is appended. Shadowed-dependency warnings are notes on stderr. Its JSON data holds unit, version, tag, commit, created, warnings and remote. The command module marks which refusals are usage errors (an invalid unit path or a skillset member, exit 2); this layer only maps that flag to an exit code.
 - Root help describes the release flow (registrar or `release`, then push the tag) and must stay aligned with [README](../../README.md) and the [meta-skill](../../assets/meta-skill/SKILL.md).
 
 Created and maintained by Nori.
