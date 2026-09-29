@@ -11,6 +11,7 @@ import { CONFIG_KEY_INFO, loadConfig, type ConfigFailureCode } from "../core/con
 import { isInGitWorkTree } from "../core/gitignore.js";
 import { loadMetaSkill, type MetaSkillLoad } from "../core/metaSkill.js";
 import { applyOutputs, type Handback, type Refusal } from "../core/output.js";
+import { isGitUrl } from "../core/gitRemote.js";
 import { prepareSources } from "../core/gitSource.js";
 import { resolveRepository } from "../core/repository.js";
 import { validateUnitName } from "../core/names.js";
@@ -155,7 +156,6 @@ export const applyStack = async (
       agents: previous?.agents ?? [],
       files: [],
       blocks: [],
-      selected: {},
       snapshots: {},
       repository: previous?.repository,
     });
@@ -199,7 +199,10 @@ export const applyStack = async (
     layers,
     builtin: meta.layer,
     agents: agents.agents,
-    sourceDir: repository === undefined ? undefined : path.join(repository, "skillsets"),
+    sourceDir:
+      repository === undefined || isGitUrl(repository)
+        ? undefined
+        : path.join(repository, "skillsets"),
     strict: options.strict === true,
     inGitWorkTree: await isInGitWorkTree(options.root),
     env,

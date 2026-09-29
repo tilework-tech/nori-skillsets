@@ -31,7 +31,7 @@ describe("parseManifest", () => {
       keywords: ["a", "b"],
       dependencies: {
         skills: { "foo-skill": "1.0.0" },
-        subagents: { "bar-subagent": "0.3.0" },
+        agents: { "bar-subagent": "0.3.0" },
       },
       scripts: ["setup.sh"],
     };
@@ -72,6 +72,12 @@ describe("parseManifest", () => {
     );
   });
 
+  test("rejects the retired subagents dependency group, naming it", () => {
+    expect(
+      errorFor({ ...valid, dependencies: { subagents: { "bar-subagent": "0.3.0" } } }),
+    ).toContain("subagents");
+  });
+
   test.each([
     ["a two-part version", "1.2"],
     ["a caret range", "^1.0.0"],
@@ -86,9 +92,9 @@ describe("parseManifest", () => {
   });
 
   test.each(["1.2", "^1.0.0", "v1.0.0", " 1.0.0 "])(
-    "rejects %j as a dependency floor, naming the dependency",
-    (floor) => {
-      expect(errorFor({ ...valid, dependencies: { skills: { "foo-skill": floor } } })).toContain(
+    "rejects %j as a dependency version, naming the dependency",
+    (version) => {
+      expect(errorFor({ ...valid, dependencies: { skills: { "foo-skill": version } } })).toContain(
         "foo-skill",
       );
     },

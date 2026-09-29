@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { saveCredentials } from "../core/credentials.js";
+import { tagRelease } from "../testing/gitRepository.js";
 import { runCli } from "../testing/runCli.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
 
@@ -240,6 +241,85 @@ describe("registrar authenticated Git transport", () => {
     expect(await fs.readFile(cache, "utf8").catch(() => "")).not.toContain(token);
     expect((await runCli(["config", "logout"], env, tmp.home)).exitCode).toBe(0);
     await expect(git(destination, "fetch", "origin")).rejects.toThrow();
+  }, 30_000);
+
+  test("layer reads a release from the registrar's Git URL with scoped credentials and no clone", async () => {
+    const fixture = await registrarServer();
+    await fs.mkdir(path.join(source, "skillsets/team"), { recursive: true });
+    await fs.writeFile(
+      path.join(source, "skillsets/team/nori.json"),
+      JSON.stringify({ name: "team", version: "1.0.0", type: "skillset" }),
+    );
+    await fs.writeFile(path.join(source, "skillsets/team/AGENTS.md"), "released over HTTP\n");
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "Team");
+    await tagRelease({ root: source, env }, "skillsets/team", "1.0.0");
+    await git(source, "push", fixture.bare, "main", "refs/tags/*:refs/tags/*");
+    const project = path.join(tmp.home, "project");
+    await fs.mkdir(project);
+
+    expect(
+      (
+        await runCli(
+          ["config", "set", "repository", "--value", fixture.behavior.cloneUrl],
+          env,
+          project,
+        )
+      ).exitCode,
+    ).toBe(0);
+    const result = await runCli(["layer", "team", "--agent", "claude"], env, project);
+
+    expect(result.exitCode, [result.stderr, ...fixture.backendErrors].join("\n")).toBe(0);
+    expect(await fs.readFile(path.join(project, "CLAUDE.md"), "utf8")).toContain(
+      "released over HTTP",
+    );
+    expect(
+      fixture.observed.some(
+        (request) =>
+          request.path.startsWith("/git/repository.git/") &&
+          request.authorization.startsWith("Basic "),
+      ),
+    ).toBe(true);
+    expect(result.stdout + result.stderr).not.toContain(token);
+    expect(
+      await fs.readFile(path.join(tmp.home, "gitconfig"), "utf8").catch(() => ""),
+    ).not.toContain(token);
+  }, 30_000);
+
+  test("layer through a checkout uses the checkout's own Git configuration", async () => {
+    // A CI checkout authenticates with a header in its own config, and holds no nori login.
+    const fixture = await registrarServer();
+    await fs.mkdir(path.join(source, "skillsets/team"), { recursive: true });
+    await fs.writeFile(
+      path.join(source, "skillsets/team/nori.json"),
+      JSON.stringify({ name: "team", version: "1.0.0", type: "skillset" }),
+    );
+    await fs.writeFile(path.join(source, "skillsets/team/AGENTS.md"), "read through CI auth\n");
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "Team");
+    await tagRelease({ root: source, env }, "skillsets/team", "1.0.0");
+    await git(source, "push", fixture.bare, "main", "refs/tags/*:refs/tags/*");
+    const header = `Authorization: Basic ${Buffer.from(`ci:${token}`).toString("base64")}`;
+    const checkout = path.join(tmp.home, "ci-checkout");
+    await git(
+      tmp.home,
+      "clone",
+      "--config",
+      `http.${fixture.behavior.cloneUrl}.extraHeader=${header}`,
+      fixture.behavior.cloneUrl,
+      checkout,
+    );
+    expect((await runCli(["config", "logout"], env, tmp.home)).exitCode).toBe(0);
+    const project = path.join(tmp.home, "ci-project");
+    await fs.mkdir(project);
+    await runCli(["config", "set", "repository", "--value", checkout], env, project);
+
+    const result = await runCli(["layer", "team", "--agent", "claude"], env, project);
+
+    expect(result.exitCode, [result.stderr, ...fixture.backendErrors].join("\n")).toBe(0);
+    expect(await fs.readFile(path.join(project, "CLAUDE.md"), "utf8")).toContain(
+      "read through CI auth",
+    );
   }, 30_000);
 
   test("a changed origin cannot receive nori-skillsets credentials", async () => {

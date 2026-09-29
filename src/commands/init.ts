@@ -53,6 +53,7 @@ import { META_SKILL_NAME } from "../core/metaSkill.js";
 import { validateUnitName } from "../core/names.js";
 import { staysInsideProject } from "../core/paths.js";
 import { resolveRepository } from "../core/repository.js";
+import { isGitUrl } from "../core/gitRemote.js";
 import { prepareSources } from "../core/gitSource.js";
 const DEFAULT_VERSION = "1.0.0";
 
@@ -168,8 +169,8 @@ const writeCacheEntry = async (
   const trees: Array<
     [string, Array<{ name: string; files: Array<{ relative: string; contents: string }> }>]
   > = [
-    ["inlined-skills", config.skills],
-    ["inlined-subagents", config.subagents],
+    ["skills", config.skills],
+    ["agents", config.subagents],
   ];
   for (const [tree, units] of trees) {
     for (const unit of units) {
@@ -402,6 +403,12 @@ export const initProject = async (
   } catch (error) {
     return failure("SOURCE_INVALID", error instanceof Error ? error.message : String(error));
   }
+  if (isGitUrl(repository))
+    return failure(
+      "SOURCE_INVALID",
+      `init writes the new skillset into a checkout, and the repository is the Git URL ${repository}. ` +
+        "Clone it and set repository to the checkout path, then run init again.",
+    );
   const sourceRoot = path.join(repository, "skillsets");
   // A symlinked source parent must never redirect adoption outside the checkout.
   const parent = await fs.lstat(sourceRoot).catch((error: NodeJS.ErrnoException) => {

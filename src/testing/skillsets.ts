@@ -16,14 +16,14 @@ export type SkillsetSpec = {
   instructionsFile?: string;
   /** Raw `nori.json` text, for manifests no writer would produce. Overrides every other field. */
   rawManifest?: string;
-  dependencies?: { skills?: Record<string, string>; subagents?: Record<string, string> };
-  /** Skills authored inside this skillset, as unit name -> relative path -> contents. */
-  inlinedSkills?: Record<string, Record<string, string>>;
-  /** Skills materialized from a dependency, as unit name -> its version and files. */
+  dependencies?: { skills?: Record<string, string>; agents?: Record<string, string> };
+  /**
+   * Skills under `skills/`, as unit name -> its files. A `version` writes the unit's own
+   * `nori.json`, the way a release records a shared skill it copied in.
+   */
   skills?: Record<string, { version?: string; files: Record<string, string> }>;
-  /** Subagents authored inside this skillset, as unit name -> `SUBAGENT.md` contents. */
-  inlinedSubagents?: Record<string, string>;
-  subagents?: Record<string, { version?: string; body: string }>;
+  /** Subagents under `agents/`, as unit name -> `SUBAGENT.md` contents and optional version. */
+  agents?: Record<string, { version?: string; body: string }>;
   /** Commands, as file name (without `.md`) -> contents. */
   commands?: Record<string, string>;
   /** Hooks, as a JSON-serializable object written to `hooks.json` at the cache entry root. */
@@ -89,19 +89,11 @@ export const writeSkillset = async (
     await writeFile(path.join(dir, spec.instructionsFile ?? "AGENTS.md"), spec.instructions);
   }
 
-  for (const [unit, files] of Object.entries(spec.inlinedSkills ?? {})) {
-    await writeUnit(path.join(dir, "inlined-skills"), unit, "skill", undefined, files);
-  }
   for (const [unit, entry] of Object.entries(spec.skills ?? {})) {
     await writeUnit(path.join(dir, "skills"), unit, "skill", entry.version, entry.files);
   }
-  for (const [unit, body] of Object.entries(spec.inlinedSubagents ?? {})) {
-    await writeUnit(path.join(dir, "inlined-subagents"), unit, "subagent", undefined, {
-      "SUBAGENT.md": body,
-    });
-  }
-  for (const [unit, entry] of Object.entries(spec.subagents ?? {})) {
-    await writeUnit(path.join(dir, "subagents"), unit, "subagent", entry.version, {
+  for (const [unit, entry] of Object.entries(spec.agents ?? {})) {
+    await writeUnit(path.join(dir, "agents"), unit, "subagent", entry.version, {
       "SUBAGENT.md": entry.body,
     });
   }

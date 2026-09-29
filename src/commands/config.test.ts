@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -429,5 +430,20 @@ describe("configInteractive", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe("CONFIG_UNPARSEABLE");
     expect(prompterCalled).toBe(false);
+  });
+});
+
+describe("the repository setting", () => {
+  test("stores a Git URL as given, so no clone is needed", async () => {
+    const url = "https://registrar.example/git/repository.git";
+    await configSet({ key: "repository", values: [url] }, tmp.env);
+    expect(entryOf(await configGet("repository", tmp.env)).value).toEqual([url]);
+  });
+
+  test("stores a checkout path as an absolute path", async () => {
+    await configSet({ key: "repository", values: ["relative/checkout"] }, tmp.env);
+    expect(entryOf(await configGet("repository", tmp.env)).value).toEqual([
+      path.resolve("relative/checkout"),
+    ]);
   });
 });

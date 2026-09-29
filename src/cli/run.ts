@@ -16,6 +16,7 @@ import {
   type ConfigFailure,
 } from "../commands/config.js";
 import { cloneRepository } from "../commands/clone.js";
+import { releaseUnit, type ReleaseResult } from "../commands/release.js";
 import {
   explainPath,
   statusOf,
@@ -31,6 +32,7 @@ import { ASSIST_ENGINES, type AssistEngine } from "../core/assist.js";
 import { addLayer, removeLayer, resolveAgents, type StackResult } from "../commands/stack.js";
 import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { CONFIG_KEYS } from "../core/config.js";
+import { repositoryLocation } from "../core/gitRemote.js";
 import {
   loadCompiledManifest,
   saveCompiledManifest,
@@ -152,11 +154,63 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
       },
     );
 
+  program
+    .command("release")
+    .description("Tag a unit's release from the remote's main in the checkout; push it with Git")
+    .argument("<unit>", "unit path: skillsets/<name>, skills/<name> or agents/<name>")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText(
+      "after",
+      "\nFetches the remote's main and release tags into the checkout the repository setting names,\n" +
+        "builds the release from the remote's main, and creates the tag locally. Nothing is pushed.\n" +
+        "A checkout without a remote releases its own main.\n" +
+        `\nSource: ${sourceFile("commands/release")}`,
+    )
+    .action(async (unit: string) => {
+      collect(releaseOutcome(await releaseUnit({ unit }, io.env)));
+    });
+
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+/** A release reports its tag on stdout, and copies it left out as notes on stderr. */
+const releaseOutcome = (result: ReleaseResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/release"),
+    };
+  }
+  const done = result.created
+    ? `Created ${result.tag}.`
+    : result.remote === null
+      ? `${result.tag} already exists with this content.`
+      : `${result.tag} already exists in this checkout.`;
+  const line =
+    result.remote === null
+      ? done
+      : `${done} Push it with: git push ${result.remote} refs/tags/${result.tag}`;
+  return {
+    ok: true,
+    lines: [line],
+    data: {
+      unit: result.unit,
+      version: result.version,
+      tag: result.tag,
+      commit: result.commit,
+      created: result.created,
+      warnings: result.warnings,
+      remote: result.remote,
+    },
+    notes: result.warnings,
+  };
 };
 
 const loginOutcome = (result: LoginResult): Outcome => {
@@ -351,7 +405,7 @@ const addConfigCommand = (program: Command, io: Io, collect: (outcome: Outcome) 
     .action(async (key: string, options: { value: Array<string>; project?: string }) => {
       const values =
         key === "repository"
-          ? options.value.map((value) => path.resolve(io.cwd, value))
+          ? options.value.map((value) => repositoryLocation(value, io.cwd))
           : options.value;
       if (options.project !== undefined) {
         if (key !== "repository" || values.length !== 1) {
@@ -666,7 +720,7 @@ const statusOutcome = (result: StatusResult): Outcome => {
     return {
       ok: true,
       lines: [],
-      data: { compiled: false, layers: [], agents: [], selected: {}, entries: [], counts: {} },
+      data: { compiled: false, layers: [], agents: [], entries: [], counts: {} },
       notes: ["nothing has been compiled into this folder"],
     };
   }
@@ -687,7 +741,6 @@ const statusOutcome = (result: StatusResult): Outcome => {
       layers: result.layers,
       repository: result.repository,
       agents: result.agents,
-      selected: result.selected,
       entries: result.entries,
       counts: result.counts,
     },

@@ -43,7 +43,7 @@ const explained = (result: ExplainResult) => {
 const seed = async (name: string): Promise<void> => {
   await writeSkillset(tmp, name, {
     instructions: `${name} instructions\n`,
-    inlinedSkills: { [name]: { "SKILL.md": `${name} skill\n` } },
+    skills: { [name]: { files: { "SKILL.md": `${name} skill\n` } } },
   });
 };
 

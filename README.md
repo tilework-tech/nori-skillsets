@@ -10,26 +10,28 @@ Requires Git and Node 20.10 or newer.
 
 ```sh
 npm install -g nori-skillsets
-sks clone /path/to/source-repository ~/skillsets
-sks config set repository --value ~/skillsets
+sks config set repository --value https://git.example.com/org/skillsets.git
 sks config set agents --value claude --value codex
 ```
 
-`nori-skillsets`, `nori-skillset`, and `sks` invoke the same program. Clone accepts a Git URL
-or local path and prints the resulting checkout path. Its destination must not already exist.
-It does not change repository selections. Failed clones remove only the destination they created.
+`nori-skillsets`, `nori-skillset`, and `sks` invoke the same program. The `repository` setting
+accepts a Git URL or the path of a checkout. With a URL, applying skillsets needs no clone.
+Authors who edit skillsets clone the repository with `sks clone <source> <destination>`, which
+prints the resulting checkout path. Its destination must not already exist. Clone does not change
+repository selections. Failed clones remove only the destination they created.
 
-Each project records one selected checkout as an absolute path. Later changes to the global
-repository default do not redirect existing projects. Set an explicit project preference with
+Each project records one selected repository. Later changes to the global repository default do
+not redirect existing projects. Set an explicit project preference with
 `sks config set repository --value ~/skillsets --project /path/to/project`.
 `config get repository` reads the machine default; `status` reports the applied project's source.
-Relative paths are resolved from the command's working directory.
+Relative checkout paths are resolved from the command's working directory.
 
 ## Commands
 
 | Command                             | Purpose                                                                              |
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
 | `clone [source] [destination]`      | Clone a whole backing repository; optionally discover a registrar repository.        |
+| `release <unit>`                    | Tag a unit's release from the remote's `main` in the checkout; push it with Git.     |
 | `layer [name]`                      | Add a skillset or refresh every selected layer in order.                             |
 | `unlayer <name>` or `unlayer --all` | Remove selections using saved sources and ownership.                                 |
 | `init [name]`                       | Capture existing project agent configuration into the checkout and apply it locally. |
@@ -51,26 +53,33 @@ sks unlayer personal --project /path/to/project
 sks unlayer --all --project /path/to/project
 ```
 
-Ordinary `layer` fetches release tags from `origin`, or the first available remote if `origin`
-is absent. A repository without remotes uses its local tags. A configured remote failure is an
-error. The operation reads Git objects without checking out, merging, stashing, or resetting the
-editable checkout. Adding an existing selection neither duplicates it nor changes its position.
+Ordinary `layer` lists the skillset's release tags with `git ls-remote`, picks the latest, and
+fetches only that tag's commit, without history, into a temporary repository. A Git URL is read
+directly. A checkout is read through its `origin` remote, or its first remote if `origin` is
+absent; a checkout without remotes is read as a local repository. A remote failure is an error.
+`layer` never fetches into, checks out, merges, stashes, or resets the editable checkout. Adding an
+existing selection neither duplicates it nor changes its position.
 
-A root release is the highest stable semantic version, or the highest prerelease when no stable
-release exists. A malformed selected release fails visibly. Each root's `nori.lock` pins the
-complete dependency closure to exact versions and commits; a newer dependency release does not
-upgrade those pins. All requested sources are prepared before project output changes.
+The latest release is the highest stable semantic version, or the highest prerelease when no
+stable release exists. A release already contains every shared skill and agent the skillset
+depends on, so nothing else is fetched. The release must hold only `skillsets/<name>/`; any other
+content, or a `nori.json` in any of the skillset's `skills/` or `agents/` folders that does not
+give that folder's name and type, fails visibly. All requested sources are prepared before project
+output changes.
 
-`--local` previews authored root and dependency files, including uncommitted changes, without a
-fetch or published-release requirement. It applies only to that invocation. The next ordinary
-`layer` returns to published releases. Source symlinks and unsafe paths are rejected; unsupported
-content is reported.
+`--local` previews a checkout's working tree, including uncommitted changes, without a fetch or
+published-release requirement. It copies the shared skills and agents the skillset depends on from
+the working tree, as a release would; a shared unit with the same name as one of the skillset's
+own is left out and reported.
+It applies only to that invocation. The next ordinary `layer`
+returns to published releases. Unsafe paths are rejected; symlinks are skipped, never followed, and
+reported along with other unsupported content.
 
 `layer` and `unlayer` support `--project`, repeatable `--agent`, and `--strict`. Agent choices
 come from explicit flags, then project state, then machine configuration; directories do not
-select agents. Instruction blocks retain stack order. Skills and subagents use highest-version
-composition; commands use the later layer. Conflicts identify the contributing layers, and
-`--strict` refuses cross-layer conflicts.
+select agents. Instruction blocks retain stack order. When two layers ship a skill, subagent, or
+command of the same name, the later layer wins; versions are not compared. Conflicts identify the
+contributing layers, and `--strict` refuses cross-layer conflicts.
 
 The project saves applied source snapshots, versions, commits where known, source modes, and
 ownership in `.nori/manifest.json`. Individual removal compiles the remaining saved inputs without
@@ -113,53 +122,73 @@ recovery is complete.
 
 ## Author and publish
 
-A repository stores `skillsets/<name>/nori.json`, `nori.lock`, and `AGENTS.md`. A skillset may also
-contain `inlined-skills/<name>/`, `inlined-subagents/<name>/`, and `commands/`. Referenced units
-are siblings at `skills/<name>/` and `subagents/<name>/`, with their own manifests and `SKILL.md`
-or `SUBAGENT.md` entry files. Preserve supported optional content such as hooks and supporting files.
+A repository stores each skillset at `skillsets/<name>/` with a `nori.json` manifest and an
+optional `AGENTS.md`. The skills and agents that belong to a skillset live in its own
+`skills/<name>/SKILL.md` and `agents/<name>/SUBAGENT.md`, without manifests; it may also have
+`commands/` and `hooks.json`. Shared skills and agents live at the repository's top-level
+`skills/<name>/` and `agents/<name>/`, each with its own manifest, and have releases of their own.
+Preserve supported optional content such as hooks and supporting files.
 
-A new skillset manifest identifies its directory: `name`, exact semantic `version`, and
-`type: "skillset"`. Declare dependency minimum versions under `dependencies.skills` and
-`dependencies.subagents`. A dependency-free release still requires a lock with an empty closure.
-See [manifest parsing](src/core/manifest.ts) and [source validation](src/core/gitSource.ts).
+A skillset manifest identifies its directory: `name`, exact semantic `version`, and
+`type: "skillset"`. Declare the shared units it uses, with minimum versions, under
+`dependencies.skills` and `dependencies.agents`. See [manifest parsing](src/core/manifest.ts) and
+[source validation](src/core/gitSource.ts).
+
+A release is one annotated `<unit-path>@<version>` tag on a commit that holds only that unit's
+folder. A skillset release also holds a copy of every shared skill and agent in its dependency
+closure, taken from their releases. Nothing is written to `main` by a release.
 
 1. Locate the checkout through configuration or status. Use Git branches or worktrees and edit
    authored source there. For a separate named skillset, copy its directory and change the manifest
    name; a branch does not create a new unit name.
 2. Run `sks layer team --local --project /path/to/project` to preview changes.
-3. Fetch release tags and generate a lock with the registrar package's standalone `nori-lock`
-   utility. Publish prerequisite dependencies first if they have no satisfying release.
-4. Commit source and lock, create `<unit-path>@<exact-version>`, then push with Git.
+3. Set the new `version` in the manifest, commit, and push to `main`.
+4. Release it through the registrar's Publish action, or with `sks release` below. Release shared
+   dependencies first if they have no satisfying release.
 5. Run ordinary `sks layer` in the project to apply the release.
 
-The utility is distributed by the companion `nori-registrar-v2` package, requires Node 22.16+
-and Git, and does not require a running registrar. Install a build containing the utility with
-`npm install -g /path/to/nori-registrar-v2` after running `npm ci` and `npm run build` in that
-repository. Its source is `server/bin/lock.ts`; its installed entry is
-`node_modules/nori-registrar-v2/build/server/bin/lock.js`. An npm-distributed build can be installed
-with `npm install -g nori-registrar-v2`.
-
-From the backing checkout, after setting the root manifest version to `1.2.0`:
+`sks release <unit-path>` builds a release without a registrar. It works in the checkout the
+`repository` setting names:
 
 ```sh
-git fetch origin 'refs/tags/*:refs/tags/*'
-nori-lock --repository . --unit skillsets/team
-git add skillsets/team
-git commit -m 'Release team 1.2.0'
-git tag skillsets/team@1.2.0
-git push --atomic origin HEAD refs/tags/skillsets/team@1.2.0
+sks release skillsets/team
+git -C /path/to/checkout push origin refs/tags/skillsets/team@1.2.0
 ```
 
-For a local-only repository omit fetch and push. Lock generation reads published local refs and
-writes only the root `nori.lock`; it does not commit, tag, push, or invent dependency releases.
-Resolution errors leave an existing lock unchanged. Registrar Git hooks validate new releases and
-reject replacing or deleting release tags. Other hosts may have different policies, so the client
-also validates every selected release.
+It fetches the remote's `main` into `refs/remotes/<remote>/main` and the remote's release tags
+into `refs/nori/remote-tags/<remote>/`, then builds the release from the remote's `main`, the
+same commit a registrar would read. The fetch writes no tags or branches of yours, so it never
+changes or prunes your local tags, even with `fetch.prune` set. Your local `main`, other branches,
+and uncommitted work are never released, so push and merge the version change first. A checkout
+without a remote is its own repository, and there `release` builds from the checkout's `main`.
+The only ref `release` writes in `refs/tags/` is the new release tag, and nothing is pushed.
+Dependencies are copied only from releases the remote has: push a dependency's tag before
+releasing the skillsets that use it. Running `release` again when the remote's tag already holds
+the same content reports that it exists and writes nothing; the same version with other content
+is refused, so bump the version. A tag you created but have not pushed is reported with its push
+command if it still matches; if it no longer does (for example `main` moved), `release` says so
+and suggests deleting it with `git tag -d` or pushing it as it is. A local tag that differs from
+the remote's tag of the same name is refused; delete yours.
+When a copied shared unit has the same name as one of the skillset's own, the skillset's unit is
+kept and a warning names both. `release` refuses a repository whose remote is the logged-in
+registrar's Git endpoint, however the URL spells it (with or without a user name, a trailing `/`
+or `.git`): publish through the registrar there. It uses the machine's ordinary Git
+credentials. See [the command](src/commands/release.ts) and [the build](src/core/release.ts).
+
+### Hosting releases without a registrar
+
+Without a registrar, the Git host's tag permissions decide who may create release tags. Use, for
+example, GitLab protected tags, a GitHub tag ruleset, or a `pre-receive` hook on a self-hosted
+server. Protect `skillsets/**`, `skills/**` and `agents/**`: allow only the people who release to
+create these tags, and block updates and deletion. The host must serve the smart Git protocol
+over HTTPS or SSH and accept tag pushes. `release` and `layer` use the machine's ordinary Git
+credentials. If two people push the same new tag, the second push is refused because the tag
+exists. The client also checks the shape of every release it reads.
 
 ## Adopt existing configuration
 
 `sks init captured --project /path/to/project` writes captured source to
-`skillsets/captured` in the selected checkout, then applies it locally while preserving existing
+`skillsets/captured` in the selected checkout (init needs a checkout, not a Git URL), then applies it locally while preserving existing
 layers. An existing destination is refused. nori-skillsets' own output is excluded from adoption, conflicting
 agent content is reported, and original instruction prose is restored if compilation cannot put it
 back. Init creates no commit, tag, or push. If there is nothing to capture, author the repository
@@ -187,10 +216,9 @@ Server-side expiry and revocation still apply.
 
 ## Legacy migration and development
 
-Existing `~/.nori/skillsets` and v1 profiles are left untouched. Copy authored content into the
-selected checkout explicitly. Reconstruct dependency declarations and locks rather than committing
-old materialized `skills/` or `subagents/` cache copies as authored inline units. Preview locally,
-then publish with Git. Existing ownership records remain usable for status and `unlayer --all`;
+Existing `~/.nori/skillsets` and v1 profiles are left untouched. Copy authored content into a
+checkout explicitly. Declare shared dependencies in the manifest rather than committing old
+materialized dependency cache copies as skillset members. Preview locally, then release. Existing ownership records remain usable for status and `unlayer --all`;
 individual removal needs saved snapshots. New project state uses a version older clients reject.
 
 The installed implementation lives under `node_modules/nori-skillsets/dist/`, with agent

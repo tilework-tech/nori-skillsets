@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { resolveCredentials } from "../core/credentials.js";
 import { registrarGitUrl } from "../core/gitCredential.js";
+import { credentialConfig, isGitUrl } from "../core/gitRemote.js";
 
 const exec = promisify(execFile);
 export type CloneOptions = { source?: string; destination?: string; registrar?: string };
@@ -13,21 +13,12 @@ export type CloneResult =
   | { ok: true; path: string; source: string }
   | { ok: false; code: string; message: string; usage: false };
 
-const shellQuote = (value: string): string => `'${value.replace(/'/g, `'"'"'`)}'`;
 const failure = (code: string, message: string): CloneResult => ({
   ok: false,
   code,
   message,
   usage: false,
 });
-
-const helperPath = (): string => {
-  const current = fileURLToPath(new URL("../cli/git-credential.js", import.meta.url));
-  return current.replace(
-    `${path.sep}src${path.sep}cli${path.sep}`,
-    `${path.sep}dist${path.sep}cli${path.sep}`,
-  );
-};
 
 export const cloneRepository = async (
   options: CloneOptions,
@@ -82,10 +73,7 @@ export const cloneRepository = async (
         );
       }
     }
-    const isRemote =
-      /^[a-z][a-z0-9+.-]*:\/\//i.test(source) ||
-      (!path.isAbsolute(source) && /^[^/\\:]+(?:@[^/\\:]+)?:/.test(source));
-    if (!isRemote) source = path.resolve(cwd, source);
+    if (!isGitUrl(source)) source = path.resolve(cwd, source);
     destination = path.resolve(
       cwd,
       options.destination ?? path.basename(source).replace(/\.git$/, ""),
@@ -104,14 +92,7 @@ export const cloneRepository = async (
     ownsDestination = true;
     const args = ["clone", "--origin", "origin"];
     if (registrar) {
-      const helper = `!${[process.execPath, helperPath(), "--registrar", registrar, "--url", source].map(shellQuote).join(" ")}`;
-      for (const config of [
-        `credential.${source}.helper=`,
-        `credential.${source}.helper=${helper}`,
-        `credential.${source}.useHttpPath=true`,
-        `http.${source}.followRedirects=false`,
-      ])
-        args.push("--config", config);
+      for (const config of credentialConfig(source, registrar)) args.push("--config", config);
     }
     args.push("--", source, destination);
     await exec("git", args, {

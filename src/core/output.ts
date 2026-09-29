@@ -16,7 +16,6 @@ import {
   type CompiledLayer,
   type CompiledManifest,
   type CompiledManifestFailureCode,
-  type CompiledSelection,
 } from "./compiled.js";
 import { hashBytes, hashText, readPath } from "./digest.js";
 import { readJsonFile, writeTextAtomic } from "./fsutil.js";
@@ -49,8 +48,6 @@ export type ApplyRequest = {
   files: ReadonlyArray<DesiredFile>;
   blocks: ReadonlyArray<DesiredBlock>;
   mergeKeys?: ReadonlyArray<DesiredMergeKey>;
-  /** What each versioned unit resolved to, keyed as `skills/<name>`. Recorded, never acted on. */
-  selected?: Readonly<Record<string, CompiledSelection>>;
   /**
    * Claim a wanted path whose contents already match, instead of refusing it as unmanaged.
    *
@@ -859,9 +856,6 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     layers: [...request.layers],
     agents: [...request.agents],
     files: run.records,
-    // A caller that computed no selections erases the record; one that never had the field leaves
-    // it alone, since `{...undefined}` is an empty object and would silently discard it.
-    selected: request.selected === undefined ? previous?.selected : { ...request.selected },
   });
 
   return {

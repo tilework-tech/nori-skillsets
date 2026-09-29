@@ -6,15 +6,13 @@
  * §3.4 manifest that records what was written. Nothing here touches the filesystem: a request goes
  * to {@link applyOutputs}, which is the one module that writes.
  *
- * Two rules that look like they conflict in §6.2 are reconciled by what carries a version. A skill
- * or subagent is a versioned unit, so selection is highest-wins and the losing floor is recorded;
- * a command is a bare markdown file with nothing to compare, so last-wins is the only rule
- * available. Either way the collision is reported, naming both layers rather than only the path.
+ * When two layers ship a skill, subagent or command of the same name, the later layer wins.
+ * Versions are not compared: a skillset release already carries every unit it depends on, so the
+ * stack order is the only choice left to make. The collision is reported, naming both layers
+ * rather than only the path.
  */
 
 import path from "node:path";
-
-import semver from "semver";
 
 import {
   agentTargets,
@@ -23,7 +21,6 @@ import {
   type AgentName,
   type AgentTarget,
 } from "./agents.js";
-import type { CompiledSelection } from "./compiled.js";
 import { gitignoreBlockBody, GITIGNORE_BLOCK_NAME } from "./gitignore.js";
 import { validateUnitName } from "./names.js";
 import { skillsetsDir } from "./paths.js";
@@ -37,14 +34,6 @@ export type Collision = {
   name: string;
   winner: string;
   loser: string;
-  reason: "higher version" | "later layer";
-};
-
-/** What a versioned unit resolved to, with the floor every layer declared for it. */
-export type Selection = {
-  unit: string;
-  version: string | undefined;
-  floors: Record<string, string>;
 };
 
 /** Content a target has nowhere to put, counted so the report can say how much went. */
@@ -58,7 +47,6 @@ export type CapabilityGap = {
 
 export type CompileReport = {
   collisions: Array<Collision>;
-  selections: Array<Selection>;
   gaps: Array<CapabilityGap>;
   /** Everything a layer said about itself, plus every template variable that had no value. */
   problems: Array<string>;
@@ -96,92 +84,55 @@ export type CompileArgs = {
 
 type Chosen = { layer: Skillset; unit: SkillsetUnit };
 
-/**
- * Highest-wins across layers, falling back to the later layer.
- *
- * A version present beats one absent, because a unit whose manifest could not be read cannot be
- * shown to be newer than one that can. Equal versions fall through to §6.2's stated default, so a
- * tie behaves like the unversioned case rather than being a third rule.
- */
-const beats = (candidate: SkillsetUnit, incumbent: SkillsetUnit): boolean => {
-  if (candidate.version === undefined) {
-    return incumbent.version === undefined;
+/** The later layer wins every name two layers share, and each such collision is recorded. */
+const select = <T>(
+  layers: ReadonlyArray<Skillset>,
+  pick: (skillset: Skillset) => ReadonlyArray<T>,
+  nameOf: (item: T) => string,
+  kind: Collision["kind"],
+  collisions: Array<Collision>,
+): Map<string, { layer: Skillset; item: T }> => {
+  const chosen = new Map<string, { layer: Skillset; item: T }>();
+  for (const layer of layers) {
+    for (const item of pick(layer)) {
+      const name = nameOf(item);
+      const incumbent = chosen.get(name);
+      if (incumbent !== undefined) {
+        collisions.push({ kind, name, winner: layer.name, loser: incumbent.layer.name });
+      }
+      chosen.set(name, { layer, item });
+    }
   }
-  if (incumbent.version === undefined) {
-    return true;
-  }
-  return !semver.lt(candidate.version, incumbent.version);
+  return chosen;
 };
 
-const select = (
+const selectUnits = (
   layers: ReadonlyArray<Skillset>,
   pick: (skillset: Skillset) => ReadonlyArray<SkillsetUnit>,
   kind: "skill" | "subagent",
   collisions: Array<Collision>,
-): Map<string, Chosen> => {
-  const chosen = new Map<string, Chosen>();
-  for (const layer of layers) {
-    for (const unit of pick(layer)) {
-      const incumbent = chosen.get(unit.name);
-      if (incumbent === undefined) {
-        chosen.set(unit.name, { layer, unit });
-        continue;
-      }
-      const wins = beats(unit, incumbent.unit);
-      const sameVersion = unit.version === incumbent.unit.version;
-      collisions.push({
-        kind,
-        name: unit.name,
-        winner: wins ? layer.name : incumbent.layer.name,
-        loser: wins ? incumbent.layer.name : layer.name,
-        reason: sameVersion ? "later layer" : "higher version",
-      });
-      if (wins) {
-        chosen.set(unit.name, { layer, unit });
-      }
-    }
-  }
-  return chosen;
-};
+): Map<string, Chosen> =>
+  new Map(
+    [...select(layers, pick, (unit) => unit.name, kind, collisions)].map(
+      ([name, { layer, item }]) => [name, { layer, unit: item }],
+    ),
+  );
 
 const selectCommands = (
   layers: ReadonlyArray<Skillset>,
   collisions: Array<Collision>,
-): Map<string, { layer: Skillset; file: SkillsetFile }> => {
-  const chosen = new Map<string, { layer: Skillset; file: SkillsetFile }>();
-  for (const layer of layers) {
-    for (const file of layer.commands) {
-      const incumbent = chosen.get(file.relative);
-      if (incumbent !== undefined) {
-        collisions.push({
-          kind: "command",
-          name: file.relative,
-          winner: layer.name,
-          loser: incumbent.layer.name,
-          reason: "later layer",
-        });
-      }
-      chosen.set(file.relative, { layer, file });
-    }
-  }
-  return chosen;
-};
-
-/** Every floor declared for one unit, whether or not the layer declaring it materialized a copy. */
-const floorsFor = (
-  layers: ReadonlyArray<Skillset>,
-  kind: "skills" | "subagents",
-  name: string,
-): Record<string, string> => {
-  const floors: Record<string, string> = {};
-  for (const layer of layers) {
-    const floor = layer.floors[kind][name];
-    if (floor !== undefined) {
-      floors[layer.name] = floor;
-    }
-  }
-  return floors;
-};
+): Map<string, { layer: Skillset; file: SkillsetFile }> =>
+  new Map(
+    [
+      ...select(
+        layers,
+        (layer) => layer.commands,
+        (file) => file.relative,
+        "command",
+        collisions,
+      ),
+    ].map(([name, { layer, item }]) => [name, { layer, file: item }]),
+  );
 
 /**
  * Why a target cannot hold this kind of content, or nothing when it can.
@@ -299,8 +250,8 @@ export const compile = (args: CompileArgs): CompileResult => {
   const stack = args.builtin === undefined ? layers : [args.builtin, ...layers];
 
   const collisions: Array<Collision> = [];
-  const skills = select(stack, (layer) => layer.skills, "skill", collisions);
-  const subagents = select(stack, (layer) => layer.subagents, "subagent", collisions);
+  const skills = selectUnits(stack, (layer) => layer.skills, "skill", collisions);
+  const subagents = selectUnits(stack, (layer) => layer.subagents, "subagent", collisions);
   const commands = selectCommands(stack, collisions);
 
   // A collision with the built-in is exempt from `--strict`, which exists so a user can refuse to
@@ -319,7 +270,7 @@ export const compile = (args: CompileArgs): CompileResult => {
       code: "STRICT_CONFLICT",
       message:
         `--strict refuses to choose between layers: ${named}. Remove one of them from the stack, ` +
-        "or compile without --strict to take the highest version and be told what lost",
+        "or compile without --strict to take the later layer's copy and be told what lost",
     };
   }
 
@@ -531,27 +482,6 @@ export const compile = (args: CompileArgs): CompileResult => {
     }
   }
 
-  const selections: Array<Selection> = [];
-  const selected: Record<string, CompiledSelection> = {};
-  for (const [kind, chosen] of [
-    ["skills", skills],
-    ["subagents", subagents],
-  ] as const) {
-    for (const [name, { unit }] of chosen) {
-      const floors = floorsFor(stack, kind, name);
-      selected[`${kind}/${name}`] = {
-        ...(unit.version === undefined ? {} : { version: unit.version }),
-        floors,
-      };
-      const contested =
-        Object.keys(floors).length > 1 ||
-        collisions.some((one) => one.name === name && one.kind === kind.slice(0, -1));
-      if (contested) {
-        selections.push({ unit: `${kind}/${name}`, version: unit.version, floors });
-      }
-    }
-  }
-
   return {
     ok: true,
     request: {
@@ -561,9 +491,8 @@ export const compile = (args: CompileArgs): CompileResult => {
       files,
       blocks,
       ...(mergeKeys.length > 0 ? { mergeKeys } : {}),
-      selected,
     },
-    report: { collisions, selections, gaps, problems },
+    report: { collisions, gaps, problems },
   };
 };
 
@@ -581,17 +510,7 @@ export const describeReport = (report: CompileReport): Array<string> => {
   for (const collision of report.collisions) {
     lines.push(
       `${collision.kind} "${collision.name}" is in both ${collision.loser} and ` +
-        `${collision.winner}; ${collision.winner} wins (${collision.reason})`,
-    );
-  }
-
-  for (const selection of report.selections) {
-    const asked = Object.entries(selection.floors)
-      .map(([layer, floor]) => `${layer} asked for ${floor}`)
-      .join(", ");
-    lines.push(
-      `selected ${selection.unit} ${selection.version ?? "(no version)"}` +
-        (asked === "" ? "" : ` — ${asked}`),
+        `${collision.winner}; ${collision.winner} wins (later layer)`,
     );
   }
 

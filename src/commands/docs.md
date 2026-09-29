@@ -4,19 +4,36 @@ Path: @/src/commands
 
 ### Overview
 
-- Orchestrates repository configuration, cloning, compilation, adoption, and inspection.
+- Orchestrates repository configuration, cloning, registrar-free releases, compilation, adoption, and inspection.
 - Public command registration is owned by [the CLI](../cli/run.ts); internal helpers do not imply public verbs.
 
 ### How it fits into the larger codebase
 
 - [stack.ts](stack.ts) prepares inputs through [gitSource.ts](../core/gitSource.ts), compiles through [compile.ts](../core/compile.ts), and applies results through [output.ts](../core/output.ts).
-- [clone.ts](clone.ts) performs ordinary Git clone with optional registrar discovery and scoped credential integration. [config.ts](config.ts) preserves the global agent configuration interface.
+- [clone.ts](clone.ts) performs ordinary Git clone with optional registrar discovery; its scoped credential configuration comes from [gitRemote.ts](../core/gitRemote.ts), the same source published reads use. [config.ts](config.ts) preserves the global agent configuration interface and accepts a Git URL or checkout path for `repository`.
+- [release.ts](release.ts) is the registrar-free release path. It owns everything about the checkout and its remote (settings, registrar refusal, the fetch, identity, push hints) and hands a source ref and a release-tag namespace to `buildRelease` in [core/release.ts](../core/release.ts), which owns the release content. It reuses `checkoutRoot`, `checkoutRemote`, `gitRunner`, `isolatedGitEnv` and `TRANSPORTS` from [gitSource.ts](../core/gitSource.ts), so it finds the same remote (`origin`, else the first) that published reads use, and it compares the remote URL against `registrarGitUrl` from [gitCredential.ts](../core/gitCredential.ts).
+
+```
+releaseUnit (commands/release.ts)
+  config.repository[0] -> checkoutRoot -> checkoutRemote
+  remote?  yes: git fetch -> source  refs/remotes/<remote>/main
+                             releases refs/nori/remote-tags/<remote>/
+           no:               source  refs/heads/main, releases refs/tags/
+  git var GIT_AUTHOR_IDENT -> actor
+  buildRelease(source, releases, unit, actor)   (core/release.ts)
+  -> ReleaseResult (ok + remote to push to | code + message + usage flag)
+```
 
 ### Core Implementation
 
 - Named layering appends only absent names. Bare layering refreshes in recorded order. The whole requested source stack is prepared before output writes.
+- The compiler receives the checkout's `skillsets/` folder as its template source directory, or none when the repository is a Git URL.
 - Individual removal loads remaining inputs from saved project snapshots, preserving applied versions and local previews without source access. Complete removal sends an empty desired output set directly to the ownership writer; it does not resolve agents, configuration, or sources. Absent selections are no-ops.
-- [init.ts](init.ts) captures authored project configuration into the selected checkout, refuses an existing unit, and applies the result locally. It checks agent directories and instruction paths for project containment before capture, excludes managed output, and restores instruction prose if application cannot put it back.
+- [init.ts](init.ts) captures authored project configuration into the selected checkout's `skillsets/<name>` (captured skills under `skills/`, subagents under `agents/`), refuses an existing unit, and applies the result locally. It refuses a Git URL repository because it must write into a checkout. It checks agent directories and instruction paths for project containment before capture, excludes managed output, and restores instruction prose if application cannot put it back.
+- `release` validates the unit path before reading any settings, then uses only the first `repository` value. It refuses a Git URL `repository` (it needs a checkout) and a remote whose URL, compared without user name, password, trailing `/` or `.git`, equals the logged-in registrar's Git URL (the registrar is the only release writer there). With a remote, it runs one `git fetch --no-tags --prune --refmap= --no-write-fetch-head` through the remote's name, with the safe transport allow-list and the checkout's ordinary credentials (no registrar credential helper is lent), for `+refs/heads/main:refs/remotes/<remote>/main` and `+refs/tags/{skillsets,skills,agents}/*:refs/nori/remote-tags/<remote>/{skillsets,skills,agents}/*`. `--refmap=` stops the remote's configured refspecs from adding destinations, so only those destinations are written or pruned: local `refs/tags/`, `refs/heads/` and `HEAD` are never touched, `fetch.prune`/`fetch.pruneTags` cannot delete unpushed release tags, and a tag deleted on the remote (or absent after the remote URL changes) drops out of `refs/nori/remote-tags/<remote>/`. A failed fetch refuses the release (`FETCH_FAILED`) rather than falling back to local `main`.
+- The build then reads from `refs/remotes/<remote>/main` and resolves dependencies only against `refs/nori/remote-tags/<remote>/`, the releases a registrar reading the remote would see. Without a remote the checkout is its own repository: it builds from `refs/heads/main` and its own `refs/tags/` are the releases. The working tree, index and `HEAD` are never read, and nothing is pushed; the only ref written in `refs/tags/` is the new release tag.
+- The actor comes from the checkout's `git var GIT_AUTHOR_IDENT`; its name is used both as the Git author/committer/tagger name and as the `Nori-Author:` login, since there is no registrar account.
+- When a dependency is unreleased on the remote, the command lists any matching local `refs/tags/<unit>@*` tags and appends a `git push <remote> <ref>` line for each, because a release only this checkout has does not count until pushed.
 - [inspect.ts](inspect.ts) reports applied source modes, repository identity, ownership, and drift using project state and output only.
 
 ### Things to Know
@@ -25,5 +42,17 @@ Path: @/src/commands
 - Config login/logout use the existing credential store independently of agent selection. Environment credential overrides remain effective after stored logout.
 - Legacy projects can be inspected and safely cleared with `unlayer --all`; source-dependent operations provide explicit migration guidance. Individual removal requires snapshots.
 - Compile refusals are per-path outcomes. They do not mean every desired path was written, and must remain visible to callers.
+- `release` outcomes for the unit's own tag with a remote (the build's result kinds are translated to user-facing codes here). Without a remote, local tags are the releases, so only the first, second and last rows apply and there is never a push hint:
+
+| Situation                                                              | Outcome                                                                           |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Remote already has the tag with the same planned content               | Success, `created: false`, `remote: null` (nothing to push, no local tag written) |
+| Remote has the tag with other content                                  | `VERSION_CONFLICT`                                                                |
+| Only a local tag exists and it matches                                 | Success, `created: false`, push hint for the remote                               |
+| Only a local tag exists and it does not match                          | `LOCAL_TAG_UNPUSHED` (delete with `git tag -d` or push it as it is)               |
+| Local tag is a different object from the remote's tag of the same name | `LOCAL_TAG_DIFFERS`, before anything is built                                     |
+| No tag anywhere                                                        | Tag created in `refs/tags/`, push hint for the remote                             |
+
+- Invalid unit paths and skillset members are the only usage failures (exit 2); every other refusal, including `RELEASE_FAILED` for unexpected Git errors, is exit 1.
 
 Created and maintained by Nori.

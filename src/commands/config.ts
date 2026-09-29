@@ -1,5 +1,3 @@
-import path from "node:path";
-
 import {
   CONFIG_KEYS,
   CONFIG_KEY_INFO,
@@ -10,6 +8,7 @@ import {
   type ConfigKey,
   type ConfigLoad,
 } from "../core/config.js";
+import { repositoryLocation } from "../core/gitRemote.js";
 import { configPath } from "../core/paths.js";
 import { nearestMatches } from "../core/suggest.js";
 
@@ -206,7 +205,12 @@ export const configSet = async (
 
   if (args.key === "repository") {
     if (args.values.length !== 1) return rejectedValues("repository", args.values);
-    return commit("repository", () => [path.resolve(args.values[0] as string)], "stored", env);
+    return commit(
+      "repository",
+      () => [repositoryLocation(args.values[0] as string)],
+      "stored",
+      env,
+    );
   }
   const allowed = CONFIG_KEY_INFO[args.key].allowed;
   const rejected = args.values.filter((value) => !allowed.includes(value));

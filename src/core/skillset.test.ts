@@ -41,36 +41,33 @@ describe("a skillset carrying nothing but a manifest and an instruction file", (
   });
 });
 
-describe("skills a skillset authored and skills it materialized from a dependency", () => {
-  test("are both read, each remembering which it is", async () => {
-    // Spec §5.3 makes a cache entry "repo source + deps materialized inline". Losing which is
-    // which is what forces the old client to reconstruct it later, so it is carried from the start.
+describe("the skills in a skillset's skills folder", () => {
+  test("are all read, its own members and the shared ones copied in alike", async () => {
+    // A release copies shared skills into the same folder as the skillset's own, so both are
+    // simply the skillset's skills; a copied one keeps the version its nori.json records.
     await writeSkillset(tmp, "mixed", {
-      inlinedSkills: { quux: { "SKILL.md": "quux\n" } },
-      skills: { zeta: { version: "2.0.0", files: { "SKILL.md": "zeta\n" } } },
+      skills: {
+        quux: { files: { "SKILL.md": "quux\n" } },
+        zeta: { version: "2.0.0", files: { "SKILL.md": "zeta\n" } },
+      },
     });
 
     const skillset = await read("mixed");
 
     expect(names(skillset.skills)).toEqual(["quux", "zeta"]);
-    expect(skillset.skills.find((skill) => skill.name === "quux")?.origin).toBe("inlined");
-    expect(skillset.skills.find((skill) => skill.name === "zeta")?.origin).toBe("dependency");
+    expect(skillset.skills.find((skill) => skill.name === "quux")?.version).toBeUndefined();
+    expect(skillset.skills.find((skill) => skill.name === "zeta")?.version).toBe("2.0.0");
+    expect(skillset.problems).toEqual([]);
   });
 
-  test("collide by name, and the skillset's own copy is the one that survives", async () => {
-    // The author wrote one of these deliberately and merely depends on the other, so the authored
-    // copy is the more specific statement of intent. Which bytes get compiled is the whole
-    // question, so it is asserted rather than left to directory read order.
-    await writeSkillset(tmp, "mixed", {
-      inlinedSkills: { quux: { "SKILL.md": "authored here\n" } },
-      skills: { quux: { version: "2.0.0", files: { "SKILL.md": "came from a dep\n" } } },
+  test("leave the unit's nori.json out of the files it ships", async () => {
+    await writeSkillset(tmp, "shipped", {
+      skills: { zeta: { version: "2.0.0", files: { "SKILL.md": "zeta\n" } } },
     });
 
-    const skillset = await read("mixed");
+    const skillset = await read("shipped");
 
-    expect(names(skillset.skills)).toEqual(["quux"]);
-    expect(skillset.skills[0]?.files[0]?.contents).toBe("authored here\n");
-    expect(skillset.problems.join("\n")).toContain("quux");
+    expect(skillset.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
   });
 });
 
@@ -79,7 +76,10 @@ describe("a skill directory with no SKILL.md in it", () => {
     // Principle 7: a damaged unit degrades that unit, not the whole compile. The message has to
     // name the unit, or the reader has no way to find the one that was skipped.
     await writeSkillset(tmp, "partial", {
-      inlinedSkills: { good: { "SKILL.md": "fine\n" }, quux: { "notes.txt": "no skill here\n" } },
+      skills: {
+        good: { files: { "SKILL.md": "fine\n" } },
+        quux: { files: { "notes.txt": "no skill here\n" } },
+      },
     });
 
     const skillset = await read("partial");
@@ -89,7 +89,7 @@ describe("a skill directory with no SKILL.md in it", () => {
   });
 });
 
-describe("a materialized dependency whose own manifest is damaged", () => {
+describe("a shared skill copied in whose own manifest is damaged", () => {
   test("stays usable, without the version it can no longer prove", async () => {
     await writeSkillset(tmp, "damaged", {
       skills: { zeta: { version: "2.0.0", files: { "SKILL.md": "zeta\n" } } },
@@ -165,20 +165,19 @@ describe("a skillset whose own manifest cannot be read", () => {
 });
 
 describe("subagents", () => {
-  test("are read from both trees, keeping their origin and version", async () => {
+  test("are read from the agents folder, keeping the version a copied one records", async () => {
     await writeSkillset(tmp, "full", {
-      inlinedSubagents: { reviewer: "review things\n" },
-      subagents: { auditor: { version: "1.1.0", body: "audit things\n" } },
+      agents: {
+        reviewer: { body: "review things\n" },
+        auditor: { version: "1.1.0", body: "audit things\n" },
+      },
     });
 
     const skillset = await read("full");
 
     expect(names(skillset.subagents)).toEqual(["auditor", "reviewer"]);
-    expect(skillset.subagents.find((unit) => unit.name === "auditor")).toMatchObject({
-      origin: "dependency",
-      version: "1.1.0",
-    });
-    expect(skillset.subagents.find((unit) => unit.name === "reviewer")?.origin).toBe("inlined");
+    expect(skillset.subagents.find((unit) => unit.name === "auditor")?.version).toBe("1.1.0");
+    expect(skillset.subagents.find((unit) => unit.name === "reviewer")?.version).toBeUndefined();
   });
 });
 
@@ -219,9 +218,9 @@ describe("content a skillset ships that the compiler cannot carry", () => {
     // Compiled output is text end to end — the writer hashes decoded text and cannot round-trip
     // arbitrary bytes. Passing a PNG through would replace every invalid sequence with U+FFFD and
     // write a corrupt file that looks installed.
-    await writeSkillset(tmp, "binary", { inlinedSkills: { quux: { "SKILL.md": "fine\n" } } });
+    await writeSkillset(tmp, "binary", { skills: { quux: { files: { "SKILL.md": "fine\n" } } } });
     await fs.writeFile(
-      path.join(tmp.home, "skillsets", "binary", "inlined-skills", "quux", "logo.png"),
+      path.join(tmp.home, "skillsets", "binary", "skills", "quux", "logo.png"),
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00, 0x01]),
     );
 
@@ -233,8 +232,8 @@ describe("content a skillset ships that the compiler cannot carry", () => {
   });
 
   test("says so for a symlink, which it deliberately does not follow", async () => {
-    await writeSkillset(tmp, "linked", { inlinedSkills: { quux: { "SKILL.md": "fine\n" } } });
-    const unit = path.join(tmp.home, "skillsets", "linked", "inlined-skills", "quux");
+    await writeSkillset(tmp, "linked", { skills: { quux: { files: { "SKILL.md": "fine\n" } } } });
+    const unit = path.join(tmp.home, "skillsets", "linked", "skills", "quux");
     await fs.symlink(path.join(unit, "SKILL.md"), path.join(unit, "ALIAS.md"));
 
     const skillset = await read("linked");

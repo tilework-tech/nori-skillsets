@@ -31,7 +31,7 @@ const manifestSchema = z.strictObject({
   dependencies: z
     .strictObject({
       skills: dependencyFloors.optional(),
-      subagents: dependencyFloors.optional(),
+      agents: dependencyFloors.optional(),
     })
     .optional(),
   scripts: z.array(z.string()).optional(),
@@ -48,3 +48,9 @@ export const parseManifest = (input: unknown): ParseResult => {
   }
   return { ok: false, message: z.prettifyError(result.error) };
 };
+
+/** Why a manifest's scripts are not allowed, or null: only a skill may carry scripts. */
+export const scriptsProblem = (manifest: Manifest): string | null =>
+  manifest.type !== "skill" && (manifest.scripts?.length ?? 0) > 0
+    ? `scripts are only allowed on a skill, not on a ${manifest.type}`
+    : null;

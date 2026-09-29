@@ -9,7 +9,7 @@ import { loadCredentials } from "../core/credentials.js";
 import { configPath, credentialsPath } from "../core/paths.js";
 import { runCli, stdoutLines, type CliResult } from "../testing/runCli.js";
 import { writeSkillset as writeCachedSkillset } from "../testing/skillsets.js";
-import { makeGitRepository, type GitRepository } from "../testing/gitRepository.js";
+import { makeGitRepository, tagRelease, type GitRepository } from "../testing/gitRepository.js";
 import { claudeEnvelope, printingStub, writeStubAgent } from "../testing/stubAgent.js";
 import {
   makeTmpHome,
@@ -53,17 +53,8 @@ const writeSkillset = async (
   const manifest = JSON.parse(await fs.readFile(path.join(dir, "nori.json"), "utf8")) as {
     version: string;
   };
-  await repo.write(
-    `skillsets/${name}/nori.lock`,
-    JSON.stringify({
-      lockfileVersion: 1,
-      unit: `skillsets/${name}`,
-      version: manifest.version,
-      resolved: {},
-    }),
-  );
   await repo.commit();
-  await repo.git("tag", `skillsets/${name}@${manifest.version}`);
+  await tagRelease(repo, `skillsets/${name}`, manifest.version);
   return dir;
 };
 
@@ -537,7 +528,7 @@ describe.skipIf(!permissionsApply())("config against an unwritable home", () => 
 const seedCompile = async (): Promise<TmpProject> => {
   await writeSkillset(tmp, "alpha", {
     instructions: "alpha instructions\n",
-    inlinedSkills: { alpha: { "SKILL.md": "alpha skill\n" } },
+    skills: { alpha: { files: { "SKILL.md": "alpha skill\n" } } },
   });
   return makeTmpProject();
 };
@@ -604,7 +595,7 @@ describe("layer compilation", () => {
   });
 
   test("--strict fails the run rather than choosing between two layers", async () => {
-    await writeSkillset(tmp, "beta", { inlinedSkills: { alpha: { "SKILL.md": "a rival\n" } } });
+    await writeSkillset(tmp, "beta", { skills: { alpha: { files: { "SKILL.md": "a rival\n" } } } });
 
     await runCli(["layer", "alpha", "--project", project.root], tmp.env);
     const result = await runCli(
@@ -645,7 +636,9 @@ describe("layer compilation", () => {
   });
 
   test("keeps a refusal on stderr, leaving stdout the list of paths it did write", async () => {
-    await writeSkillset(tmp, "beta", { inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } } });
+    await writeSkillset(tmp, "beta", {
+      skills: { beta: { files: { "SKILL.md": "beta skill\n" } } },
+    });
     await runCli(["layer", "alpha", "--project", project.root], tmp.env);
     await fs.writeFile(
       path.join(project.root, ".claude", "skills", "alpha", "SKILL.md"),
@@ -682,7 +675,9 @@ describe("layer and unlayer", () => {
 
   beforeEach(async () => {
     project = await seedCompile();
-    await writeSkillset(tmp, "beta", { inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } } });
+    await writeSkillset(tmp, "beta", {
+      skills: { beta: { files: { "SKILL.md": "beta skill\n" } } },
+    });
   });
 
   afterEach(async () => {
@@ -954,7 +949,7 @@ describe("status path ownership", () => {
   test("prints one line per layer holding a block in a shared file", async () => {
     await writeSkillset(tmp, "beta", {
       instructions: "beta instructions\n",
-      inlinedSkills: { beta: { "SKILL.md": "beta skill\n" } },
+      skills: { beta: { files: { "SKILL.md": "beta skill\n" } } },
     });
     await runCli(["layer", "beta", "--project", project.root], tmp.env);
 

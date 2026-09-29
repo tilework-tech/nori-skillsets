@@ -4,23 +4,33 @@ Path: @/
 
 ### Overview
 
-- Compiles agent-neutral skillsets from a selected Git checkout into project agent configuration.
-- Editors and ordinary Git own source changes and publication; the CLI owns selection, compilation, adoption, and inspection.
+- Compiles agent-neutral skillsets from a selected Git repository (a Git URL or a local checkout) into project agent configuration.
+- Editors and ordinary Git own source changes; the companion registrar builds releases, and without a registrar the CLI's `release` command builds them in a checkout for the user to push. The CLI owns selection, compilation, adoption, inspection, and registrar-free releases.
 
 ### How it fits into the larger codebase
 
-- [APPLICATION-SPEC.md](APPLICATION-SPEC.md) defines the Git-backed workflow. [README.md](README.md) documents its command interface and migration.
-- [src](src/docs.md) separates CLI parsing, command orchestration, and core operations. The companion registrar shares release-tag and dependency-lock conventions and distributes the standalone lock generator.
+- [APPLICATION-SPEC.md](APPLICATION-SPEC.md) defines the Git-backed workflow. [README.md](README.md) documents its command interface and migration. [assets](assets/docs.md) ships the agent-facing version of the same workflow.
+- [src](src/docs.md) separates CLI parsing, command orchestration, and core operations.
+- The companion registrar defines the release shape the client reads, and the client's own copy of the build ([release.ts](src/core/release.ts)) must build the same tree for the same inputs: one annotated `<unit-path>@<version>` tag whose commit holds only that unit's folder, with every shared skill and agent in the skillset's dependency closure already copied into it. The client performs no dependency resolution of its own for published releases.
+
+```
+registrar / nori-skillsets release  nori-skillsets layer
+  main: skillsets/<n>, skills/*,     git ls-remote --tags  -> pick latest skillsets/<n>@*
+        agents/*                     git fetch --depth=1   -> temp bare repo
+  tag skillsets/<n>@v -> commit      read tree: only skillsets/<n>/ (deps copied inside)
+        holding skillsets/<n>/ only  compile -> write project output + .nori/manifest.json
+```
 
 ### Core Implementation
 
 - Global settings and credentials live under `NORI_HOME` (default `~/.nori`). Project repository identity, saved input snapshots, applied releases, and output ownership live in the project `.nori/manifest.json`.
-- Published application fetches tags and reads immutable Git objects; explicit local preview reads authored files. Removal uses saved source inputs. Inspection uses only project state and disk.
+- Published application lists release tags on the remote and shallow-fetches only the latest tag into a temporary bare repository; `layer` never fetches into or modifies the user's checkout. `release` does fetch into the checkout, but only the remote's `main` into `refs/remotes/<remote>/main` and its release tags into `refs/nori/remote-tags/<remote>/` (never local tags or branches), then creates the release commit and its one new tag in `refs/tags/` without pushing. Explicit local preview (`layer --local`) reads a checkout's working tree and copies shared dependencies from it the way a release would. Removal uses saved source snapshots. Inspection uses only project state and disk.
 - The package builds TypeScript to `dist` and ships [assets](assets/docs.md) beside it. Help resolves installed implementation paths.
 
 ### Things to Know
 
 - Repository selection is project-local once applied; changing a global default cannot redirect an existing project.
+- A Git URL repository is enough to apply releases; editing, `layer --local`, and `init` require a checkout.
 - Source preparation failures precede output writes. The output writer reports per-path refusals and handbacks; it is not a project-wide transaction.
 - Legacy caches and v1 content are preserved. State schema upgrades prevent older clients from silently dropping saved source guarantees.
 

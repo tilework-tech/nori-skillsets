@@ -78,7 +78,7 @@ describe("a single layer compiled for one agent", () => {
   test("puts its skills where that agent reads them", async () => {
     const only = await layer("base", {
       instructions: "follow the playbook\n",
-      inlinedSkills: { planning: { "SKILL.md": "plan first\n" } },
+      skills: { planning: { files: { "SKILL.md": "plan first\n" } } },
     });
 
     const { files } = await build([only]);
@@ -110,7 +110,7 @@ describe("a single layer compiled for one agent", () => {
   test("writes nothing the second time, because the compile is a function of its inputs", async () => {
     const only = await layer("base", {
       instructions: "text\n",
-      inlinedSkills: { planning: { "SKILL.md": "plan\n" } },
+      skills: { planning: { files: { "SKILL.md": "plan\n" } } },
     });
     await build([only]);
 
@@ -123,8 +123,8 @@ describe("a single layer compiled for one agent", () => {
 
 describe("two layers in a stack", () => {
   test("contribute their skills to one flat directory", async () => {
-    const first = await layer("org", { inlinedSkills: { a: { "SKILL.md": "a\n" } } });
-    const second = await layer("mine", { inlinedSkills: { b: { "SKILL.md": "b\n" } } });
+    const first = await layer("org", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
+    const second = await layer("mine", { skills: { b: { files: { "SKILL.md": "b\n" } } } });
 
     const { files } = await build([first, second]);
 
@@ -148,20 +148,13 @@ describe("two layers in a stack", () => {
 });
 
 describe("two layers shipping a skill of the same name", () => {
-  test("compile to one skill, taken from the later layer when neither is versioned", async () => {
-    const first = await layer("org", { inlinedSkills: { quux: { "SKILL.md": "org copy\n" } } });
-    const second = await layer("mine", { inlinedSkills: { quux: { "SKILL.md": "my copy\n" } } });
-
-    await build([first, second]);
-
-    expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("my copy\n");
-  });
-
   test("report the collision naming both layers, not just the file", async () => {
     // Kustomize names the colliding resource and never the two overlays that contributed it, which
     // is why every report of that error is somebody grepping for the second one.
-    const first = await layer("org", { inlinedSkills: { quux: { "SKILL.md": "org copy\n" } } });
-    const second = await layer("mine", { inlinedSkills: { quux: { "SKILL.md": "my copy\n" } } });
+    const first = await layer("org", { skills: { quux: { files: { "SKILL.md": "org copy\n" } } } });
+    const second = await layer("mine", {
+      skills: { quux: { files: { "SKILL.md": "my copy\n" } } },
+    });
 
     const { report } = await build([first, second]);
 
@@ -170,51 +163,30 @@ describe("two layers shipping a skill of the same name", () => {
     );
   });
 
-  test("take the higher version when they are versioned, whichever layer holds it", async () => {
-    // Highest-wins is max-of-the-minimums: a skillset may receive a newer skill than its author
-    // tested against, but never an older one than it declared.
+  test("compile to one skill, the later layer's copy, whatever versions they carry", async () => {
     const first = await layer("org", {
-      skills: { quux: { version: "2.0.0", files: { "SKILL.md": "new one\n" } } },
+      skills: { quux: { version: "2.0.0", files: { "SKILL.md": "newer, earlier layer\n" } } },
     });
     const second = await layer("mine", {
-      skills: { quux: { version: "1.0.0", files: { "SKILL.md": "old one\n" } } },
-    });
-
-    await build([first, second]);
-
-    expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("new one\n");
-  });
-
-  test("record whose floor lost, because it cannot be reconstructed afterwards", async () => {
-    // Go resolves this way and reports nothing, and eight years of "which module picked this
-    // version?" issues say the losing requirement has to be emitted while it is still known.
-    const first = await layer("org", {
-      version: "9.9.9",
-      dependencies: { skills: { quux: "3.4.5" } },
-      skills: { quux: { version: "3.4.5", files: { "SKILL.md": "old\n" } } },
-    });
-    const second = await layer("mine", {
-      version: "8.8.8",
-      dependencies: { skills: { quux: "6.7.8" } },
-      skills: { quux: { version: "6.7.8", files: { "SKILL.md": "new\n" } } },
+      skills: { quux: { version: "1.0.0", files: { "SKILL.md": "older, later layer\n" } } },
     });
 
     const { report } = await build([first, second]);
 
-    expect(said(report)).toContainEqual(expect.stringMatching(/quux.*6\.7\.8/));
-    expect(said(report)).toContainEqual(expect.stringMatching(/\borg\b.*3\.4\.5|3\.4\.5.*\borg\b/));
+    expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("older, later layer\n");
+    expect(said(report)).toContainEqual(expect.stringMatching(/quux.*\bmine\b wins/));
   });
 
   test("come from the winning layer whole, never merged file by file", async () => {
-    // A skill assembled from two layers is a version neither author tested and no lock describes.
+    // A skill assembled from two layers is a version neither author tested.
     const first = await layer("org", {
       skills: {
-        quux: { version: "1.0.0", files: { "SKILL.md": "old\n", "references/old.md": "x\n" } },
+        quux: { files: { "SKILL.md": "old\n", "references/old.md": "x\n" } },
       },
     });
     const second = await layer("mine", {
       skills: {
-        quux: { version: "2.0.0", files: { "SKILL.md": "new\n", "references/new.md": "y\n" } },
+        quux: { files: { "SKILL.md": "new\n", "references/new.md": "y\n" } },
       },
     });
 
@@ -226,7 +198,7 @@ describe("two layers shipping a skill of the same name", () => {
 });
 
 describe("two layers shipping a command of the same name", () => {
-  test("take the later one, since a command carries no version to compare", async () => {
+  test("take the later one", async () => {
     const first = await layer("org", { commands: { ship: "org's way\n" } });
     const second = await layer("mine", { commands: { ship: "my way\n" } });
 
@@ -238,30 +210,9 @@ describe("two layers shipping a command of the same name", () => {
 });
 
 describe("a stack the compiler had to resolve, under --strict", () => {
-  test("is refused when two layers disagree about a skill's version", async () => {
-    const first = await layer("org", {
-      skills: { quux: { version: "1.0.0", files: { "SKILL.md": "a\n" } } },
-    });
-    const second = await layer("mine", {
-      skills: { quux: { version: "2.0.0", files: { "SKILL.md": "b\n" } } },
-    });
-
-    const result = compile({
-      root: project.root,
-      layers: [first, second],
-      agents: ["claude"],
-      strict: true,
-    });
-
-    if (result.ok) {
-      throw new Error("expected a refusal");
-    }
-    expect(result.message).toContain("quux");
-  });
-
   test("still compiles when there was nothing to resolve", async () => {
-    const first = await layer("org", { inlinedSkills: { a: { "SKILL.md": "a\n" } } });
-    const second = await layer("mine", { inlinedSkills: { b: { "SKILL.md": "b\n" } } });
+    const first = await layer("org", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
+    const second = await layer("mine", { skills: { b: { files: { "SKILL.md": "b\n" } } } });
 
     expect(
       compile({ root: project.root, layers: [first, second], agents: ["claude"], strict: true }).ok,
@@ -295,7 +246,7 @@ describe("compiling for two agents that read the same instruction file", () => {
   });
 
   test("still gives each of them its own skills directory", async () => {
-    const only = await layer("base", { inlinedSkills: { a: { "SKILL.md": "a\n" } } });
+    const only = await layer("base", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
 
     const { files } = await build([only], ["codex", "cursor"]);
 
@@ -327,7 +278,7 @@ describe("content a target cannot hold", () => {
   });
 
   test("is not reported at all for a target that dropped nothing", async () => {
-    const only = await layer("base", { inlinedSkills: { a: { "SKILL.md": "a\n" } } });
+    const only = await layer("base", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
 
     const { report } = await build([only], ["claude", "codex"]);
 
@@ -337,7 +288,7 @@ describe("content a target cannot hold", () => {
 
 describe("subagents", () => {
   test("compile to one file each where the target reads markdown", async () => {
-    const only = await layer("base", { inlinedSubagents: { reviewer: "review things\n" } });
+    const only = await layer("base", { agents: { reviewer: { body: "review things\n" } } });
 
     const { files } = await build([only], ["claude"]);
 
@@ -348,7 +299,7 @@ describe("subagents", () => {
   test("are dropped and reported where the target reads a format nori-skillsets cannot write", async () => {
     // Codex takes TOML with required keys nori-skillsets has nowhere to get. A markdown file written into
     // .codex/agents/ would look installed and never be read.
-    const only = await layer("base", { inlinedSubagents: { reviewer: "review things\n" } });
+    const only = await layer("base", { agents: { reviewer: { body: "review things\n" } } });
 
     const { files, report } = await build([only], ["codex"]);
 
@@ -383,7 +334,7 @@ describe("template variables", () => {
 
 describe("a layer with no instruction file", () => {
   test("contributes no block rather than an empty one", async () => {
-    const only = await layer("quiet", { inlinedSkills: { a: { "SKILL.md": "a\n" } } });
+    const only = await layer("quiet", { skills: { a: { files: { "SKILL.md": "a\n" } } } });
 
     const { files } = await build([only]);
 
@@ -457,8 +408,8 @@ describe("a subagent shipping more than its SUBAGENT.md", () => {
     // No target reads a directory of subagent files, so the extras are dropped. Dropping them
     // quietly would be data loss on an ordinary authoring mistake.
     await writeSkillset(tmp, "base", {
-      inlinedSubagents: { reviewer: "review things\n" },
-      extraFiles: { "inlined-subagents/reviewer/notes.md": "background\n" },
+      agents: { reviewer: { body: "review things\n" } },
+      extraFiles: { "agents/reviewer/notes.md": "background\n" },
     });
     const read = await readSkillset("base", tmp.env);
     if (!read.ok) {
@@ -471,22 +422,6 @@ describe("a subagent shipping more than its SUBAGENT.md", () => {
       ".claude/agents/reviewer.md",
     ]);
     expect(said(report)).toContainEqual(expect.stringMatching(/reviewer.*notes\.md/));
-  });
-});
-
-describe("two layers shipping the same version of a skill", () => {
-  test("take the later layer's copy, the way an unversioned pair does", async () => {
-    const first = await layer("org", {
-      skills: { quux: { version: "1.5.0", files: { "SKILL.md": "org copy\n" } } },
-    });
-    const second = await layer("mine", {
-      skills: { quux: { version: "1.5.0", files: { "SKILL.md": "my copy\n" } } },
-    });
-
-    const { report } = await build([first, second]);
-
-    expect(await readProject(".claude/skills/quux/SKILL.md")).toBe("my copy\n");
-    expect(said(report)).toContainEqual(expect.stringMatching(/quux.*later layer/));
   });
 });
 
@@ -535,7 +470,7 @@ describe("the built-in layer the CLI contributes", () => {
     // pass, so an override resolves and is reported instead of colliding into two writes of one
     // path, which the writer refuses outright.
     const only = await layer("base", {
-      inlinedSkills: { "nori-skillsets": { "SKILL.md": "my own version\n" } },
+      skills: { "nori-skillsets": { files: { "SKILL.md": "my own version\n" } } },
     });
 
     const { report } = await build([only], ["claude"], await builtin());
@@ -544,24 +479,12 @@ describe("the built-in layer the CLI contributes", () => {
     expect(said(report)).toContainEqual(expect.stringMatching(/nori-skillsets.*base wins/));
   });
 
-  test("loses to a skillset's own copy however old that copy says it is", async () => {
-    // Selection is highest-wins, so a built-in carrying the CLI's version would beat an override
-    // pinned at 0.0.1 and quietly reinstate itself over the copy the author chose.
-    const only = await layer("base", {
-      skills: { "nori-skillsets": { version: "0.0.1", files: { "SKILL.md": "ancient\n" } } },
-    });
-
-    await build([only], ["claude"], await builtin());
-
-    expect(await readProject(".claude/skills/nori-skillsets/SKILL.md")).toBe("ancient\n");
-  });
-
   test("does not make --strict refuse a stack the user has no conflict in", async () => {
     // --strict exists so a user can refuse to let nori-skillsets choose between *their* layers. A collision
     // with the built-in is always settled the same way and needs no decision, so erroring would
     // make a skillset that deliberately overrides the meta-skill uncompilable under --strict.
     const only = await layer("base", {
-      inlinedSkills: { "nori-skillsets": { "SKILL.md": "my own version\n" } },
+      skills: { "nori-skillsets": { files: { "SKILL.md": "my own version\n" } } },
     });
 
     const result = compile({
@@ -585,10 +508,10 @@ describe("the built-in layer the CLI contributes", () => {
     // it to the name instead is a natural mis-edit that nothing else here would catch, and it would
     // silently drop a conflict between two layers the user really does have to choose between.
     const first = await layer("org", {
-      inlinedSkills: { "nori-skillsets": { "SKILL.md": "org\n" } },
+      skills: { "nori-skillsets": { files: { "SKILL.md": "org\n" } } },
     });
     const second = await layer("mine", {
-      inlinedSkills: { "nori-skillsets": { "SKILL.md": "mine\n" } },
+      skills: { "nori-skillsets": { files: { "SKILL.md": "mine\n" } } },
     });
 
     const result = compile({
@@ -606,8 +529,8 @@ describe("the built-in layer the CLI contributes", () => {
   });
 
   test("still lets --strict refuse a conflict between two layers the user chose", async () => {
-    const first = await layer("org", { inlinedSkills: { quux: { "SKILL.md": "org\n" } } });
-    const second = await layer("mine", { inlinedSkills: { quux: { "SKILL.md": "mine\n" } } });
+    const first = await layer("org", { skills: { quux: { files: { "SKILL.md": "org\n" } } } });
+    const second = await layer("mine", { skills: { quux: { files: { "SKILL.md": "mine\n" } } } });
 
     const result = compile({
       root: project.root,

@@ -94,19 +94,21 @@ jobs:
           node dist/cli/bin.js --version
           smoke_repo="$(mktemp -d)"
           smoke_project="$(mktemp -d)"
-          smoke_checkout="$NORI_HOME/checkout"
           git -C "$smoke_repo" init -b main
           git -C "$smoke_repo" config user.name "CI"
           git -C "$smoke_repo" config user.email "ci@example.invalid"
           mkdir -p "$smoke_repo/skillsets/smoke-unit"
           echo '{"name":"smoke-unit","version":"1.0.0","type":"skillset"}' > "$smoke_repo/skillsets/smoke-unit/nori.json"
-          echo '{"lockfileVersion":1,"unit":"skillsets/smoke-unit","version":"1.0.0","resolved":{}}' > "$smoke_repo/skillsets/smoke-unit/nori.lock"
           echo 'Smoke instructions' > "$smoke_repo/skillsets/smoke-unit/AGENTS.md"
           git -C "$smoke_repo" add skillsets
           git -C "$smoke_repo" -c commit.gpgsign=false commit -m 'Smoke release'
-          git -C "$smoke_repo" tag skillsets/smoke-unit@1.0.0
-          node dist/cli/bin.js clone "$smoke_repo" "$smoke_checkout"
-          node dist/cli/bin.js config set repository --value "$smoke_checkout"
+          # A release is a tag on a commit that holds only the released folder.
+          unit_tree=$(git -C "$smoke_repo" rev-parse HEAD:skillsets/smoke-unit)
+          named_tree=$(printf '040000 tree %s\tsmoke-unit\n' "$unit_tree" | git -C "$smoke_repo" mktree)
+          root_tree=$(printf '040000 tree %s\tskillsets\n' "$named_tree" | git -C "$smoke_repo" mktree)
+          release=$(git -C "$smoke_repo" commit-tree "$root_tree" -p HEAD -m 'Release skillsets/smoke-unit 1.0.0')
+          git -C "$smoke_repo" tag -a -m 'skillsets/smoke-unit@1.0.0' skillsets/smoke-unit@1.0.0 "$release"
+          node dist/cli/bin.js config set repository --value "file://$smoke_repo"
           node dist/cli/bin.js layer smoke-unit --project "$smoke_project"
           node dist/cli/bin.js status --project "$smoke_project" --json > /tmp/status.json
           grep -q '"name":"smoke-unit"' /tmp/status.json
