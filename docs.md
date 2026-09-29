@@ -25,13 +25,15 @@ registrar / nori-skillsets release  nori-skillsets layer
 
 - Global settings and credentials live under `NORI_HOME` (default `~/.nori`). Project repository identity, saved input snapshots, applied releases, and output ownership live in the project `.nori/manifest.json`.
 - Published application lists release tags on the remote and shallow-fetches only the latest tag into a temporary bare repository; `layer` never fetches into or modifies the user's checkout. `release` does fetch into the checkout, but only the remote's `main` into `refs/remotes/<remote>/main` and its release tags into `refs/nori/remote-tags/<remote>/` (never local tags or branches), then creates the release commit and its one new tag in `refs/tags/` without pushing. Explicit local preview (`layer --local`) reads a checkout's working tree and copies shared dependencies from it the way a release would. Removal uses saved source snapshots. Inspection uses only project state and disk.
-- The package builds TypeScript to `dist` and ships [assets](assets/docs.md) beside it. Help resolves installed implementation paths.
+- The package builds TypeScript to `dist` and ships [assets](assets/docs.md) beside it. Help resolves installed implementation paths, so it works for either install path.
+- There are two install paths: `npm install -g nori-skillsets`, and a `curl | sh` installer built by [scripts](scripts/docs.md) that ships a self-contained tarball (compiled `dist`, `assets`, production `node_modules`) and needs only Node. The installer unpacks each version into `~/.nori-skillsets/versions/<version>`, points `current` at it, and links the commands into a bin directory through `current`.
 
 ### Things to Know
 
 - Repository selection is project-local once applied; changing a global default cannot redirect an existing project.
 - A Git URL repository is enough to apply releases; editing, `layer --local`, and `init` require a checkout.
 - Source preparation failures precede output writes. The output writer reports per-path refusals and handbacks; it is not a project-wide transaction.
+- Installed versions are never pruned: `clone --registrar` records the absolute credential-helper path of the version that made the clone in that clone's Git configuration, so removing an old version would break its registrar authentication.
 - Legacy caches and v1 content are preserved. State schema upgrades prevent older clients from silently dropping saved source guarantees.
 
 Created and maintained by Nori.
