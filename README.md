@@ -6,10 +6,20 @@ repository works without a registrar.
 
 ## Install and configure
 
-Requires Git and Node 20.10 or newer.
+Requires Git and Node 20.10 or newer. Install without npm:
 
 ```sh
-npm install -g nori-skillsets
+curl -fsSL https://dev.v2.noriskillsets.dev/cli/install.sh | sh
+```
+
+The installer unpacks each version into `~/.nori-skillsets/versions/<version>` and links the
+commands into `~/.local/bin` (or `$XDG_BIN_HOME`), printing the `PATH` line to add when that
+directory is not on it. Rerun it to upgrade. Old versions are kept because clones made by
+`sks clone --registrar` call the credential helper of the version that made them. Override with
+`NORI_SKILLSETS_VERSION`, `NORI_SKILLSETS_INSTALL_DIR`, `NORI_SKILLSETS_BIN_DIR`, or
+`NORI_SKILLSETS_BASE_URL`. `npm install -g nori-skillsets` also works.
+
+```sh
 sks config set repository --value https://git.example.com/org/skillsets.git
 sks config set agents --value claude --value codex
 ```
@@ -221,9 +231,13 @@ checkout explicitly. Declare shared dependencies in the manifest rather than com
 materialized dependency cache copies as skillset members. Preview locally, then release. Existing ownership records remain usable for status and `unlayer --all`;
 individual removal needs saved snapshots. New project state uses a version older clients reject.
 
-The installed implementation lives under `node_modules/nori-skillsets/dist/`, with agent
-instructions in `assets/meta-skill/SKILL.md`. Help prints resolved source pointers. Repository source
+The installed implementation lives under the install's `dist/` (`Installed at:` in help), with
+agent instructions in `assets/meta-skill/SKILL.md`. Help prints resolved source pointers. Repository source
 starts at [src/cli/run.ts](src/cli/run.ts); architecture is documented in [docs.md](docs.md).
 
 For development, run `npm ci`, `npm run build`, `npm test`, and `npm run lint`. Tests use temporary
 Git repositories and projects; build first for tests that execute the packaged credential helper.
+
+To publish the installer, run `scripts/package-release.sh <outdir>` and copy the directory's
+contents (`install.sh`, `latest`, `nori-skillsets-<version>.tgz` and its `.sha256`) to the
+installer's base URL. The tarball carries production `node_modules`, so users need no npm.
