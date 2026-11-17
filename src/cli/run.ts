@@ -527,6 +527,7 @@ type StackFlags = {
   agent?: Array<string>;
   local?: boolean;
   all?: boolean;
+  repository?: string;
 };
 
 /** The targets a `--agent` flag asked for, or none to fall back to the folder and the setting. */
@@ -555,6 +556,10 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
   stackCommand("layer", "Add a skillset on top of this folder's stack and recompile")
     .argument("[name]", "skillset to add; omit to refresh all selected layers")
     .option("--local", "preview working-tree sources without fetching")
+    .option(
+      "--repository <git-url-or-checkout>",
+      "read this new layer from another repository; refreshes read it from there again",
+    )
     .action(async (name: string | undefined, options: StackFlags) => {
       collect(
         stackOutcome(
@@ -563,6 +568,9 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
               root: path.resolve(io.cwd, options.project ?? "."),
               name,
               local: options.local,
+              ...(options.repository === undefined
+                ? {}
+                : { repository: repositoryLocation(options.repository, io.cwd) }),
               agents: requestedAgents(options),
               strict: options.strict,
             },

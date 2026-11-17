@@ -27,6 +27,7 @@ releaseUnit (commands/release.ts)
 ### Core Implementation
 
 - Named layering appends only absent names. Bare layering refreshes in recorded order. The whole requested source stack is prepared before output writes.
+- Each layer is read from its own repository: the one recorded on its manifest layer record, else the `--repository` named for a new layer, else the project's. A folder's first layer sets the project repository (the recorded one, else `--repository`, else the configured setting). Layers sharing a repository go through one `prepareSources` call, the stack keeps the order it was asked for, and later layers still win same-named units. A layer's `repository` is recorded only when it differs from the project's, so refreshes and `status` see where it came from.
 - The compiler receives the checkout's `skillsets/` folder as its template source directory, or none when the repository is a Git URL.
 - Individual removal loads remaining inputs from saved project snapshots, preserving applied versions and local previews without source access. Complete removal sends an empty desired output set directly to the ownership writer; it does not resolve agents, configuration, or sources. Absent selections are no-ops.
 - [init.ts](init.ts) captures authored project configuration into the selected checkout's `skillsets/<name>` (captured skills under `skills/`, subagents under `agents/`), refuses an existing unit, and applies the result locally. It refuses a Git URL repository because it must write into a checkout. It checks agent directories and instruction paths for project containment before capture, excludes managed output, and restores instruction prose if application cannot put it back.
@@ -34,6 +35,7 @@ releaseUnit (commands/release.ts)
 - The build then reads from `refs/remotes/<remote>/main` and resolves dependencies only against `refs/nori/remote-tags/<remote>/`, the releases a registrar reading the remote would see. Without a remote the checkout is its own repository: it builds from `refs/heads/main` and its own `refs/tags/` are the releases. The working tree, index and `HEAD` are never read, and nothing is pushed; the only ref written in `refs/tags/` is the new release tag.
 - The actor comes from the checkout's `git var GIT_AUTHOR_IDENT`; its name is used both as the Git author/committer/tagger name and as the `Nori-Author:` login, since there is no registrar account.
 - When a dependency is unreleased on the remote, the command lists any matching local `refs/tags/<unit>@*` tags and appends a `git push <remote> <ref>` line for each, because a release only this checkout has does not count until pushed.
+- Init captures with project-scope agent locations (`findAgent` without a scope), whatever the folder.
 - [inspect.ts](inspect.ts) reports applied source modes, repository identity, ownership, and drift using project state and output only.
 
 ### Things to Know

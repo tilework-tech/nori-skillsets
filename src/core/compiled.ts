@@ -16,7 +16,7 @@ import { compiledManifestPath, compiledStateDir, staysInsideProject } from "./pa
  * version outright, read an older one, and ignore unknown fields within a supported version. npm
  * bumped `lockfileVersion` to 4 specifically so older clients would abort rather than guess.
  */
-export const COMPILED_MANIFEST_VERSION = 2;
+export const COMPILED_MANIFEST_VERSION = 3;
 
 const layerSchema = z.strictObject({
   name: z.string().min(1),
@@ -24,6 +24,11 @@ const layerSchema = z.strictObject({
   /** The commit the layer was resolved at. A tag can be force-moved; a commit cannot. */
   sha: z.string().min(1).optional(),
   mode: z.enum(["local", "published"]).optional(),
+  /**
+   * Where this layer is read from, when that is not the project's own repository. Version 3 added
+   * it, so a client that cannot read it refuses the manifest as too new instead of as damaged.
+   */
+  repository: z.string().min(1).optional(),
 });
 
 /**
