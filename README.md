@@ -9,7 +9,7 @@ repository works without a registrar.
 Requires Git and Node 20.10 or newer. Install without npm:
 
 ```sh
-curl -fsSL https://dev.v2.noriskillsets.dev/cli/install.sh | sh
+curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
 ```
 
 The installer unpacks each version into `~/.nori-skillsets/versions/<version>` and links the
@@ -242,6 +242,7 @@ To release the CLI, bump `version` in `package.json`, merge, and push the tag `v
 [The release workflow](.github/workflows/release.yml) checks that the tag matches the package
 version, runs the tests, builds the release with `scripts/package-release.sh <outdir>`, and
 publishes `install.sh`, `latest`, `nori-skillsets-<version>.tgz` and its `.sha256` as a GitHub
-release. The repository is private, so those assets need authentication; to serve the installer,
-copy them to the installer's base URL, which is still a manual step. The tarball carries
-production `node_modules`, so users need no npm.
+release. It also uploads them to `https://cli.noriskillsets.dev`, where the installer reads them
+without authentication; versioned files are written once, and `latest` and `install.sh` are
+replaced after the GitHub release is published. A manual run must select the tag under "Use
+workflow from". The tarball carries production `node_modules`, so users need no npm.

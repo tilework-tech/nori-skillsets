@@ -4,8 +4,8 @@ Path: @/scripts
 
 ### Overview
 
-- Provides the non-npm distribution path for the CLI: a release packager, a tag check used by the release workflow, and a POSIX `sh` installer run by users as `curl -fsSL https://dev.v2.noriskillsets.dev/cli/install.sh | sh`.
-- [release.yml](../.github/workflows/release.yml) runs the packager for each `v*` tag and publishes its output as an immutable, versioned GitHub release.
+- Provides the non-npm distribution path for the CLI: a release packager, a tag check used by the release workflow, and a POSIX `sh` installer run by users as `curl -fsSL https://cli.noriskillsets.dev/install.sh | sh`.
+- [release.yml](../.github/workflows/release.yml) runs the packager for each `v*` tag, uploads its output to the public installer host `cli.noriskillsets.dev`, and publishes it as an immutable, versioned GitHub release. The workflow file is not yet committed in this repository (the bot that wrote it lacks the `workflows` permission); its content is carried in the pull request description until a maintainer commits it.
 - Exists so internal users can install without npm; `npm install -g nori-skillsets` remains the other supported path and ships the same `dist` and [assets](../assets/docs.md).
 
 ### How it fits into the larger codebase
@@ -34,8 +34,19 @@ bump package.json version -> merge -> push tag vX.Y.Z
     check-release-tag.sh "$TAG"      tag must equal "v" + package.json version
     npm ci --ignore-scripts; npm test
     package-release.sh $RUNNER_TEMP/release; sha256sum -c
-    gh release create --draft --verify-tag <all assets>
+    reuse the tarball if this tag was already released (host or GitHub)
+    assume AWS role (OIDC)            role trusts only refs/tags/v* of this repo
+    upload tarball + .sha256 to S3    once; immutable; verified from the host
+    gh release create --draft --verify-tag <all assets>   (skipped if published)
     gh release edit --draft=false
+    upload install.sh + latest; invalidate   only for a non-prerelease newer than latest
+```
+
+```
+cli.noriskillsets.dev (Route 53 alias, ACM cert)
+  CloudFront ──OAC──> private S3 bucket (versioned, SSE-S3), flat root layout
+    /install.sh, /latest                         max-age=300, invalidated each release
+    /nori-skillsets-<v>.tgz, .tgz.sha256         1 year, immutable, written once
 ```
 
 ### Core Implementation
@@ -47,7 +58,10 @@ bump package.json version -> merge -> push tag vX.Y.Z
 - Activation repoints the relative `current` symlink (`ln -sfn`, which briefly removes it rather than renaming atomically) and links the commands through `current`, so upgrades change which version the commands run without touching the bin directory's targets. When the bin directory is not on `PATH`, the installer prints the `export PATH=` line to add; when another command of the same name comes earlier on `PATH` (typically an npm global install), it warns.
 - The packager writes the compiled output straight into its staging directory with `--outDir`, leaving the working tree's `dist/` untouched.
 - [check-release-tag.sh](check-release-tag.sh) reads the version from [package.json](../package.json) with Node and exits 1, naming the tag and the expected `v<version>`, when they differ (exit 2 on wrong usage). A tag without the `v` prefix is refused, so a release can only publish the version its tag names.
-- The workflow creates the release as a draft, uploads every asset the packager wrote (tarball, `.sha256`, `latest`, `install.sh`), then publishes it. The release is therefore never visible half-uploaded, and the flow stays compatible with GitHub immutable releases, where assets cannot change after publishing. It authenticates with the job's `GITHUB_TOKEN` (`contents: write`), and runs are serialized per tag.
+- The workflow creates the release as a draft, uploads every asset the packager wrote (tarball, `.sha256`, `latest`, `install.sh`), then publishes it. The release is therefore never visible half-uploaded, and the flow stays compatible with GitHub immutable releases, where assets cannot change after publishing. It authenticates to GitHub with the job's `GITHUB_TOKEN` (`contents: write`) and to AWS through GitHub OIDC (`id-token: write`), and runs are serialized per tag.
+- Host publishing is ordered so the pointer files never name a missing artifact: the versioned tarball and `.sha256` go up before the GitHub release is published, and `latest` and `install.sh` are replaced (and invalidated in CloudFront) only after it is.
+- Versioned files are written with a create-only condition (`If-None-Match`). Builds are not byte-reproducible, so when the tag's tarball is already on the host or in its published GitHub release, the workflow releases that file instead of its own build; if the host and GitHub copies differ, or a different tarball already occupies the version, the run fails. Re-running a failed release is therefore safe, and so is backfilling an older tag onto the host.
+- `latest` only moves forward: prereleases (a `-` in the version) and versions older than the current `latest` leave it unchanged. All release runs share one concurrency group, so two tags pushed together cannot race it.
 
 ### Things to Know
 
@@ -56,6 +70,7 @@ bump package.json version -> merge -> push tag vX.Y.Z
 - The packager must not write to the repository's `dist/` because other tests execute the built credential helper from there concurrently.
 - `npm ci` runs with `--ignore-scripts`; the only dependency install scripts (`@firebase/util` optional defaults, `protobufjs` a version notice) are not needed at runtime.
 - Temporary download and staging directories are removed by an exit trap on both success and failure.
-- This repository is private, so GitHub release asset URLs require authentication. Session machines and nori-sessions' unauthenticated fetches still download from the installer base URL (`dev.v2.noriskillsets.dev`), which is published separately: copying a release's assets there is a manual step the workflow does not perform.
+- This repository is private, so GitHub release asset URLs require authentication. Unauthenticated installs (users, session machines, nori-sessions) download from the installer base URL `cli.noriskillsets.dev`, which the release workflow publishes. It replaced `dev.v2.noriskillsets.dev/cli`, which was served from a single EC2 host without a stable address.
+- The AWS role trusts only `v*` tag refs, so a manual `workflow_dispatch` must select the tag itself (not a branch, and not another tag) under "Use workflow from"; the first step fails otherwise.
 
 Created and maintained by Nori.

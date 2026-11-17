@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the nori-skillsets CLI without npm:
 #
-#   curl -fsSL https://dev.v2.noriskillsets.dev/cli/install.sh | sh
+#   curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
 #
 # Needs curl, tar and Node.js 20.10 or newer. Environment overrides:
 #   NORI_SKILLSETS_BASE_URL     where releases are published (default: DEFAULT_BASE_URL below)
@@ -17,7 +17,7 @@
 set -eu
 unset CDPATH
 
-DEFAULT_BASE_URL="https://dev.v2.noriskillsets.dev/cli"
+DEFAULT_BASE_URL="https://cli.noriskillsets.dev"
 COMMANDS="nori-skillsets nori-skillset sks"
 
 say() {
