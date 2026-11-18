@@ -265,6 +265,10 @@ starts at [src/cli/run.ts](src/cli/run.ts); architecture is documented in [docs.
 For development, run `npm ci`, `npm run build`, `npm test`, and `npm run lint`. Tests use temporary
 Git repositories and projects; build first for tests that execute the packaged credential helper.
 
-To publish the installer, run `scripts/package-release.sh <outdir>` and copy the directory's
-contents (`install.sh`, `latest`, `nori-skillsets-<version>.tgz` and its `.sha256`) to the
-installer's base URL. The tarball carries production `node_modules`, so users need no npm.
+To release the CLI, bump `version` in `package.json`, merge, and push the tag `v<version>`.
+[The release workflow](.github/workflows/release.yml) checks that the tag matches the package
+version, runs the tests, builds the release with `scripts/package-release.sh <outdir>`, and
+publishes `install.sh`, `latest`, `nori-skillsets-<version>.tgz` and its `.sha256` as a GitHub
+release. The repository is private, so those assets need authentication; to serve the installer,
+copy them to the installer's base URL, which is still a manual step. The tarball carries
+production `node_modules`, so users need no npm.
