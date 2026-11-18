@@ -1,0 +1,69 @@
+name: Release
+
+# Publishes the curl installer's release as GitHub release assets for a `v*`
+# tag: nori-skillsets-<version>.tgz, its .sha256, `latest` and install.sh,
+# built by scripts/package-release.sh. Consumers pin the version and the
+# tarball's sha256 (nori-sessions keeps its pin in
+# broker/server/bootstrap/skillsets-v2-cli.lock.json).
+#
+# The release is created as a draft, given every asset, then published, so it
+# is never visible half-uploaded and stays compatible with immutable releases.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Check the tag names the package version
+        run: scripts/check-release-tag.sh "$TAG"
+
+      - run: npm ci --ignore-scripts
+
+      - run: npm test
+
+      - name: Package the release
+        run: scripts/package-release.sh "$RUNNER_TEMP/release"
+
+      - name: Verify the packaged checksum
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum -c ./*.tgz.sha256
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A retry after a failed upload finds the draft it left; replace it.
+          # A published release is never touched, so the create below fails.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+            --notes "nori-skillsets $TAG. Pin nori-skillsets-${TAG#v}.tgz by its sha256 (in the .sha256 asset)." \
+            "$RUNNER_TEMP"/release/*
+          gh release edit "$TAG" --draft=false
