@@ -1,13 +1,26 @@
 name: Release
 
-# Publishes the curl installer's release as GitHub release assets for a `v*`
-# tag: nori-skillsets-<version>.tgz, its .sha256, `latest` and install.sh,
-# built by scripts/package-release.sh. Consumers pin the version and the
+# Publishes the curl installer's release for a `v*` tag:
+# nori-skillsets-<version>.tgz, its .sha256, `latest` and install.sh, built by
+# scripts/package-release.sh. They go to https://cli.noriskillsets.dev (S3
+# bucket REDACTED_BUCKET behind CloudFront REDACTED_DISTRIBUTION_ID) and to a
+# GitHub release. Consumers pin the version and the
 # tarball's sha256 (nori-sessions keeps its pin in
 # broker/server/bootstrap/skillsets-v2-cli.lock.json).
 #
 # The release is created as a draft, given every asset, then published, so it
 # is never visible half-uploaded and stays compatible with immutable releases.
+#
+# The versioned tarball and checksum are written to the host once
+# (If-None-Match; the IAM role refuses any other write to them) and verified
+# there before the GitHub release is published. `latest` and install.sh move
+# last, and only forward. Builds are not byte-reproducible, so when this tag's
+# tarball is already on the host or in its published GitHub release, that file
+# is released everywhere instead of this run's build; if the two differ the run
+# fails. Re-running a failed release is therefore safe.
+#
+# The AWS role trusts only refs/tags/v* of this repository: a manual dispatch
+# must select the tag itself under "Use workflow from".
 
 on:
   push:
@@ -20,9 +33,11 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
+# One release at a time, so `latest` is never raced.
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +45,17 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      CLI_HOST: https://cli.noriskillsets.dev
+      CLI_BUCKET: REDACTED_BUCKET
+      CLI_DISTRIBUTION: REDACTED_DISTRIBUTION_ID
     steps:
+      - name: Require the run to be on the tag it releases
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "::error::Run this from the tag $TAG (\"Use workflow from\" -> Tags -> $TAG), not $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
@@ -50,20 +75,120 @@ jobs:
       - name: Package the release
         run: scripts/package-release.sh "$RUNNER_TEMP/release"
 
+      - name: Reuse the tarball already released for this tag
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # fetch URL OUT: 0 when found, 1 when absent (403/404); any other outcome stops the run.
+          fetch() {
+            code=$(curl -sS --proto '=https' --retry 3 -o "$2" -w '%{http_code}' "$1") ||
+              { echo "::error::could not reach $1" >&2; exit 1; }
+            case "$code" in
+              200) return 0 ;;
+              403 | 404) rm -f "$2"; return 1 ;;
+              *) echo "::error::$1 returned HTTP $code" >&2; exit 1 ;;
+            esac
+          }
+          name="nori-skillsets-${TAG#v}.tgz"
+          released=""
+          if fetch "$CLI_HOST/$name" "$RUNNER_TEMP/host.tgz"; then
+            released="$RUNNER_TEMP/host.tgz"
+            if fetch "$CLI_HOST/$name.sha256" "$RUNNER_TEMP/host.sha256"; then
+              [ "$(cut -d' ' -f1 <"$RUNNER_TEMP/host.sha256")" = "$(sha256sum <"$released" | cut -d' ' -f1)" ] ||
+                { echo "::error::$CLI_HOST/$name does not match its published .sha256." >&2; exit 1; }
+            fi
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "false" ]; then
+            gh release download "$TAG" --pattern "$name" --dir "$RUNNER_TEMP/github"
+            if [ -n "$released" ]; then
+              cmp "$released" "$RUNNER_TEMP/github/$name" ||
+                { echo "::error::$name differs between $CLI_HOST and the GitHub release $TAG." >&2; exit 1; }
+            else
+              released="$RUNNER_TEMP/github/$name"
+            fi
+          fi
+          if [ -n "$released" ]; then
+            tar -tzf "$released" | grep -qx "nori-skillsets-${TAG#v}/dist/cli/bin.js" ||
+              { echo "::error::the released $name is not a nori-skillsets build." >&2; exit 1; }
+            echo "$TAG was already released; releasing that $name instead of this build."
+            cp "$released" "$name"
+            sha256sum "$name" >"$name.sha256"
+          fi
+
       - name: Verify the packaged checksum
         working-directory: ${{ runner.temp }}/release
         run: sha256sum -c ./*.tgz.sha256
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: REDACTED_ROLE_ARN
+          aws-region: us-east-1
+
+      - name: Publish the versioned files to cli.noriskillsets.dev
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          aws --version
+          # Writes $1 once. If it already exists, it must match byte for byte.
+          put_once() {
+            if ! aws s3api put-object --bucket "$CLI_BUCKET" --key "$1" --body "$1" \
+                --content-type "$2" --cache-control "public, max-age=31536000, immutable" \
+                --checksum-algorithm SHA256 --if-none-match '*' >/dev/null 2>"$RUNNER_TEMP/put.err"; then
+              grep -q PreconditionFailed "$RUNNER_TEMP/put.err" || { cat "$RUNNER_TEMP/put.err" >&2; exit 1; }
+              curl -fsSL --proto '=https' --retry 3 "$CLI_HOST/$1" -o "$RUNNER_TEMP/existing"
+              cmp "$RUNNER_TEMP/existing" "$1" ||
+                { echo "::error::$1 is already published with different content; bump the version." >&2; exit 1; }
+            fi
+          }
+          name="nori-skillsets-${TAG#v}.tgz"
+          put_once "$name" application/gzip
+          put_once "$name.sha256" text/plain
+          mkdir "$RUNNER_TEMP/served"
+          cd "$RUNNER_TEMP/served"
+          curl -fsSL --proto '=https' --retry 3 -O "$CLI_HOST/$name" -O "$CLI_HOST/$name.sha256"
+          sha256sum -c "$name.sha256"
+          cmp "$name" "$RUNNER_TEMP/release/$name"
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A published release was already compared with the host above.
+          state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$state" = "false" ]; then
+            echo "$TAG is already published."
+            exit 0
+          fi
           # A retry after a failed upload finds the draft it left; replace it.
-          # A published release is never touched, so the create below fails.
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+          if [ "$state" = "true" ]; then
             gh release delete "$TAG" --yes
           fi
           gh release create "$TAG" --draft --verify-tag --title "$TAG" \
             --notes "nori-skillsets $TAG. Pin nori-skillsets-${TAG#v}.tgz by its sha256 (in the .sha256 asset)." \
             "$RUNNER_TEMP"/release/*
           gh release edit "$TAG" --draft=false
+
+      - name: Point latest and install.sh at this release
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          new=${TAG#v}
+          case "$new" in
+            *-*) echo "$new is a prerelease; latest is unchanged."; exit 0 ;;
+          esac
+          code=$(curl -sS --proto '=https' --retry 3 -o "$RUNNER_TEMP/current" -w '%{http_code}' "$CLI_HOST/latest")
+          case "$code" in
+            200) current=$(tr -d ' \t\r\n' <"$RUNNER_TEMP/current") ;;
+            403 | 404) current="" ;;
+            *) echo "::error::$CLI_HOST/latest returned HTTP $code" >&2; exit 1 ;;
+          esac
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+            echo "latest is $current, newer than $new; unchanged."
+            exit 0
+          fi
+          # install.sh first: a new installer with the old latest is harmless.
+          for f in install.sh latest; do
+            aws s3api put-object --bucket "$CLI_BUCKET" --key "$f" --body "$f" \
+              --content-type text/plain --cache-control "public, max-age=300" >/dev/null
+          done
+          aws cloudfront create-invalidation --distribution-id "$CLI_DISTRIBUTION" \
+            --paths /latest /install.sh >/dev/null

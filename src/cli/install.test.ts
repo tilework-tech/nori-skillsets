@@ -284,6 +284,21 @@ describe("curl | sh installer", { timeout: 30_000 }, () => {
     expect(await fs.readdir(path.join(installDir, "versions"))).toEqual(["1.0.0"]);
   });
 
+  test("without a base URL override, releases are read from cli.noriskillsets.dev", async () => {
+    const offline = path.join(scratch, "offline-bin");
+    await fs.mkdir(offline);
+    await fs.writeFile(path.join(offline, "curl"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+    const env = installEnv(path.join(scratch, "unused"), {
+      PATH: `${offline}:${process.env.PATH}`,
+    });
+    delete env.NORI_SKILLSETS_BASE_URL;
+
+    const result = await pipeToSh(await fs.readFile(installer, "utf8"), env);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("https://cli.noriskillsets.dev/latest");
+  });
+
   test("a version that was never published is reported", async () => {
     const release = path.join(scratch, "release");
     await publishStub(release, "1.0.0", "1.0.0");
