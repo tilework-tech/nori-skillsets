@@ -1,4 +1,20 @@
-export const AGENT_NAMES = ["claude", "codex", "cursor"] as const;
+import os from "node:os";
+import path from "node:path";
+
+export const AGENT_NAMES = [
+  "claude",
+  "codex",
+  "cursor",
+  "gemini",
+  "copilot",
+  "goose",
+  "opencode",
+  "kilo",
+  "cline",
+  "droid",
+  "kimi",
+  "pi",
+] as const;
 
 export type AgentName = (typeof AGENT_NAMES)[number];
 
@@ -15,6 +31,7 @@ export const AGENT_CAPABILITIES = [
   "mcp",
   "hooks",
   "statusline",
+  "instructions",
 ] as const;
 
 export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
@@ -30,7 +47,8 @@ export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 export type AgentTarget = {
   name: AgentName;
   displayName: string;
-  instructionFile: string;
+  /** Null when the agent has no instruction file at this scope (Cursor keeps user rules in its settings). */
+  instructionFile: string | null;
   skillsDir: string | null;
   subagentsDir: string | null;
   subagentFormat: SubagentFormat | null;
@@ -41,62 +59,237 @@ export type AgentTarget = {
 };
 
 /**
- * The three targets spec §6.6 names as priority, as their vendor documentation described them on
- * 2026-08-16. Antigravity and Grok are deferred by spec §11; RESEARCH-NOTES.md records what they
- * read, so adding them here is transcription rather than research.
+ * Where a compile writes. `project` is a repository someone works in. `home` is the user's home
+ * folder, where agents read their machine-wide configuration, so a stack compiled there reaches
+ * every repository on the machine.
+ */
+export type AgentScope = "project" | "home";
+
+type Locations = Omit<AgentTarget, "name" | "displayName">;
+
+type AgentRow = { name: AgentName; displayName: string; project: Locations; home: Locations };
+
+const none = {
+  subagentsDir: null,
+  subagentFormat: null,
+  commandsDir: null,
+  mcpFile: null,
+  hooksFile: null,
+  statuslineFile: null,
+} as const;
+
+/**
+ * Each agent's documented locations, as their vendor documentation described them on 2026-11-17.
  *
  * Claude is the one agent that does not read `AGENTS.md` — its documentation says so outright — so
  * the instruction filename is a real per-agent difference rather than a cosmetic one.
+ *
+ * In the home folder every agent but Claude reads the cross-vendor `~/.agents/skills`, so skills
+ * land there once rather than once per agent. Subagent and command locations are filled in only
+ * where the agent reads the markdown nori-skillsets writes; Gemini commands are TOML, Copilot
+ * agents need an `.agent.md` suffix, and OpenCode and Kilo agents use their own frontmatter.
  */
-const TARGETS: ReadonlyArray<AgentTarget> = [
+const ROWS: ReadonlyArray<AgentRow> = [
   {
     // Hooks and the statusline are two keys in one file here, which spec §6.3 says must be merged
     // key-by-key rather than overwritten. The table cannot express that; the compiler must.
     name: "claude",
     displayName: "Claude Code",
-    instructionFile: "CLAUDE.md",
-    skillsDir: ".claude/skills",
-    subagentsDir: ".claude/agents",
-    subagentFormat: "markdown",
-    commandsDir: ".claude/commands",
-    mcpFile: ".mcp.json",
-    hooksFile: ".claude/settings.json",
-    statuslineFile: ".claude/settings.json",
+    project: {
+      instructionFile: "CLAUDE.md",
+      skillsDir: ".claude/skills",
+      subagentsDir: ".claude/agents",
+      subagentFormat: "markdown",
+      commandsDir: ".claude/commands",
+      mcpFile: ".mcp.json",
+      hooksFile: ".claude/settings.json",
+      statuslineFile: ".claude/settings.json",
+    },
+    // User-level MCP servers live in ~/.claude.json beside Claude's own state.
+    home: {
+      instructionFile: ".claude/CLAUDE.md",
+      skillsDir: ".claude/skills",
+      subagentsDir: ".claude/agents",
+      subagentFormat: "markdown",
+      commandsDir: ".claude/commands",
+      mcpFile: null,
+      hooksFile: ".claude/settings.json",
+      statuslineFile: ".claude/settings.json",
+    },
   },
   {
     // Codex takes skills from the cross-vendor `.agents/` tree rather than a `.codex/` one, and
     // its project scope carries no custom prompts — upstream calls that "not planned".
     name: "codex",
     displayName: "Codex CLI",
-    instructionFile: "AGENTS.md",
-    skillsDir: ".agents/skills",
-    subagentsDir: ".codex/agents",
-    subagentFormat: "toml",
-    commandsDir: null,
-    mcpFile: ".codex/config.toml",
-    hooksFile: ".codex/hooks.json",
-    statuslineFile: null,
+    project: {
+      instructionFile: "AGENTS.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".codex/agents",
+      subagentFormat: "toml",
+      commandsDir: null,
+      mcpFile: ".codex/config.toml",
+      hooksFile: ".codex/hooks.json",
+      statuslineFile: null,
+    },
+    home: {
+      instructionFile: ".codex/AGENTS.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".codex/agents",
+      subagentFormat: "toml",
+      commandsDir: ".codex/prompts",
+      mcpFile: ".codex/config.toml",
+      hooksFile: ".codex/hooks.json",
+      statuslineFile: null,
+    },
   },
   {
     // Cursor's own rules format is `.mdc`, so the plain-markdown route is a root `AGENTS.md`.
     // Its slash commands were migrated into skills, leaving no command directory to write to.
     name: "cursor",
     displayName: "Cursor",
-    instructionFile: "AGENTS.md",
-    skillsDir: ".cursor/skills",
-    subagentsDir: ".cursor/agents",
-    subagentFormat: "markdown",
-    commandsDir: null,
-    mcpFile: ".cursor/mcp.json",
-    hooksFile: ".cursor/hooks.json",
-    statuslineFile: null,
+    project: {
+      instructionFile: "AGENTS.md",
+      skillsDir: ".cursor/skills",
+      subagentsDir: ".cursor/agents",
+      subagentFormat: "markdown",
+      commandsDir: null,
+      mcpFile: ".cursor/mcp.json",
+      hooksFile: ".cursor/hooks.json",
+      statuslineFile: null,
+    },
+    home: {
+      instructionFile: null,
+      skillsDir: ".agents/skills",
+      subagentsDir: ".cursor/agents",
+      subagentFormat: "markdown",
+      commandsDir: null,
+      mcpFile: ".cursor/mcp.json",
+      hooksFile: ".cursor/hooks.json",
+      statuslineFile: null,
+    },
+  },
+  {
+    name: "gemini",
+    displayName: "Gemini CLI",
+    project: { ...none, instructionFile: "GEMINI.md", skillsDir: ".gemini/skills" },
+    home: {
+      ...none,
+      instructionFile: ".gemini/GEMINI.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".gemini/agents",
+      subagentFormat: "markdown",
+    },
+  },
+  {
+    name: "copilot",
+    displayName: "GitHub Copilot CLI",
+    project: {
+      ...none,
+      instructionFile: ".github/copilot-instructions.md",
+      skillsDir: ".github/skills",
+    },
+    home: {
+      ...none,
+      instructionFile: ".copilot/copilot-instructions.md",
+      skillsDir: ".agents/skills",
+    },
+  },
+  {
+    name: "goose",
+    displayName: "Goose",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: null },
+    home: {
+      ...none,
+      instructionFile: ".config/goose/AGENTS.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".agents/agents",
+      subagentFormat: "markdown",
+    },
+  },
+  {
+    name: "opencode",
+    displayName: "OpenCode",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: ".opencode/skills" },
+    home: {
+      ...none,
+      instructionFile: ".config/opencode/AGENTS.md",
+      skillsDir: ".agents/skills",
+      commandsDir: ".config/opencode/commands",
+    },
+  },
+  {
+    // Kilo's user-level instructions are a key in ~/.config/kilo/kilo.jsonc, not a file.
+    name: "kilo",
+    displayName: "Kilo Code",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: null },
+    home: {
+      ...none,
+      instructionFile: null,
+      skillsDir: ".agents/skills",
+      commandsDir: ".config/kilo/commands",
+    },
+  },
+  {
+    name: "cline",
+    displayName: "Cline",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: null },
+    home: { ...none, instructionFile: ".cline/rules/AGENTS.md", skillsDir: ".agents/skills" },
+  },
+  {
+    // ~/.factory/AGENTS.md is where the v1 client wrote; Factory documents the folder, not the name.
+    name: "droid",
+    displayName: "Factory Droid",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: ".factory/skills" },
+    home: {
+      ...none,
+      instructionFile: ".factory/AGENTS.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".factory/droids",
+      subagentFormat: "markdown",
+    },
+  },
+  {
+    name: "kimi",
+    displayName: "Kimi Code CLI",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: null },
+    home: {
+      ...none,
+      instructionFile: ".kimi-code/AGENTS.md",
+      skillsDir: ".agents/skills",
+      subagentsDir: ".agents/agents",
+      subagentFormat: "markdown",
+    },
+  },
+  {
+    name: "pi",
+    displayName: "Pi",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: ".pi/skills" },
+    home: {
+      ...none,
+      instructionFile: ".pi/agent/AGENTS.md",
+      skillsDir: ".agents/skills",
+      commandsDir: ".pi/agent/prompts",
+    },
   },
 ];
 
-export const agentTargets = (): ReadonlyArray<AgentTarget> => TARGETS;
+const TARGETS: Record<AgentScope, ReadonlyArray<AgentTarget>> = {
+  project: ROWS.map(({ name, displayName, project }) => ({ name, displayName, ...project })),
+  home: ROWS.map(({ name, displayName, home }) => ({ name, displayName, ...home })),
+};
 
-export const findAgent = (name: string): AgentTarget | undefined =>
-  TARGETS.find((target) => target.name === name);
+/** The scope a compile into `root` writes for: the home folder, or a repository. */
+export const scopeOf = (root: string, env: NodeJS.ProcessEnv): AgentScope => {
+  const home = env.HOME ?? os.homedir();
+  return path.resolve(root) === path.resolve(home) ? "home" : "project";
+};
+
+export const agentTargets = (scope: AgentScope = "project"): ReadonlyArray<AgentTarget> =>
+  TARGETS[scope];
+
+export const findAgent = (name: string, scope: AgentScope = "project"): AgentTarget | undefined =>
+  TARGETS[scope].find((target) => target.name === name);
 
 const LOCATIONS: Record<AgentCapability, (target: AgentTarget) => string | null> = {
   skills: (target) => target.skillsDir,
@@ -105,6 +298,7 @@ const LOCATIONS: Record<AgentCapability, (target: AgentTarget) => string | null>
   mcp: (target) => target.mcpFile,
   hooks: (target) => target.hooksFile,
   statusline: (target) => target.statuslineFile,
+  instructions: (target) => target.instructionFile,
 };
 
 /**

@@ -59,6 +59,11 @@ export type StackOptions = {
   local?: boolean;
   saved?: boolean;
   prepared?: { repository: string; layers: Skillset[]; identities: CompiledManifest["layers"] };
+  /**
+   * The repository a newly named layer is read from, when it is not the project's own. Remembered
+   * on that layer, so a refresh reads it from there again.
+   */
+  repository?: string;
   /** Overrides the targets for this folder only, and is remembered for later commands in it. */
   agents?: ReadonlyArray<AgentName>;
   strict?: boolean;
@@ -138,6 +143,45 @@ export const resolveAgents = async (
   return { ok: true, agents: known };
 };
 
+/**
+ * Reads each layer from its own repository: the one recorded on it, the one this command named for
+ * a new layer, or else the project's. A folder's first layer sets the project's repository. Layers
+ * sharing a repository are read together, and the stack keeps the order it was asked for.
+ */
+const prepareLayers = async (
+  options: StackOptions,
+  names: ReadonlyArray<string>,
+  previous: CompiledManifest | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<{ repository: string; layers: Skillset[]; identities: CompiledManifest["layers"] }> => {
+  const recorded = new Map((previous?.layers ?? []).map((layer) => [layer.name, layer.repository]));
+  const project =
+    previous?.repository ?? options.repository ?? (await resolveRepository(previous, env));
+  const sourceOf = (name: string): string =>
+    recorded.has(name) ? (recorded.get(name) ?? project) : (options.repository ?? project);
+  const groups = new Map<string, Array<string>>();
+  for (const name of names)
+    groups.set(sourceOf(name), [...(groups.get(sourceOf(name)) ?? []), name]);
+  const read = new Map<string, { layer: Skillset; identity: CompiledManifest["layers"][number] }>();
+  for (const [repository, group] of groups) {
+    const prepared = await prepareSources({ repository, names: group, local: options.local }, env);
+    group.forEach((name, index) => {
+      read.set(name, {
+        layer: prepared.layers[index] as Skillset,
+        identity: {
+          ...(prepared.identities[index] as CompiledManifest["layers"][number]),
+          ...(repository === project ? {} : { repository }),
+        },
+      });
+    });
+  }
+  return {
+    repository: project,
+    layers: names.map((name) => read.get(name)?.layer as Skillset),
+    identities: names.map((name) => read.get(name)?.identity as CompiledManifest["layers"][number]),
+  };
+};
+
 /** Validate every source before the output writer changes project files. */
 export const applyStack = async (
   options: StackOptions,
@@ -183,11 +227,7 @@ export const applyStack = async (
       });
       identities = (previous?.layers ?? []).filter((layer) => names.includes(layer.name));
     } else if (names.length > 0) {
-      repository = await resolveRepository(previous, env);
-      ({ layers, identities } = await prepareSources(
-        { repository, names: [...names], local: options.local },
-        env,
-      ));
+      ({ repository, layers, identities } = await prepareLayers(options, names, previous, env));
     }
   } catch (error) {
     return failure("SOURCE_INVALID", error instanceof Error ? error.message : String(error));

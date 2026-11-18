@@ -87,7 +87,10 @@ reported along with other unsupported content.
 
 `layer` and `unlayer` support `--project`, repeatable `--agent`, and `--strict`. Agent choices
 come from explicit flags, then project state, then machine configuration; directories do not
-select agents. Instruction blocks retain stack order. When two layers ship a skill, subagent, or
+select agents. The targets are `claude`, `codex`, `cursor`, `gemini`, `copilot`, `goose`,
+`opencode`, `kilo`, `cline`, `droid`, `kimi`, and `pi`. Where an agent has no location for some
+content (for example no subagent directory, or no instruction file), that content is skipped and
+reported as a capability gap. Instruction blocks retain stack order. When two layers ship a skill, subagent, or
 command of the same name, the later layer wins; versions are not compared. Conflicts identify the
 contributing layers, and `--strict` refuses cross-layer conflicts.
 
@@ -96,6 +99,30 @@ ownership in `.nori/manifest.json`. Individual removal compiles the remaining sa
 fetching, upgrading, or rereading edited sources. `unlayer --all` works without the checkout and
 forgets the selections. Complete removal uses ownership directly, so unavailable agent definitions
 or invalid machine configuration do not block it. Removing an absent selection changes nothing.
+
+### Layers from another repository
+
+`sks layer extra --repository https://git.example.com/other/skillsets.git` reads that new layer
+from another repository (a Git URL or a checkout). The choice is recorded on the layer, refreshes
+read it from there again, and `status` reports it. The folder's first layer sets the project
+repository. Stack order and same-name precedence work as for any other layer.
+
+### Machine-wide (home folder)
+
+When the project folder is your home folder (`$HOME`), every agent compiles to its documented
+user-level locations instead of repository-relative ones, so the stack reaches every repository on
+the machine:
+
+```sh
+sks layer team --project ~
+```
+
+Claude gets `~/.claude/CLAUDE.md` and `~/.claude/skills`. Every other agent reads skills from the
+shared `~/.agents/skills`, so each skill is written there once. Instructions go to each agent's
+user-level file, such as `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, or
+`~/.config/opencode/AGENTS.md`; Cursor and Kilo have no user-level instruction file and report an
+`instructions` gap. A home folder compiled by an older client into `~/CLAUDE.md` or `~/AGENTS.md`
+moves to the user-level locations on the next `layer`.
 
 ## Inspect and protect project files
 

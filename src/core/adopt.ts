@@ -287,15 +287,17 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
     digestOf(left.files) !== digestOf(right.files);
 
   for (const target of targets) {
-    sources.push(target.instructionFile);
+    const instructionFile = target.instructionFile;
+    if (instructionFile !== null) sources.push(instructionFile);
 
-    const raw = await readTextFile(path.join(root, target.instructionFile));
-    if (raw !== undefined) {
+    const raw =
+      instructionFile === null ? undefined : await readTextFile(path.join(root, instructionFile));
+    if (instructionFile !== null && raw !== undefined) {
       // Splicing nothing in is how the block engine spells "remove every managed region", and it
       // refuses rather than repairing a file whose sentinels are broken. That refusal has to
       // propagate: guessing which prose was the user's would either drop their text or adopt
       // nori-skillsets' own, and both are silent losses.
-      const stripped = spliceBlocks(raw, [], "html", target.instructionFile);
+      const stripped = spliceBlocks(raw, [], "html", instructionFile);
       if (!stripped.ok) {
         problems.push(`${stripped.message}, so its instructions were not adopted`);
       } else {
@@ -303,15 +305,15 @@ export const readProjectConfig = async (options: ReadProjectOptions): Promise<Pr
         if (prose.length > 0) {
           if (instructions === undefined) {
             instructions = prose;
-            instructionsFrom = target.instructionFile;
-            instructionFiles.push(target.instructionFile);
+            instructionsFrom = instructionFile;
+            instructionFiles.push(instructionFile);
           } else if (prose === instructions) {
-            if (!instructionFiles.includes(target.instructionFile)) {
-              instructionFiles.push(target.instructionFile);
+            if (!instructionFiles.includes(instructionFile)) {
+              instructionFiles.push(instructionFile);
             }
           } else {
             problems.push(
-              `${target.instructionFile} was not adopted, because ${String(instructionsFrom)} ` +
+              `${instructionFile} was not adopted, because ${String(instructionsFrom)} ` +
                 "holds different instructions and was read first",
             );
           }

@@ -17,8 +17,8 @@ Path: @/src/cli
 ### Core Implementation
 
 - `config` holds settings and authentication verbs. Repository values are normalized at the command boundary with `repositoryLocation`: Git URLs are kept verbatim, checkout paths become absolute. Project-scoped repository writes update project state.
-- Bare `layer` refreshes selections; `--local` selects working-tree inputs. `unlayer` requires a name or `--all`. `status --path` selects focused ownership inspection.
-- JSON emits one success or error document. Plain output keeps data on stdout and diagnostics on stderr. Status data reports layers, repository, agents, entries, and counts.
+- Bare `layer` refreshes selections; `--local` selects working-tree inputs; `--repository <git-url-or-checkout>` reads a newly named layer from another repository (normalized with `repositoryLocation`) and is remembered on that layer. `unlayer` requires a name or `--all`. `status --path` selects focused ownership inspection.
+- JSON emits one success or error document. Plain output keeps data on stdout and diagnostics on stderr. Status data reports layers (each with its own `repository` when it differs from the project's), repository, agents, entries, and counts. `--agent` and the `agents` setting accept every name in [agents.ts](../core/agents.ts).
 
 ### Things to Know
 

@@ -16,6 +16,7 @@ import path from "node:path";
 
 import {
   agentTargets,
+  scopeOf,
   unsupportedCapabilities,
   type AgentCapability,
   type AgentName,
@@ -145,7 +146,7 @@ const selectCommands = (
  */
 const gapReason = (target: AgentTarget, capability: AgentCapability): string | undefined => {
   if (unsupportedCapabilities(target).includes(capability)) {
-    return `${target.displayName} has no project ${capability} directory`;
+    return `${target.displayName} has no ${capability} location here`;
   }
   if (capability === "subagents" && target.subagentFormat !== "markdown") {
     return (
@@ -293,7 +294,7 @@ export const compile = (args: CompileArgs): CompileResult => {
   }
 
   const targets = agents
-    .map((name) => agentTargets().find((target) => target.name === name))
+    .map((name) => agentTargets(scopeOf(root, env)).find((target) => target.name === name))
     .filter((target): target is AgentTarget => target !== undefined);
 
   const gaps: Array<CapabilityGap> = [];
@@ -433,7 +434,17 @@ export const compile = (args: CompileArgs): CompileResult => {
   // copy of each layer's text.
   const blocks: Array<DesiredBlock> = [];
   const byInstructionFile = new Map<string, Array<AgentTarget>>();
+  const instructed = stack.filter((layer) => layer.instructions !== undefined);
   for (const target of targets) {
+    if (target.instructionFile === null) {
+      noteGap(
+        target,
+        "instructions",
+        instructed.map((layer) => layer.name),
+        gapReason(target, "instructions") ?? "",
+      );
+      continue;
+    }
     byInstructionFile.set(target.instructionFile, [
       ...(byInstructionFile.get(target.instructionFile) ?? []),
       target,

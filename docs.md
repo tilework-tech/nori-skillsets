@@ -4,7 +4,7 @@ Path: @/
 
 ### Overview
 
-- Compiles agent-neutral skillsets from a selected Git repository (a Git URL or a local checkout) into project agent configuration.
+- Compiles agent-neutral skillsets from a selected Git repository (a Git URL or a local checkout) into agent configuration for many coding agents. A project folder gets repository-relative locations; the home folder gets each agent's user-level locations, so one compile there applies machine-wide.
 - Editors and ordinary Git own source changes; the companion registrar builds releases, and without a registrar the CLI's `release` command builds them in a checkout for the user to push. The CLI owns selection, compilation, adoption, inspection, and registrar-free releases.
 
 ### How it fits into the larger codebase
@@ -30,7 +30,8 @@ registrar / nori-skillsets release  nori-skillsets layer
 
 ### Things to Know
 
-- Repository selection is project-local once applied; changing a global default cannot redirect an existing project.
+- The home scope exists so Nori Sessions can give every harness it supports the same skillsets machine-wide: a stack compiled into `$HOME` is picked up by each agent from its own user-level folder (Claude from `~/.claude`, most others from the shared `~/.agents/skills`).
+- Repository selection is project-local once applied, though an individual layer can be read from a different repository with `layer --repository`; changing a global default cannot redirect an existing project.
 - A Git URL repository is enough to apply releases; editing, `layer --local`, and `init` require a checkout.
 - Source preparation failures precede output writes. The output writer reports per-path refusals and handbacks; it is not a project-wide transaction.
 - Installed versions are never pruned: `clone --registrar` records the absolute credential-helper path of the version that made the clone in that clone's Git configuration, so removing an old version would break its registrar authentication.

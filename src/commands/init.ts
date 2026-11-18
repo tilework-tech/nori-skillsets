@@ -36,7 +36,7 @@ import path from "node:path";
 
 import { applyStack, resolveAgents, type StackFailure, type StackSuccess } from "./stack.js";
 import { readProjectConfig, type AdoptedCollision, type ProjectConfig } from "../core/adopt.js";
-import { findAgent, type AgentName, type AgentTarget } from "../core/agents.js";
+import { findAgent, scopeOf, type AgentName, type AgentTarget } from "../core/agents.js";
 import {
   collisionKey,
   MAX_EXCERPT,
@@ -296,7 +296,9 @@ export const initProject = async (
     return agents;
   }
 
-  const targets = agents.agents.map((name) => findAgent(name) as AgentTarget);
+  const targets = agents.agents.map(
+    (name) => findAgent(name, scopeOf(options.root, env)) as AgentTarget,
+  );
   for (const target of targets) {
     for (const relative of [
       target.instructionFile,
