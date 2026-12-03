@@ -23,6 +23,7 @@ vi.mock("@clack/prompts", () => ({
 }));
 
 const ALL_AGENT_NAMES: Array<AgentName> = [
+  "antigravity",
   "claude-code",
   "cline",
   "codex",
@@ -92,6 +93,13 @@ type ExpectedPaths = {
 };
 
 const PROJECT_PATH_EXPECTATIONS: Record<AgentName, ExpectedPaths> = {
+  antigravity: {
+    agentDir: "/project/.agents",
+    skillsDir: "/project/.agents/skills",
+    subagentsDir: "/project/.agents/agents",
+    slashcommandsDir: "/project/.agents/workflows",
+    instructionsFilePath: "/project/AGENTS.md",
+  },
   "claude-code": {
     agentDir: "/project/.claude",
     skillsDir: "/project/.claude/skills",
@@ -248,6 +256,21 @@ describe("buildAgentConfig global-install paths", () => {
     );
     expect(agent.getInstructionsFilePath({ installDir })).toBe(
       "/home/user/.config/goose/AGENTS.md",
+    );
+  });
+
+  it("antigravity uses ~/.gemini/config for global installs", () => {
+    const agent = buildByName({ name: "antigravity" });
+    const installDir = "/home/user";
+    expect(agent.getAgentDir({ installDir })).toBe("/home/user/.gemini/config");
+    expect(agent.getSkillsDir({ installDir })).toBe(
+      "/home/user/.gemini/config/skills",
+    );
+    expect(agent.getSubagentsDir({ installDir })).toBe(
+      "/home/user/.gemini/config/agents",
+    );
+    expect(agent.getInstructionsFilePath({ installDir })).toBe(
+      "/home/user/.gemini/config/AGENTS.md",
     );
   });
 

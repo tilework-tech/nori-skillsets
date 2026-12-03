@@ -24,6 +24,7 @@ export const AGENT_NAMES = [
   "opencode",
   "openclaw",
   "pi",
+  "antigravity",
 ] as const;
 
 export type AgentName = (typeof AGENT_NAMES)[number];

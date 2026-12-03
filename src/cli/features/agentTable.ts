@@ -245,6 +245,25 @@ export const AGENT_DEFINITIONS: ReadonlyArray<AgentDefinition> = [
     instructionsFileName: "AGENTS.md",
     subagentTargetFormat: "pi-markdown",
   },
+  {
+    // Antigravity CLI (`agy`) reads AGENTS.md/GEMINI.md and the cross-vendor
+    // `.agents/` tree (skills, agents, legacy workflows) from the project up
+    // to the git root, and `~/.gemini/config/` globally. Inside a project it
+    // ignores `.gemini/skills`, so the gemini-cli target does not reach it
+    // there. Globally agy also reads gemini-cli's `~/.gemini/GEMINI.md` and
+    // `~/.gemini/skills`, so a home install should pick one of the two
+    // targets or every rule and skill loads twice.
+    // Source: antigravity.google/docs/customization-discovery.
+    name: "antigravity",
+    displayName: "Antigravity CLI",
+    supportTier: "experimental",
+    agentDirSegments: [".agents"],
+    globalAgentDirSegments: [".gemini", "config"],
+    subagentsDirName: "agents",
+    slashcommandsDirName: "workflows",
+    instructionsFileName: "AGENTS.md",
+    instructionsPlacement: "install-root-for-project",
+  },
 ];
 
 const isGlobalInstall = (args: { installDir: string }): boolean => {
