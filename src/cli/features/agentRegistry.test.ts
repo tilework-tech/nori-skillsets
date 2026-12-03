@@ -74,6 +74,7 @@ describe("AgentRegistry", () => {
       const registry = AgentRegistry.getInstance();
       const agents = registry.list();
 
+      expect(agents).toContain("antigravity");
       expect(agents).toContain("claude-code");
       expect(agents).toContain("cline");
       expect(agents).toContain("codex");
@@ -87,7 +88,7 @@ describe("AgentRegistry", () => {
       expect(agents).toContain("opencode");
       expect(agents).toContain("openclaw");
       expect(agents).toContain("pi");
-      expect(agents).toHaveLength(13);
+      expect(agents).toHaveLength(14);
     });
   });
 
@@ -719,6 +720,77 @@ nori-managed content
       // Config on disk should be completely unchanged
       const configAfter = JSON.parse(await fs.readFile(configPath, "utf-8"));
       expect(configAfter).toEqual(originalConfig);
+    });
+  });
+
+  describe("antigravity agent installSkillset", () => {
+    let testHome: string;
+
+    beforeEach(async () => {
+      testHome = await fs.mkdtemp(path.join(tmpdir(), "agy-install-test-"));
+      vi.mocked(os.homedir).mockReturnValue(testHome);
+    });
+
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      if (testHome) {
+        await fs.rm(testHome, { recursive: true, force: true });
+      }
+    });
+
+    const installAgySkillset = async (args: { installDir: string }) => {
+      const skillsetDir = path.join(testHome, ".nori", "profiles", "agy-set");
+      await fs.mkdir(path.join(skillsetDir, "skills", "alpha"), {
+        recursive: true,
+      });
+      await fs.writeFile(path.join(skillsetDir, "AGENTS.md"), "# Agy rules");
+      await fs.writeFile(
+        path.join(skillsetDir, "skills", "alpha", "SKILL.md"),
+        "---\nname: alpha\ndescription: alpha skill\n---\nalpha body\n",
+      );
+      await fs.writeFile(
+        path.join(skillsetDir, "nori.json"),
+        JSON.stringify({ name: "agy-set", version: "1.0.0" }),
+      );
+      await installSkillset({
+        agent: AgentRegistry.getInstance().get({ name: "antigravity" }),
+        config: { installDir: args.installDir, activeSkillset: "agy-set" },
+      });
+    };
+
+    test("a home install lands where Antigravity discovers global rules and skills", async () => {
+      await installAgySkillset({ installDir: testHome });
+
+      const config = path.join(testHome, ".gemini", "config");
+      expect(
+        await fs.readFile(path.join(config, "AGENTS.md"), "utf-8"),
+      ).toContain("Agy rules");
+      expect(
+        await fs.readFile(
+          path.join(config, "skills", "alpha", "SKILL.md"),
+          "utf-8",
+        ),
+      ).toContain("alpha body");
+    });
+
+    test("a repository install lands where Antigravity discovers workspace rules and skills", async () => {
+      const repoDir = path.join(testHome, "repo");
+      await fs.mkdir(repoDir, { recursive: true });
+
+      await installAgySkillset({ installDir: repoDir });
+
+      expect(
+        await fs.readFile(path.join(repoDir, "AGENTS.md"), "utf-8"),
+      ).toContain("Agy rules");
+      expect(
+        await fs.readFile(
+          path.join(repoDir, ".agents", "skills", "alpha", "SKILL.md"),
+          "utf-8",
+        ),
+      ).toContain("alpha body");
+      await expect(
+        fs.access(path.join(repoDir, ".agents", "AGENTS.md")),
+      ).rejects.toThrow();
     });
   });
 
