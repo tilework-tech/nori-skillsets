@@ -6280,7 +6280,10 @@ describe("registry-upload", () => {
     it("names the organization's registrar-v2 when the server gives no URL", async () => {
       await setUpOrgSkillset();
       vi.mocked(registrarApi.uploadSkillset).mockRejectedValue(
-        new V1UploadsRefusedError({ message: serverError, v2RegistrarUrl: null }),
+        new V1UploadsRefusedError({
+          message: serverError,
+          v2RegistrarUrl: null,
+        }),
       );
 
       const result = await registryUploadMain({
@@ -6322,7 +6325,12 @@ describe("registry-upload", () => {
               canPublish: true,
               latestVersion: "1.0.0",
               owner: "test@example.com",
-              availableActions: ["cancel", "namespace", "link", "updateVersion"],
+              availableActions: [
+                "cancel",
+                "namespace",
+                "link",
+                "updateVersion",
+              ],
               contentUnchanged: true,
             },
           ],
