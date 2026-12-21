@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import {
+  ApiError,
   isSkillCollisionError,
   isSubagentCollisionError,
+  isV1UploadsRefusedError,
 } from "@/utils/fetch.js";
 
 import { registrarApi } from "./registrar.js";
@@ -1234,6 +1236,81 @@ describe("registrarApi", () => {
           authToken: "invalid-token",
         }),
       ).rejects.toThrow("Unauthorized");
+    });
+  });
+
+  describe("v1 uploads refused (410)", () => {
+    const refusedBody = {
+      error: "This organization has moved to skillsets v2.",
+      code: "V1_UPLOADS_REFUSED",
+      v2RegistrarUrl: "https://example.test/registrar-v2/",
+    };
+
+    const refusedResponse = (body: Record<string, unknown>) => ({
+      ok: false,
+      status: 410,
+      json: () => Promise.resolve(body),
+    });
+
+    it("uploadSkillset throws a V1UploadsRefusedError carrying the v2 registrar URL, without retrying", async () => {
+      mockFetch.mockResolvedValue(refusedResponse(refusedBody));
+
+      const error = await registrarApi
+        .uploadSkillset({
+          packageName: "test-profile",
+          version: "1.0.0",
+          archiveData: new ArrayBuffer(10),
+          authToken: "test-token",
+        })
+        .catch((err: unknown) => err);
+
+      expect(isV1UploadsRefusedError(error)).toBe(true);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        message: refusedBody.error,
+        statusCode: 410,
+        v2RegistrarUrl: refusedBody.v2RegistrarUrl,
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("uploadSkill throws a V1UploadsRefusedError with a null v2 registrar URL when the server has none", async () => {
+      mockFetch.mockResolvedValue(
+        refusedResponse({ ...refusedBody, v2RegistrarUrl: null }),
+      );
+
+      const error = await registrarApi
+        .uploadSkill({
+          skillName: "writing-plans",
+          version: "1.0.0",
+          archiveData: new ArrayBuffer(10),
+          authToken: "test-token",
+        })
+        .catch((err: unknown) => err);
+
+      expect(isV1UploadsRefusedError(error)).toBe(true);
+      expect(error).toMatchObject({
+        message: refusedBody.error,
+        statusCode: 410,
+        v2RegistrarUrl: null,
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("a 410 without the V1_UPLOADS_REFUSED code stays a plain ApiError", async () => {
+      mockFetch.mockResolvedValue(refusedResponse({ error: "Gone" }));
+
+      const error = await registrarApi
+        .uploadSkill({
+          skillName: "writing-plans",
+          version: "1.0.0",
+          archiveData: new ArrayBuffer(10),
+          authToken: "test-token",
+        })
+        .catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(isV1UploadsRefusedError(error)).toBe(false);
     });
   });
 

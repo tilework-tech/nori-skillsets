@@ -40,6 +40,10 @@ import { readSkillsetMetadata } from "@/norijson/nori.js";
 import { resolveSkillsetDir } from "@/norijson/skillset.js";
 import { isDirentDirectory } from "@/utils/dirent.js";
 import {
+  formatV1UploadsRefusedMessage,
+  isV1UploadsRefusedError,
+} from "@/utils/fetch.js";
+import {
   parseNamespacedPackage,
   buildOrganizationRegistryUrl,
   extractOrgId,
@@ -484,7 +488,27 @@ const detectFlatSubagentCandidates = async (args: {
  *
  * @returns Upload result
  */
-export const registryUploadMain = async (args: {
+export const registryUploadMain = async (
+  args: Parameters<typeof uploadSkillsetCommand>[0],
+): Promise<CommandStatus> => {
+  try {
+    return await uploadSkillsetCommand(args);
+  } catch (err) {
+    if (isV1UploadsRefusedError(err)) {
+      return {
+        success: false,
+        cancelled: false,
+        message: formatV1UploadsRefusedMessage({
+          error: err.message,
+          v2RegistrarUrl: err.v2RegistrarUrl,
+        }),
+      };
+    }
+    throw err;
+  }
+};
+
+const uploadSkillsetCommand = async (args: {
   profileSpec: string;
   cwd?: string | null;
   installDir?: string | null;
