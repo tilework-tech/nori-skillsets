@@ -39,6 +39,68 @@ export class ApiError extends Error {
 }
 
 /**
+ * Error code the registrar returns (with HTTP 410) when an organization has
+ * moved to skillsets v2 and no longer accepts v1 content uploads
+ */
+export const V1_UPLOADS_REFUSED_CODE = "V1_UPLOADS_REFUSED";
+
+/**
+ * Thrown when the registrar refuses a v1 upload because the organization
+ * uses skillsets v2. Carries the org's registrar-v2 URL when the server
+ * knows it.
+ */
+export class V1UploadsRefusedError extends ApiError {
+  readonly v2RegistrarUrl: string | null;
+  readonly isV1UploadsRefusedError = true;
+
+  constructor(args: { message: string; v2RegistrarUrl?: string | null }) {
+    const { message, v2RegistrarUrl } = args;
+    super(message, 410);
+    this.name = "V1UploadsRefusedError";
+    this.v2RegistrarUrl = v2RegistrarUrl ?? null;
+  }
+}
+
+/**
+ * Type guard for V1UploadsRefusedError
+ * @param error - The error to check
+ *
+ * @returns True if the error is a V1UploadsRefusedError
+ */
+export const isV1UploadsRefusedError = (
+  error: unknown,
+): error is V1UploadsRefusedError => {
+  return (
+    error instanceof V1UploadsRefusedError ||
+    (error as V1UploadsRefusedError)?.isV1UploadsRefusedError === true
+  );
+};
+
+/**
+ * Build the user-facing message for a refused v1 upload: the server's
+ * explanation plus where to publish instead.
+ * @param args - The function arguments
+ * @param args.error - The server's error text
+ * @param args.v2RegistrarUrl - The organization's registrar-v2 URL, if known
+ *
+ * @returns The message to print
+ */
+export const formatV1UploadsRefusedMessage = (args: {
+  error: string;
+  v2RegistrarUrl?: string | null;
+}): string => {
+  const { error, v2RegistrarUrl } = args;
+  const destination = v2RegistrarUrl ?? "the organization's registrar-v2";
+  return (
+    `${error}\n` +
+    "This organization uses skillsets v2. On a Nori session machine, run " +
+    "`nori-sessions-upload.sh` (org sessions skillset) or " +
+    "`nori-sessions skillsets publish --name <name> --dir <dir>`; " +
+    `elsewhere edit and publish in ${destination}.`
+  );
+};
+
+/**
  * Resolution action for skill conflicts
  * Must match SkillResolutionAction in registrar.ts
  */

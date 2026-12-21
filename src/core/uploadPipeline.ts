@@ -25,6 +25,7 @@ import { parseSubagentFrontmatter } from "@/packaging/subagentDiscovery.js";
 import {
   isSkillCollisionError,
   isSubagentCollisionError,
+  isV1UploadsRefusedError,
 } from "@/utils/fetch.js";
 
 import type {
@@ -337,6 +338,12 @@ export const performSkillsetUpload = async (args: {
       extractedSubagents: result.extractedSubagents,
     };
   } catch (err) {
+    // A refused v1 upload is final: no conflict resolution can succeed, so
+    // it propagates to the command instead of becoming a retryable result
+    if (isV1UploadsRefusedError(err)) {
+      throw err;
+    }
+
     if (isSkillCollisionError(err)) {
       return {
         success: false,

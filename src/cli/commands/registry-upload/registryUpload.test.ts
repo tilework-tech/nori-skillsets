@@ -146,6 +146,7 @@ import { loadConfig, getRegistryAuth } from "@/cli/config.js";
 import {
   isSkillCollisionError,
   isSubagentCollisionError,
+  V1UploadsRefusedError,
 } from "@/utils/fetch.js";
 
 import { registryUploadMain } from "./registryUpload.js";
@@ -6209,6 +6210,149 @@ describe("registry-upload", () => {
         const uploadCall = vi.mocked(registrarApi.uploadSkillset).mock.calls[0];
         expect(uploadCall).toBeDefined();
       });
+    });
+  });
+
+  describe("when the registrar refuses v1 uploads (org moved to skillsets v2)", () => {
+    const serverError =
+      "This organization has moved to skillsets v2; v1 uploads are refused.";
+
+    const setUpOrgSkillset = async (): Promise<void> => {
+      const skillsetDir = path.join(skillsetsDir, "myorg", "my-profile");
+      await fs.mkdir(skillsetDir, { recursive: true });
+      await fs.writeFile(path.join(skillsetDir, "AGENTS.md"), "# My Profile\n");
+
+      vi.mocked(loadConfig).mockResolvedValue({
+        installDir: testDir,
+        auth: {
+          username: "test@example.com",
+          refreshToken: "test-token",
+          organizations: ["myorg"],
+          organizationUrl: "https://myorg.noriskillsets.dev",
+        },
+      });
+      vi.mocked(getRegistryAuthToken).mockResolvedValue("org-auth");
+      vi.mocked(registrarApi.getPackument).mockRejectedValue(
+        new Error("Not found"),
+      );
+    };
+
+    it.each([
+      ["interactive", {}],
+      ["--non-interactive", { nonInteractive: true }],
+      ["--silent", { silent: true, nonInteractive: true }],
+    ])(
+      "fails without cancelling (so the CLI exits 1) and points at registrar-v2 in %s mode",
+      async (_mode, modeArgs) => {
+        await setUpOrgSkillset();
+        vi.mocked(registrarApi.uploadSkillset).mockRejectedValue(
+          new V1UploadsRefusedError({
+            message: serverError,
+            v2RegistrarUrl: "https://myorg.example.test/registrar-v2/",
+          }),
+        );
+
+        const result = await registryUploadMain({
+          profileSpec: "myorg/my-profile",
+          cwd: testDir,
+          ...modeArgs,
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.cancelled).toBe(false);
+        expect(result.message).toContain(serverError);
+        expect(result.message).toContain(
+          "This organization uses skillsets v2.",
+        );
+        expect(result.message).toContain("nori-sessions-upload.sh");
+        expect(result.message).toContain(
+          "nori-sessions skillsets publish --name <name> --dir <dir>",
+        );
+        expect(result.message).toContain(
+          "https://myorg.example.test/registrar-v2/",
+        );
+        // Printed once: the command's final message, not also as a log line
+        expect(getClackOutput()).not.toContain(serverError);
+        expect(registrarApi.uploadSkillset).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("names the organization's registrar-v2 when the server gives no URL", async () => {
+      await setUpOrgSkillset();
+      vi.mocked(registrarApi.uploadSkillset).mockRejectedValue(
+        new V1UploadsRefusedError({
+          message: serverError,
+          v2RegistrarUrl: null,
+        }),
+      );
+
+      const result = await registryUploadMain({
+        profileSpec: "myorg/my-profile",
+        cwd: testDir,
+        nonInteractive: true,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.cancelled).toBe(false);
+      expect(result.message).toContain(
+        "elsewhere edit and publish in the organization's registrar-v2.",
+      );
+    });
+
+    it("does not retry when a conflict-resolution re-upload is refused", async () => {
+      await setUpOrgSkillset();
+      const skillDir = path.join(
+        skillsetsDir,
+        "myorg",
+        "my-profile",
+        "skills",
+        "my-skill",
+      );
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.writeFile(path.join(skillDir, "SKILL.md"), "# My Skill\n");
+      await fs.writeFile(
+        path.join(skillDir, "nori.json"),
+        JSON.stringify({ name: "my-skill", version: "1.0.0" }),
+      );
+
+      vi.mocked(registrarApi.uploadSkillset)
+        .mockRejectedValueOnce({
+          message: "Skill conflicts detected",
+          conflicts: [
+            {
+              skillId: "my-skill",
+              exists: true,
+              canPublish: true,
+              latestVersion: "1.0.0",
+              owner: "test@example.com",
+              availableActions: [
+                "cancel",
+                "namespace",
+                "link",
+                "updateVersion",
+              ],
+              contentUnchanged: true,
+            },
+          ],
+          requiresVersions: false,
+        })
+        .mockRejectedValue(
+          new V1UploadsRefusedError({
+            message: serverError,
+            v2RegistrarUrl: null,
+          }),
+        );
+
+      const result = await registryUploadMain({
+        profileSpec: "myorg/my-profile",
+        cwd: testDir,
+        nonInteractive: true,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.cancelled).toBe(false);
+      expect(result.message).toContain(serverError);
+      expect(registrarApi.uploadSkillset).toHaveBeenCalledTimes(2);
     });
   });
 });

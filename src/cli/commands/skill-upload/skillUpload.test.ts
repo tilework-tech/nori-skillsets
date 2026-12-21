@@ -121,6 +121,7 @@ vi.spyOn(console, "error").mockImplementation(() => undefined);
 import { registrarApi } from "@/api/registrar.js";
 import { getRegistryAuthToken } from "@/api/registryAuth.js";
 import { loadConfig, getRegistryAuth } from "@/cli/config.js";
+import { V1UploadsRefusedError } from "@/utils/fetch.js";
 
 import { skillUploadMain } from "./skillUpload.js";
 
@@ -1203,6 +1204,38 @@ describe("skill-upload", () => {
       const uploadCall = vi.mocked(registrarApi.uploadSkill).mock.calls[0][0];
       expect(uploadCall.skillName).toBe("my-skill");
       expect(uploadCall.registryUrl).toBe("https://noriskillsets.dev");
+    });
+  });
+
+  describe("when the registrar refuses v1 uploads (org moved to skillsets v2)", () => {
+    it("fails (exit 1, not a cancel) and points at registrar-v2", async () => {
+      await createLocalSkill({
+        skillsetName: "my-profile",
+        skillName: "my-skill",
+      });
+      vi.mocked(loadConfig).mockResolvedValue(
+        authenticatedConfig("my-profile") as never,
+      );
+      vi.mocked(registrarApi.getSkillPackument).mockRejectedValue(
+        Object.assign(new Error("Not found"), { statusCode: 404 }),
+      );
+      vi.mocked(registrarApi.uploadSkill).mockRejectedValue(
+        new V1UploadsRefusedError({
+          message: "This organization has moved to skillsets v2.",
+          v2RegistrarUrl: "https://myorg.example.test/registrar-v2/",
+        }),
+      );
+
+      const result = await skillUploadMain({ skillSpec: "my-skill" });
+
+      expect(result.success).toBe(false);
+      expect(result.cancelled).toBe(false);
+      expect(result.message).toContain(
+        "This organization has moved to skillsets v2.",
+      );
+      expect(result.message).toContain(
+        "https://myorg.example.test/registrar-v2/",
+      );
     });
   });
 });
