@@ -42,6 +42,7 @@ Relative checkout paths are resolved from the command's working directory.
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
 | `clone [source] [destination]`      | Clone a whole backing repository; optionally discover a registrar repository.        |
 | `release <unit>`                    | Tag a unit's release from the remote's `main` in the checkout; push it with Git.     |
+| `migrate-v1`                        | Copy an org's v1 registry (latest versions) into its v2 repository on a branch.      |
 | `layer [name]`                      | Add a skillset or refresh every selected layer in order.                             |
 | `unlayer <name>` or `unlayer --all` | Remove selections using saved sources and ownership.                                 |
 | `init [name]`                       | Capture existing project agent configuration into the checkout and apply it locally. |
@@ -253,8 +254,13 @@ Server-side expiry and revocation still apply.
 
 ## Legacy migration and development
 
-Existing `~/.nori/skillsets` and v1 profiles are left untouched. Copy authored content into a
-checkout explicitly. Declare shared dependencies in the manifest rather than committing old
+Existing `~/.nori/skillsets` and v1 profiles are left untouched. To move an organization's v1
+registry into its v2 repository, use `migrate-v1`. It reads every skillset, skill and subagent at
+its latest v1 version, converts them to this repository layout, and writes one commit onto a
+branch. `--dry-run` prints the per-unit plan, `--submit` pushes the branch and opens a pull request,
+and `--release` publishes after merge. The operator runbook is
+[MIGRATING-FROM-V1.md](MIGRATING-FROM-V1.md). To move one skillset by hand, copy its authored
+content into a checkout. Declare shared dependencies in the manifest rather than committing old
 materialized dependency cache copies as skillset members. Preview locally, then release. Existing ownership records remain usable for status and `unlayer --all`;
 individual removal needs saved snapshots. New project state uses a version older clients reject.
 

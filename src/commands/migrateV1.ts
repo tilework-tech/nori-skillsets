@@ -1,0 +1,568 @@
+/**
+ * `migrate-v1`: copy an organization's v1 registry (latest versions only) into its v2 repository.
+ *
+ * Three modes, never combined:
+ *
+ * - `--dry-run` reads v1 and the checkout and prints the per-unit plan. It writes nothing.
+ * - default: writes the plan onto a branch of the checkout as one commit (nothing when the plan
+ *   changes nothing); `--submit` then pushes that branch and, on GitHub, opens a pull request.
+ *   `main` is never written or pushed.
+ * - `--release`: after the branch is merged, publishes every migrated unit through the logged-in
+ *   v2 registrar, shared skills and agents before the skillsets that depend on them.
+ */
+
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { loadConfig } from "../core/config.js";
+import { isGitUrl, repositoryLocation } from "../core/gitRemote.js";
+import {
+  TRANSPORTS,
+  checkoutRemote,
+  checkoutRoot,
+  gitRunner,
+  isolatedGitEnv,
+  type GitRunner,
+} from "../core/gitSource.js";
+import {
+  PROVENANCE_FILE,
+  planMigration,
+  treeDigest,
+  type PlanEntry,
+  type Provenance,
+  type UnitFiles,
+} from "../core/migrateV1.js";
+import { publishToRegistrar } from "../core/registrar.js";
+import { isExecutable, markExecutable } from "../core/tar.js";
+import {
+  V1ReadError,
+  readV1Snapshot,
+  resolveV1Credentials,
+  type Fetcher,
+} from "../core/v1Registrar.js";
+
+export type MigrateOptions = {
+  checkout?: string;
+  v1Registrar?: string;
+  branch?: string;
+  base?: string;
+  dryRun?: boolean;
+  submit?: boolean;
+  release?: boolean;
+  overwrite?: boolean;
+};
+
+export type MigrateResult =
+  | {
+      ok: true;
+      mode: "dry-run" | "write" | "release";
+      registrar?: string;
+      checkout: string;
+      branch?: string;
+      commit?: string | null;
+      plan: Array<PlanSummary>;
+      pushed?: { remote: string; branch: string } | null;
+      pullRequest?: { url: string; number: number; created: boolean } | null;
+      next: Array<string>;
+      released?: Array<{ unit: string; ok: boolean; detail: string }>;
+    }
+  | { ok: false; code: string; message: string; usage: boolean };
+
+export type PlanSummary = {
+  unit: string;
+  status: PlanEntry["status"];
+  v1: PlanEntry["v1"];
+  reasons: Array<string>;
+  warnings: Array<string>;
+};
+
+export const DEFAULT_BRANCH = "nori/migrate-v1";
+
+const failure = (code: string, message: string, usage = false): MigrateResult => ({
+  ok: false,
+  code,
+  message,
+  usage,
+});
+
+const summarize = (entry: PlanEntry): PlanSummary => ({
+  unit: entry.unit,
+  status: entry.status,
+  v1: entry.v1,
+  reasons: entry.reasons,
+  warnings: entry.warnings,
+});
+
+const exists = async (file: string): Promise<boolean> =>
+  fs.stat(file).then(
+    () => true,
+    () => false,
+  );
+
+/** Every file under `dir`, relative to it; symlinks are not followed. */
+const readFolder = async (dir: string): Promise<UnitFiles | undefined> => {
+  if (!(await exists(dir))) return undefined;
+  const files: UnitFiles = new Map();
+  const walk = async (relative: string): Promise<void> => {
+    for (const entry of await fs.readdir(path.join(dir, relative), { withFileTypes: true })) {
+      const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isDirectory()) await walk(child);
+      else if (entry.isFile()) {
+        const full = path.join(dir, child);
+        const bytes = await fs.readFile(full);
+        if (((await fs.stat(full)).mode & 0o111) !== 0) markExecutable(bytes);
+        files.set(child, bytes);
+      }
+    }
+  };
+  await walk("");
+  return files;
+};
+
+const readProvenance = async (root: string): Promise<Provenance> => {
+  try {
+    const parsed = JSON.parse(
+      await fs.readFile(path.join(root, PROVENANCE_FILE), "utf8"),
+    ) as Provenance;
+    if (parsed.version === 1 && typeof parsed.units === "object") return parsed;
+  } catch {
+    // absent or unreadable: treated as a first run
+  }
+  return { version: 1, units: {} };
+};
+
+const resolveCheckout = async (
+  options: MigrateOptions,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<string | MigrateResult> => {
+  if (options.checkout !== undefined) return path.resolve(cwd, options.checkout);
+  const config = await loadConfig(env);
+  if (!config.ok) return failure(config.code, config.message);
+  const repository = config.config.repository?.[0];
+  if (repository === undefined || isGitUrl(repository))
+    return failure(
+      "CHECKOUT_REQUIRED",
+      "migrate-v1 writes into a checkout of the org's v2 repository: pass --checkout <path> " +
+        "(clone it first with `nori-skillsets clone`).",
+      true,
+    );
+  return repositoryLocation(repository);
+};
+
+/** Release tags the checkout knows, local and mirrored from its remote. */
+const knownTags = async (git: GitRunner): Promise<Set<string>> => {
+  const listed = await git([
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/tags/",
+    "refs/nori/remote-tags/",
+  ]);
+  return new Set(
+    listed
+      .split("\n")
+      .filter(Boolean)
+      .map((ref) =>
+        ref.replace(/^refs\/tags\//, "").replace(/^refs\/nori\/remote-tags\/[^/]+\//, ""),
+      ),
+  );
+};
+
+const planLine = (entry: PlanSummary): string =>
+  `${entry.status.padEnd(14)} ${entry.unit}@${entry.v1.version}`;
+
+/** The plan as text: one line per unit, then its reasons and warnings indented under it. */
+export const planLines = (plan: ReadonlyArray<PlanSummary>): Array<string> => {
+  const lines: Array<string> = [];
+  for (const entry of plan) {
+    lines.push(planLine(entry));
+    for (const reason of entry.reasons) lines.push(`    ! ${reason}`);
+    for (const warning of entry.warnings) lines.push(`    ~ ${warning}`);
+  }
+  const counts = new Map<string, number>();
+  for (const entry of plan) counts.set(entry.status, (counts.get(entry.status) ?? 0) + 1);
+  lines.push(
+    `Plan: ${["create", "update", "unchanged", "cannot-convert", "skipped"]
+      .map((status) => `${counts.get(status) ?? 0} ${status}`)
+      .join(", ")}.`,
+  );
+  return lines;
+};
+
+/** A Markdown description of the run, used as the commit body and the pull request body. */
+const markdownPlan = (registrar: string, plan: ReadonlyArray<PlanSummary>): string => {
+  const rows = plan.map(
+    (entry) =>
+      `| \`${entry.unit}\` | ${entry.v1.version} | ${entry.status} | ${[
+        ...entry.reasons,
+        ...entry.warnings,
+      ]
+        .join("<br>")
+        .replace(/\|/g, "\\|")} |`,
+  );
+  return [
+    `Migrated from the v1 registry ${registrar} (latest versions only) by \`nori-skillsets migrate-v1\`.`,
+    "",
+    "| Unit | v1 version | Status | Notes |",
+    "| --- | --- | --- | --- |",
+    ...rows,
+    "",
+    "After this merges, release in dependency order with `nori-skillsets migrate-v1 --release` " +
+      "(or the registrar's Publish action), shared skills and agents first.",
+  ].join("\n");
+};
+
+const githubRepository = (url: string): { owner: string; repo: string } | null => {
+  const match = /github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+  return match === null ? null : { owner: match[1] as string, repo: match[2] as string };
+};
+
+const githubToken = (env: NodeJS.ProcessEnv): string | undefined =>
+  env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || undefined;
+
+const openPullRequest = async (
+  target: { owner: string; repo: string },
+  branch: string,
+  base: string,
+  title: string,
+  body: string,
+  env: NodeJS.ProcessEnv,
+  fetcher: Fetcher,
+): Promise<{ url: string; number: number; created: boolean } | string> => {
+  const token = githubToken(env);
+  if (token === undefined) return "set GITHUB_TOKEN or GH_TOKEN to open the pull request";
+  const api = (env.NORI_GITHUB_API_URL ?? "https://api.github.com").replace(/\/+$/, "");
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: "application/vnd.github+json",
+    "content-type": "application/json",
+  };
+  const created = await fetcher(`${api}/repos/${target.owner}/${target.repo}/pulls`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title, head: branch, base, body }),
+  });
+  if (created.ok) {
+    const pr = (await created.json()) as { html_url: string; number: number };
+    return { url: pr.html_url, number: pr.number, created: true };
+  }
+  // 422 means a pull request for this branch is already open: report that one.
+  if (created.status === 422) {
+    const open = await fetcher(
+      `${api}/repos/${target.owner}/${target.repo}/pulls?state=open&head=${encodeURIComponent(`${target.owner}:${branch}`)}`,
+      { headers },
+    );
+    if (open.ok) {
+      const [pr] = (await open.json()) as Array<{ html_url: string; number: number }>;
+      if (pr !== undefined) return { url: pr.html_url, number: pr.number, created: false };
+    }
+  }
+  return `GitHub answered HTTP ${created.status} when opening the pull request`;
+};
+
+const UNIT_ROOTS = ["skills", "agents", "skillsets"] as const;
+
+const releaseMigrated = async (
+  root: string,
+  git: GitRunner,
+  env: NodeJS.ProcessEnv,
+  fetcher: Fetcher,
+): Promise<MigrateResult> => {
+  const current = (
+    await git(["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "")
+  ).trim();
+  if (current !== "main")
+    return failure(
+      "NOT_ON_MAIN",
+      `--release publishes what main holds; check out main (now ${current || "detached"}) after the migration branch merged`,
+    );
+  const provenance = await readProvenance(root);
+  const units = Object.keys(provenance.units).sort(
+    (a, b) =>
+      UNIT_ROOTS.indexOf(a.split("/")[0] as (typeof UNIT_ROOTS)[number]) -
+        UNIT_ROOTS.indexOf(b.split("/")[0] as (typeof UNIT_ROOTS)[number]) || a.localeCompare(b),
+  );
+  if (units.length === 0)
+    return failure(
+      "NOTHING_MIGRATED",
+      `main has no ${PROVENANCE_FILE}; merge the migration branch first`,
+    );
+  const released: Array<{ unit: string; ok: boolean; detail: string }> = [];
+  for (const unit of units) {
+    const result = await publishToRegistrar({ unit }, env, fetcher);
+    released.push(
+      result.ok
+        ? {
+            unit,
+            ok: true,
+            detail: `${result.created ? "released" : "already released"} ${result.tag}`,
+          }
+        : { unit, ok: false, detail: `${result.code}: ${result.message}` },
+    );
+  }
+  return {
+    ok: true,
+    mode: "release",
+    checkout: root,
+    plan: [],
+    released,
+    next: released.some((entry) => !entry.ok)
+      ? [
+          "Fix the failures above and run --release again; released units are skipped as already released.",
+        ]
+      : [],
+  };
+};
+
+export const migrateV1 = async (
+  options: MigrateOptions,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  fetcher: Fetcher = fetch,
+): Promise<MigrateResult> => {
+  if ([options.dryRun, options.submit, options.release].filter(Boolean).length > 1)
+    return failure(
+      "CONFLICTING_MODES",
+      "--dry-run, --submit and --release cannot be combined",
+      true,
+    );
+  const branch = options.branch ?? DEFAULT_BRANCH;
+  const base = options.base ?? "main";
+  if (["main", "master", "HEAD", base].includes(branch))
+    return failure(
+      "UNSAFE_BRANCH",
+      `refusing to write the migration onto ${branch}; pick another --branch`,
+      true,
+    );
+
+  const location = await resolveCheckout(options, env, cwd);
+  if (typeof location !== "string") return location;
+  const gitEnv = isolatedGitEnv(env);
+  let root: string;
+  try {
+    root = await checkoutRoot(location, gitEnv);
+  } catch (error) {
+    return failure("CHECKOUT_INVALID", (error as Error).message);
+  }
+  const git = gitRunner(root, gitEnv, TRANSPORTS);
+
+  if (options.release) return releaseMigrated(root, git, env, fetcher);
+
+  const credentials = await resolveV1Credentials({ registrar: options.v1Registrar }, env);
+  if (credentials === null)
+    return failure(
+      "V1_REGISTRAR_REQUIRED",
+      "Name the org's v1 registrar with --v1-registrar https://<org>.noriskillsets.dev " +
+        "(or NORI_V1_REGISTRAR) and give a read token in NORI_V1_TOKEN.",
+      true,
+    );
+
+  if (!options.dryRun) {
+    const dirty = await git(["status", "--porcelain", "--untracked-files=normal"]);
+    if (dirty.trim() !== "")
+      return failure(
+        "CHECKOUT_DIRTY",
+        `${root} has uncommitted changes; commit or stash them first`,
+      );
+    const hasBranch = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+    try {
+      if (hasBranch) await git(["checkout", "--quiet", branch]);
+      else await git(["checkout", "--quiet", "-b", branch, base]);
+    } catch (error) {
+      return failure("BRANCH_FAILED", `could not check out ${branch}: ${(error as Error).message}`);
+    }
+  }
+
+  // Dry runs read the checkout as it is; writes read the branch just checked out.
+  let snapshot;
+  try {
+    snapshot = await readV1Snapshot(credentials, fetcher);
+  } catch (error) {
+    const message =
+      error instanceof V1ReadError || error instanceof Error ? error.message : String(error);
+    return failure("V1_READ_FAILED", `could not read ${credentials.registrar}: ${message}`);
+  }
+  const existing = new Map<string, UnitFiles>();
+  for (const top of UNIT_ROOTS) {
+    const dir = path.join(root, top);
+    if (!(await exists(dir))) continue;
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const files = await readFolder(path.join(dir, entry.name));
+      if (files !== undefined) existing.set(`${top}/${entry.name}`, files);
+    }
+  }
+  const provenance = await readProvenance(root);
+  const plan = planMigration({
+    snapshot,
+    existing,
+    provenance,
+    tags: await knownTags(git),
+    overwrite: options.overwrite ?? false,
+  });
+  const summary = plan.map(summarize);
+
+  if (options.dryRun)
+    return {
+      ok: true,
+      mode: "dry-run",
+      registrar: credentials.registrar,
+      checkout: root,
+      plan: summary,
+      next: ["Run again without --dry-run to write the plan onto a branch."],
+    };
+
+  const nextProvenance: Provenance = { version: 1, units: { ...provenance.units } };
+  for (const entry of plan) {
+    if (entry.files === undefined) continue;
+    if (entry.status === "create" || entry.status === "update") {
+      const dir = path.join(root, entry.unit);
+      await fs.rm(dir, { recursive: true, force: true });
+      for (const [relative, bytes] of entry.files) {
+        const target = path.join(dir, relative);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, bytes, { mode: isExecutable(bytes) ? 0o755 : 0o644 });
+        await fs.chmod(target, isExecutable(bytes) ? 0o755 : 0o644);
+      }
+    }
+    if (entry.status === "unchanged" && provenance.units[entry.unit] !== undefined) continue;
+    nextProvenance.units[entry.unit] = {
+      v1Version: entry.v1.version,
+      v1Sha: entry.v1Sha ?? "",
+      digest: treeDigest(entry.files),
+    };
+  }
+  nextProvenance.units = Object.fromEntries(
+    Object.entries(nextProvenance.units).sort(([a], [b]) => a.localeCompare(b)),
+  );
+  await fs.writeFile(
+    path.join(root, PROVENANCE_FILE),
+    `${JSON.stringify(nextProvenance, null, 2)}\n`,
+  );
+
+  // Stage exactly what was written. `--force` because a unit may ship its own `.gitignore` (or
+  // the checkout may ignore a pattern a unit uses), and an ignored file would silently go missing.
+  const written = plan.filter(
+    (entry) =>
+      entry.files !== undefined && (entry.status === "create" || entry.status === "update"),
+  );
+  await git([
+    "add",
+    "--all",
+    "--force",
+    "--",
+    PROVENANCE_FILE,
+    ...written.map((entry) => entry.unit),
+  ]);
+  // Record executable bits in the index even where the filesystem does not keep them.
+  const executables = written.flatMap((entry) =>
+    [...(entry.files as UnitFiles)]
+      .filter(([, bytes]) => isExecutable(bytes))
+      .map(([name]) => `${entry.unit}/${name}`),
+  );
+  if (executables.length > 0) await git(["update-index", "--chmod=+x", "--", ...executables]);
+  for (const entry of written) {
+    const staged = (await git(["ls-files", "--stage", "--", entry.unit]))
+      .split("\n")
+      .filter(Boolean);
+    const modes = new Map(
+      staged.map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf(" "))]),
+    );
+    const expected = [...(entry.files as UnitFiles)].map(
+      ([name, bytes]) =>
+        [`${entry.unit}/${name}`, isExecutable(bytes) ? "100755" : "100644"] as const,
+    );
+    if (
+      modes.size !== expected.length ||
+      expected.some(([name, mode]) => modes.get(name) !== mode)
+    ) {
+      await git(["reset", "--quiet", "--", "."]);
+      return failure(
+        "STAGE_MISMATCH",
+        `staging ${entry.unit} did not record exactly the converted files; nothing was committed. ` +
+          `Inspect ${path.join(root, entry.unit)} and \`git status\` on ${branch}.`,
+      );
+    }
+  }
+  const staged = await git(["diff", "--cached", "--name-only"]);
+  let commit: string | null = null;
+  const changed = summary.filter((entry) => entry.status === "create" || entry.status === "update");
+  if (staged.trim() !== "") {
+    const title =
+      changed.length > 0
+        ? `Migrate ${changed.length} unit${changed.length === 1 ? "" : "s"} from the v1 registry`
+        : "Record v1 migration state";
+    await git([
+      "commit",
+      "--quiet",
+      "-m",
+      title,
+      "-m",
+      markdownPlan(credentials.registrar, summary),
+    ]);
+    commit = (await git(["rev-parse", "HEAD"])).trim();
+  }
+
+  let pushed: { remote: string; branch: string } | null = null;
+  let pullRequest: { url: string; number: number; created: boolean } | null = null;
+  const next: Array<string> = [];
+  if (options.submit) {
+    const remote = await checkoutRemote(root, gitEnv);
+    if (remote === null) return failure("NO_REMOTE", `${root} has no remote to push ${branch} to`);
+    try {
+      // An explicit refspec naming only the migration branch: main is never pushed.
+      await git(["push", "--quiet", remote.name, `refs/heads/${branch}:refs/heads/${branch}`]);
+    } catch (error) {
+      return failure(
+        "PUSH_FAILED",
+        `could not push ${branch} to ${remote.name}: ${(error as Error).message}`,
+      );
+    }
+    pushed = { remote: remote.name, branch };
+    // The configured spelling, before any `insteadOf` rewriting, says which forge it is.
+    const configured = await git(["config", "--get", `remote.${remote.name}.url`]).catch(
+      () => remote.url,
+    );
+    const github = githubRepository(configured.trim());
+    if (github !== null) {
+      const opened = await openPullRequest(
+        github,
+        branch,
+        base,
+        "Migrate skillsets from the v1 registry",
+        markdownPlan(credentials.registrar, summary),
+        env,
+        fetcher,
+      );
+      if (typeof opened === "string")
+        next.push(`Open a pull request from ${branch} into ${base} (${opened}).`);
+      else pullRequest = opened;
+    } else {
+      next.push(
+        `${remote.name} is not on GitHub (a local-mode registrar has no pull requests): review ${branch}, ` +
+          `then merge it into ${base} and push ${base}.`,
+      );
+    }
+  } else {
+    next.push(`Review ${branch}, then push it and open a pull request (or re-run with --submit).`);
+  }
+  next.push(
+    "After it merges: check out main, pull, and run `nori-skillsets migrate-v1 --release` " +
+      "(logged in to the v2 registrar) to publish, shared units first.",
+  );
+  return {
+    ok: true,
+    mode: "write",
+    registrar: credentials.registrar,
+    checkout: root,
+    branch,
+    commit,
+    plan: summary,
+    pushed,
+    pullRequest,
+    next,
+  };
+};

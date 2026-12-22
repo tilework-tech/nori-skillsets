@@ -17,6 +17,7 @@ import {
 } from "../commands/config.js";
 import { cloneRepository } from "../commands/clone.js";
 import { releaseUnit, type ReleaseResult } from "../commands/release.js";
+import { DEFAULT_BRANCH, migrateV1, planLines, type MigrateResult } from "../commands/migrateV1.js";
 import {
   explainPath,
   statusOf,
@@ -170,11 +171,85 @@ export const buildProgram = (io: Io, collect: (outcome: Outcome) => void): Comma
       collect(releaseOutcome(await releaseUnit({ unit }, io.env)));
     });
 
+  program
+    .command("migrate-v1")
+    .description("Copy an org's v1 registry (latest versions) into its v2 repository on a branch")
+    .option(
+      "--checkout <path>",
+      "checkout of the org's v2 repository (default: the repository setting)",
+    )
+    .option("--v1-registrar <url>", "the org's v1 registrar, e.g. https://acme.noriskillsets.dev")
+    .option("--branch <name>", "branch to write the migration onto", DEFAULT_BRANCH)
+    .option("--base <ref>", "where a new branch starts", "main")
+    .option("--dry-run", "print the per-unit plan and write nothing")
+    .option("--submit", "push the branch (never main) and open a GitHub pull request")
+    .option("--overwrite", "replace units edited in v2 since the last migration")
+    .option("--release", "after the branch merged: publish every migrated unit, shared units first")
+    .option("--json", "emit machine-readable JSON on stdout")
+    .addHelpText(
+      "after",
+      "\nReads every skillset, skill and subagent the v1 registry lists, at its latest version, with\n" +
+        "NORI_V1_TOKEN (or the v1 CLI's ~/.nori-config.json). Central-tier skillsets are skipped.\n" +
+        "Writes one commit per run onto the branch; a re-run changes only what changed in v1.\n" +
+        `\nSource: ${sourceFile("commands/migrateV1")}`,
+    )
+    .action(
+      async (options: {
+        checkout?: string;
+        v1Registrar?: string;
+        branch: string;
+        base: string;
+        dryRun?: boolean;
+        submit?: boolean;
+        overwrite?: boolean;
+        release?: boolean;
+      }) => {
+        collect(migrateOutcome(await migrateV1(options, io.env, io.cwd)));
+      },
+    );
+
   addConfigCommand(program, io, collect);
   addStackCommands(program, io, collect);
   addInspectCommands(program, io, collect);
 
   return program;
+};
+
+/** The plan on stdout, one line per unit with its reasons and warnings under it. */
+const migrateOutcome = (result: MigrateResult): Outcome => {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      exit: result.usage ? EXIT_USAGE : EXIT_FAILED,
+      source: sourceFile("commands/migrateV1"),
+    };
+  }
+  const lines =
+    result.mode === "release"
+      ? (result.released ?? []).map(
+          (entry) => `${entry.ok ? "ok" : "FAILED"}  ${entry.unit}  ${entry.detail}`,
+        )
+      : planLines(result.plan);
+  if (result.mode === "write") {
+    lines.push(
+      result.commit === null
+        ? `Nothing changed on ${result.branch}.`
+        : `Committed ${result.commit} on ${result.branch} in ${result.checkout}.`,
+    );
+    if (result.pushed) lines.push(`Pushed ${result.pushed.branch} to ${result.pushed.remote}.`);
+    if (result.pullRequest)
+      lines.push(
+        `${result.pullRequest.created ? "Opened" : "Pull request already open:"} ${result.pullRequest.url}`,
+      );
+  }
+  return {
+    ok: true,
+    lines,
+    data: { ...result },
+    notes: result.next,
+  };
 };
 
 /** A release reports its tag on stdout, and copies it left out as notes on stderr. */
