@@ -66,6 +66,12 @@ dependencies. A re-run adds a commit with only the units whose v1 latest changed
 and pull request carry the per-unit table. The checkout must be clean. Without `--submit` the branch
 stays local.
 
+Update the local `main` before a re-run (`git checkout main && git pull --ff-only`). A re-run
+fast-forwards a branch that already merged to `main`, so it plans against the v2 edits made since. If
+the branch has unmerged commits and `main` has moved on, the run stops with `BRANCH_DIVERGED`: merge
+`main` into the branch, or delete the branch if its changes reached `main` another way (a squash
+merge). If a run fails before its commit, the checkout is restored and the run can be repeated.
+
 - GitHub remote: `--submit` pushes the branch and opens a pull request (needs `GITHUB_TOKEN` or
   `GH_TOKEN`). The repository's CI runs the registrar's structure validation.
 - Local-mode registrar: `--submit` pushes the branch to the registrar. Local mode has no pull

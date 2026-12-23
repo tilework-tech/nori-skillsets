@@ -266,6 +266,34 @@ describe("converting skillsets", () => {
     expect(skillset.reasons.join()).toMatch(/Broken.*cannot convert/);
   });
 
+  test("cannot convert anything that depends, through shared units, on a missing one", () => {
+    const depending = (name: string, on: string) =>
+      v1Skill(name, "1.0.0", {
+        "nori.json": JSON.stringify({
+          name,
+          version: "1.0.0",
+          type: "skill",
+          dependencies: { skills: { [on]: "1.0.0" } },
+        }),
+      });
+    const snapshot = demoLikeSnapshot();
+    snapshot.skills.push(depending("a-first", "b-second"), depending("b-second", "missing"));
+    snapshot.skillsets.push(
+      v1Package("skillset", "uses-chain", "1.0.0", {
+        "nori.json": v1SkillsetManifest("uses-chain", "1.0.0", {
+          dependencies: { skills: { "a-first": "1.0.0" } },
+        }),
+        "AGENTS.md": "x",
+      }),
+    );
+    const entries = plan({ snapshot });
+    expect(entry(entries, "skills/b-second").reasons.join()).toMatch(/missing/);
+    expect(entry(entries, "skills/a-first").status).toBe("cannot-convert");
+    expect(entry(entries, "skills/a-first").reasons.join()).toMatch(/b-second.*cannot convert/);
+    expect(entry(entries, "skillsets/uses-chain").status).toBe("cannot-convert");
+    expect(entry(entries, "skillsets/uses-chain").reasons.join()).toMatch(/a-first.*cannot/);
+  });
+
   test("skips the centrally managed tier and says why", () => {
     const skipped = entry(plan(), "skillsets/sessions-platform");
     expect(skipped.status).toBe("skipped");

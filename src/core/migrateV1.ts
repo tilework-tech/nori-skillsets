@@ -628,7 +628,8 @@ export const planMigration = (input: {
   };
 
   // Shared units first, so skillset dependencies are checked against their outcome. A shared
-  // unit's own dependencies (rare in v1) are resolved once every shared unit's outcome is known.
+  // unit's own dependencies (rare in v1) are resolved once every shared unit's outcome is known,
+  // and again whenever that makes a unit others may depend on unavailable.
   const sharedIndexFor = (pkg: V1Package): SharedIndex =>
     pkg.kind === "skill" ? index.skills : index.agents;
   const shared = [...[...snapshot.skills].sort(byName), ...[...snapshot.subagents].sort(byName)];
@@ -647,18 +648,20 @@ export const planMigration = (input: {
     }
     return entry;
   });
-  shared.forEach((pkg, position) => {
-    const entry = sharedEntries[position] as PlanEntry;
-    if (entry.files === undefined || !declaresDependencies(pkg)) return;
-    const reasons: Array<string> = [];
-    const warnings: Array<string> = [];
-    sharedEntries[position] = decide(
-      pkg,
-      convertShared(pkg, reasons, warnings, index),
-      reasons,
-      warnings,
-    );
-  });
+  let settled = false;
+  while (!settled) {
+    settled = true;
+    shared.forEach((pkg, position) => {
+      if (sharedEntries[position]?.files === undefined || !declaresDependencies(pkg)) return;
+      const reasons: Array<string> = [];
+      const warnings: Array<string> = [];
+      const entry = decide(pkg, convertShared(pkg, reasons, warnings, index), reasons, warnings);
+      sharedEntries[position] = entry;
+      if (entry.files !== undefined || existing.has(entry.unit)) return;
+      sharedIndexFor(pkg).set(pkg.name, { version: pkg.version, available: false });
+      settled = false;
+    });
+  }
   entries.push(...sharedEntries);
 
   for (const pkg of [...snapshot.skillsets].sort(byName)) {
