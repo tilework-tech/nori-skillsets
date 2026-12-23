@@ -81,6 +81,8 @@ type Outcome =
       /** Overrides the default failure code, for input the CLI could have enumerated up front. */
       exit?: number;
       source?: string;
+      /** What was done before or despite the failure, reported as a success would report it. */
+      partial?: { lines: Array<string>; data: Record<string, unknown> };
     };
 
 const suggestionsFor = (message: string): Array<string> => {
@@ -244,6 +246,17 @@ const migrateOutcome = (result: MigrateResult): Outcome => {
         `${result.pullRequest.created ? "Opened" : "Pull request already open:"} ${result.pullRequest.url}`,
       );
   }
+  const failed = (result.released ?? []).filter((entry) => !entry.ok).length;
+  if (failed > 0)
+    return {
+      ok: false,
+      code: "RELEASE_INCOMPLETE",
+      message:
+        `${failed} of ${result.released?.length} migrated units are not released with their current content. ` +
+        "Fix the failures above and run --release again; released units are skipped.",
+      source: sourceFile("commands/migrateV1"),
+      partial: { lines, data: { ...result } },
+    };
   return {
     ok: true,
     lines,
@@ -897,6 +910,7 @@ const reportOutcome = (outcome: Outcome, io: Io, wantsJson: boolean): number => 
                 message: outcome.message,
                 ...(outcome.suggestions === undefined ? {} : { suggestions: outcome.suggestions }),
               },
+              ...(outcome.partial === undefined ? {} : { data: outcome.partial.data }),
             },
       )}\n`,
     );
@@ -904,6 +918,7 @@ const reportOutcome = (outcome: Outcome, io: Io, wantsJson: boolean): number => 
   }
 
   if (!outcome.ok) {
+    for (const line of outcome.partial?.lines ?? []) io.out(`${line}\n`);
     io.err(`${outcome.message}\n`);
     if (outcome.suggestions !== undefined && outcome.suggestions.length > 0) {
       io.err(`(Did you mean ${outcome.suggestions.join(", ")}?)\n`);
