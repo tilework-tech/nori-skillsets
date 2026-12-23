@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import {
   COMPILED_MANIFEST_VERSION,
+  TEXT_MANIFEST_VERSION,
   loadCompiledManifest,
   saveCompiledManifest,
   type CompiledManifest,
@@ -13,7 +14,7 @@ import { compiledManifestPath, compiledStateDir } from "./paths.js";
 import { makeTmpProject, type TmpProject } from "../testing/tmpHome.js";
 
 const SAMPLE: CompiledManifest = {
-  manifestVersion: COMPILED_MANIFEST_VERSION,
+  manifestVersion: TEXT_MANIFEST_VERSION,
   layers: [
     { name: "org-baseline", version: "3.1.0", sha: "abc123" },
     { name: "amol-personal", version: "1.0.2" },

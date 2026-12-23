@@ -356,15 +356,16 @@ describe("local source preview and safety", () => {
     }
   });
 
-  test("reports unsupported supporting files without corrupting their bytes into text", async () => {
+  test("carries a skill's binary supporting files byte for byte", async () => {
     await writeGitUnit(repo, "skillsets/team");
     await repo.write("skillsets/team/skills/review/SKILL.md", "review");
-    await fs.writeFile(
-      path.join(repo.root, "skillsets/team/skills/review/image.bin"),
-      Buffer.from([0xff, 0xfe]),
-    );
+    const image = Buffer.from([0xff, 0xfe, 0x0d, 0x0a, 0x00]);
+    await fs.writeFile(path.join(repo.root, "skillsets/team/skills/review/image.bin"), image);
     const result = await local();
-    expect(result.layers[0]?.problems.join("\n")).toMatch(/image.bin.*(text|unsupported)/i);
-    expect(result.layers[0]?.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
+    const carried = result.layers[0]?.skills[0]?.files.find(
+      (file) => file.relative === "image.bin",
+    );
+    expect(result.layers[0]?.problems).toEqual([]);
+    expect(Buffer.from(carried?.contents ?? "", carried?.encoding ?? "utf8")).toEqual(image);
   });
 });

@@ -16,7 +16,15 @@ import { compiledManifestPath, compiledStateDir, staysInsideProject } from "./pa
  * version outright, read an older one, and ignore unknown fields within a supported version. npm
  * bumped `lockfileVersion` to 4 specifically so older clients would abort rather than guess.
  */
-export const COMPILED_MANIFEST_VERSION = 3;
+export const COMPILED_MANIFEST_VERSION = 4;
+
+/**
+ * The version written when a manifest holds no binary file, which version 3 clients can still
+ * read. Version 4 added binary skill files (`binary` records and base64 snapshot files): a version
+ * 3 client would read their saved bytes as text and overwrite the files with it, so a manifest
+ * holding any declares version 4 and older clients refuse it as too new.
+ */
+export const TEXT_MANIFEST_VERSION = 3;
 
 const layerSchema = z.strictObject({
   name: z.string().min(1),
@@ -46,6 +54,8 @@ const fileSchema = z.strictObject({
   block: z.string().min(1).optional(),
   style: z.enum(["html", "hash"]).optional(),
   mergeKey: z.string().min(1).optional(),
+  /** The file is binary: its digest is of the exact bytes, without line-ending normalisation. */
+  binary: z.literal(true).optional(),
 });
 
 /**
@@ -56,7 +66,11 @@ const fileSchema = z.strictObject({
  * silently destructive. The records themselves are machine-written from a fixed shape, so an
  * unexpected key there is a bug rather than a version difference.
  */
-const sourceFileSchema = z.object({ relative: z.string(), contents: z.string() });
+const sourceFileSchema = z.object({
+  relative: z.string(),
+  contents: z.string(),
+  encoding: z.literal("base64").optional(),
+});
 const sourceUnitSchema = z.object({
   name: z.string(),
   version: z.string().optional(),
@@ -162,8 +176,21 @@ export const loadCompiledManifest = async (root: string): Promise<CompiledManife
   return { status: "ok", manifest: parsed.data };
 };
 
+/** Whether a manifest records or snapshots any binary file, which only version 4 can read back. */
+const carriesBinary = (manifest: CompiledManifest): boolean =>
+  manifest.files.some((record) => record.binary === true) ||
+  Object.values(manifest.snapshots ?? {}).some((snapshot) =>
+    [...snapshot.skills, ...snapshot.subagents]
+      .flatMap((unit) => unit.files)
+      .concat(snapshot.commands)
+      .some((file) => file.encoding !== undefined),
+  );
+
 /**
  * Replaces the manifest, and makes the state directory ignore itself.
+ *
+ * The declared version is decided here from what the manifest holds, not by the caller: the lowest
+ * version that can read it back, so a folder without binary files stays readable by older clients.
  *
  * The `.gitignore` is written with an exclusive create rather than a plain write, so the user can
  * add their own lines to it and keep them. Ignoring nori-skillsets' state from inside its own directory is
@@ -200,5 +227,8 @@ export const saveCompiledManifest = async (
     }
   }
 
-  await writeJsonAtomic(compiledManifestPath(root), manifest);
+  await writeJsonAtomic(compiledManifestPath(root), {
+    ...manifest,
+    manifestVersion: carriesBinary(manifest) ? COMPILED_MANIFEST_VERSION : TEXT_MANIFEST_VERSION,
+  });
 };

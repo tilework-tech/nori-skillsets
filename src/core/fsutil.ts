@@ -49,7 +49,14 @@ const writeTarget = async (destination: string): Promise<string> => {
  * The async `writeFile` is deliberate: the sync one silently drops `flush` when handed a string,
  * on every Node since 20.11 (nodejs/node#60552).
  */
-export const writeTextAtomic = async (destination: string, contents: string): Promise<void> => {
+export const writeTextAtomic = (destination: string, contents: string): Promise<void> =>
+  writeFileAtomic(destination, contents);
+
+/** {@link writeTextAtomic} for exact bytes as well as text. */
+export const writeFileAtomic = async (
+  destination: string,
+  contents: string | Buffer,
+): Promise<void> => {
   const file = await writeTarget(destination);
   const tmp = path.join(
     path.dirname(file),
@@ -57,7 +64,11 @@ export const writeTextAtomic = async (destination: string, contents: string): Pr
   );
 
   try {
-    await fs.writeFile(tmp, contents, { encoding: "utf8", flush: true });
+    await fs.writeFile(
+      tmp,
+      contents,
+      typeof contents === "string" ? { encoding: "utf8", flush: true } : { flush: true },
+    );
     await fs.rename(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true });

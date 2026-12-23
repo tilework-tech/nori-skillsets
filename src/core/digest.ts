@@ -42,13 +42,23 @@ const withUnixEndings = (bytes: Buffer): Buffer => {
  *
  * Line endings are normalised first because `core.autocrlf` and a Windows checkout both rewrite
  * files nobody touched, and reporting that as an edit refuses to compile for a change the user did
- * not make. The cost is recorded rather than hidden: this is a text-only rule, and binary assets
- * would have to hash raw bytes.
+ * not make. This is a text-only rule: binary files are hashed by {@link hashRaw} instead.
  */
 export const hashBytes = (bytes: Buffer): string =>
   crypto.createHash("sha256").update(withUnixEndings(bytes)).digest("hex");
 
 export const hashText = (text: string): string => hashBytes(Buffer.from(text, "utf8"));
+
+/**
+ * sha256 of the exact bytes, for binary files. Line-ending normalisation would make a PNG damaged
+ * by a CRLF conversion — the corruption its signature exists to detect — hash as unmodified.
+ */
+export const hashRaw = (bytes: Buffer): string =>
+  crypto.createHash("sha256").update(bytes).digest("hex");
+
+/** The digest a recorded file is compared by: raw bytes for a binary record, text otherwise. */
+export const hashRecorded = (bytes: Buffer, binary: boolean | undefined): string =>
+  binary === true ? hashRaw(bytes) : hashBytes(bytes);
 
 export type DiskRead = { kind: "absent" } | { kind: "file"; bytes: Buffer } | { kind: "directory" };
 

@@ -17,8 +17,8 @@ import {
   type CompiledManifest,
   type CompiledManifestFailureCode,
 } from "./compiled.js";
-import { hashBytes, hashText, readPath } from "./digest.js";
-import { readJsonFile, writeTextAtomic } from "./fsutil.js";
+import { hashRecorded, hashText, readPath } from "./digest.js";
+import { readJsonFile, writeFileAtomic, writeTextAtomic } from "./fsutil.js";
 import { hashKeyValue, mergeKeys } from "./merge.js";
 import { compiledStateDir, isInsideProject, staysInsideProject } from "./paths.js";
 
@@ -30,7 +30,14 @@ import { compiledStateDir, isInsideProject, staysInsideProject } from "./paths.j
  * remedy the reader can actually perform, since "promote the change into that layer" is a dead end
  * for a layer `dir` cannot show them and `switch` will not accept.
  */
-export type DesiredFile = { path: string; contents: string; layer: string; builtin?: boolean };
+export type DesiredFile = {
+  path: string;
+  /** Text, or with `encoding: "base64"` the exact bytes of a binary file. */
+  contents: string;
+  encoding?: "base64";
+  layer: string;
+  builtin?: boolean;
+};
 
 /** One layer's block inside a file the user also owns. */
 export type DesiredBlock = { path: string; style: BlockStyle; layer: string; body: string };
@@ -210,8 +217,20 @@ const applyFile = async (
       run.records.push(claimed);
     }
   };
+  const binary = desired.encoding === "base64";
+  const bytes = binary
+    ? Buffer.from(desired.contents, "base64")
+    : Buffer.from(desired.contents, "utf8");
   const claimWritten = (sha256: string) => {
-    run.records.push({ ...claimed, path: desired.path, sha256, layer: desired.layer });
+    const record: CompiledFileRecord = {
+      ...claimed,
+      path: desired.path,
+      sha256,
+      layer: desired.layer,
+    };
+    if (binary) record.binary = true;
+    else delete record.binary;
+    run.records.push(record);
   };
   const disk = await readPath(absolute);
 
@@ -225,9 +244,15 @@ const applyFile = async (
     return;
   }
 
-  const onDisk = disk.kind === "file" ? hashBytes(disk.bytes) : undefined;
+  // A claim is checked with the digest it was recorded with, and the new content with its own, so a
+  // path that changes between text and binary across releases is still compared fairly.
+  const onDisk = disk.kind === "file" ? hashRecorded(disk.bytes, binary) : undefined;
+  const claimedOnDisk =
+    disk.kind === "file" && claimed !== undefined
+      ? hashRecorded(disk.bytes, claimed.binary)
+      : undefined;
 
-  const wanted = hashText(desired.contents);
+  const wanted = hashRecorded(bytes, binary);
 
   if (claim === undefined) {
     // Adopting takes the claim on a file nori-skillsets did not write, but only where the content already
@@ -244,7 +269,7 @@ const applyFile = async (
       });
       return;
     }
-  } else if (onDisk !== undefined && onDisk !== claim) {
+  } else if (claimedOnDisk !== undefined && claimedOnDisk !== claim) {
     run.refusals.push({
       path: desired.path,
       code: "PATH_MODIFIED",
@@ -267,7 +292,7 @@ const applyFile = async (
 
   try {
     await fs.mkdir(path.dirname(absolute), { recursive: true });
-    await writeTextAtomic(absolute, desired.contents);
+    await writeFileAtomic(absolute, binary ? bytes : desired.contents);
   } catch (err) {
     run.refusals.push({
       path: desired.path,
@@ -322,7 +347,7 @@ const removeFile = async (root: string, claimed: CompiledFileRecord, run: Run) =
     return;
   }
 
-  if (disk.kind === "file" && hashBytes(disk.bytes) !== claimed.sha256) {
+  if (disk.kind === "file" && hashRecorded(disk.bytes, claimed.binary) !== claimed.sha256) {
     run.kept.push({
       path: relative,
       message:

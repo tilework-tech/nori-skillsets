@@ -28,9 +28,9 @@ import { parseManifest, type Manifest } from "./manifest.js";
 import { validateUnitName } from "./names.js";
 import { skillsetDir, skillsetsDir } from "./paths.js";
 import { nearestMatches } from "./suggest.js";
-import { readTextTree } from "./textTree.js";
+import { readTextTree, type TextFile } from "./textTree.js";
 
-export type SkillsetFile = { relative: string; contents: string };
+export type SkillsetFile = TextFile;
 
 /** A skill or subagent, with everything it ships and the version it can prove. */
 export type SkillsetUnit = {
@@ -104,13 +104,23 @@ const unitDirectories = async (dir: string): Promise<Array<string>> => {
  *
  * `nori.json` is left behind: it describes the unit to nori-skillsets, and copying it into an agent's skills
  * directory would put a file there that the agent has no use for.
+ *
+ * `binaryExcept` keeps a skill's binary supporting files (images, archives) as bytes. The entry file
+ * named there must still be text, since it is what the agent reads and what templates expand in.
  */
 const unitFiles = async (
   dir: string,
   label: string,
   problems: Array<string>,
+  binaryExcept?: string,
 ): Promise<Array<SkillsetFile>> =>
-  readTextTree({ dir, label, problems, accept: (relative) => relative !== MANIFEST_FILE });
+  readTextTree({
+    dir,
+    label,
+    problems,
+    accept: (relative) => relative !== MANIFEST_FILE,
+    ...(binaryExcept === undefined ? {} : { keepBinary: (relative) => relative !== binaryExcept }),
+  });
 
 /** The version a unit's `nori.json` records, if it carries a readable one. */
 const unitVersion = async (
@@ -150,7 +160,13 @@ const readUnits = async (
   const units: Array<SkillsetUnit> = [];
   for (const name of await unitDirectories(dir)) {
     const unitDir = path.join(dir, name);
-    const files = await unitFiles(unitDir, `${tree}/${name}`, problems);
+    // Only skills carry supporting files to a target; a subagent is its entry file alone.
+    const files = await unitFiles(
+      unitDir,
+      `${tree}/${name}`,
+      problems,
+      tree === "skills" ? entryFile : undefined,
+    );
     if (!files.some((file) => file.relative === entryFile)) {
       problems.push(`${tree}/${name} has no ${entryFile}, so it was skipped`);
       continue;

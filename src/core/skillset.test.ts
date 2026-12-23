@@ -213,22 +213,33 @@ describe("hooks a skillset carries at the cache entry root", () => {
   });
 });
 
-describe("content a skillset ships that the compiler cannot carry", () => {
-  test("says so for a file that is not valid UTF-8, rather than compiling mojibake", async () => {
-    // Compiled output is text end to end — the writer hashes decoded text and cannot round-trip
-    // arbitrary bytes. Passing a PNG through would replace every invalid sequence with U+FFFD and
-    // write a corrupt file that looks installed.
+describe("supporting files a skillset ships that are not plain text", () => {
+  test("keeps a skill's file that is not valid UTF-8, byte for byte", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0xff, 0xfe, 0x00, 0x01]);
     await writeSkillset(tmp, "binary", { skills: { quux: { files: { "SKILL.md": "fine\n" } } } });
     await fs.writeFile(
       path.join(tmp.home, "skillsets", "binary", "skills", "quux", "logo.png"),
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00, 0x01]),
+      png,
     );
 
     const skillset = await read("binary");
+    const logo = skillset.skills[0]?.files.find((file) => file.relative === "logo.png");
 
-    expect(skillset.skills[0]?.files.map((file) => file.relative)).toEqual(["SKILL.md"]);
-    expect(skillset.problems.join("\n")).toContain("logo.png");
-    expect(skillset.problems.join("\n")).toContain("nori-skillsets");
+    expect(skillset.problems).toEqual([]);
+    expect(Buffer.from(logo?.contents ?? "", logo?.encoding ?? "utf8")).toEqual(png);
+  });
+
+  test("still skips a skill whose entry file is not text", async () => {
+    await writeSkillset(tmp, "broken", { skills: { quux: { files: { "SKILL.md": "fine\n" } } } });
+    await fs.writeFile(
+      path.join(tmp.home, "skillsets", "broken", "skills", "quux", "SKILL.md"),
+      Buffer.from([0xff, 0xfe, 0x00]),
+    );
+
+    const skillset = await read("broken");
+
+    expect(skillset.skills).toEqual([]);
+    expect(skillset.problems.join("\n")).toContain("SKILL.md");
   });
 
   test("says so for a symlink, which it deliberately does not follow", async () => {

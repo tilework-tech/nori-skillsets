@@ -210,6 +210,8 @@ type PendingFile = {
   /** Whether this came from the layer nori-skillsets contributes itself, which has no cache entry. */
   builtin: boolean;
   source: string;
+  /** Set for a binary file, whose `source` is base64 bytes that are written as they are. */
+  encoding?: "base64";
   agents: Set<AgentName>;
   variables: Array<Partial<Record<TemplateVariable, string>>>;
 };
@@ -320,7 +322,13 @@ export const compile = (args: CompileArgs): CompileResult => {
     [...chosen.values()].map((one) => one.layer.name);
 
   const pendingFiles = new Map<string, PendingFile>();
-  const want = (file: string, layer: string, source: string, target: AgentTarget): void => {
+  const want = (
+    file: string,
+    layer: string,
+    source: string,
+    target: AgentTarget,
+    encoding?: "base64",
+  ): void => {
     const existing = pendingFiles.get(file);
     if (existing === undefined) {
       pendingFiles.set(file, {
@@ -328,12 +336,13 @@ export const compile = (args: CompileArgs): CompileResult => {
         layer,
         builtin: layer === args.builtin?.name,
         source,
+        ...(encoding === undefined ? {} : { encoding }),
         agents: new Set([target.name]),
         variables: [variablesFor(root, target, env, args.sourceDir)],
       });
       return;
     }
-    if (existing.source !== source) {
+    if (existing.source !== source || existing.encoding !== encoding) {
       problems.push(
         `${file} is wanted with different contents by more than one target, so the first won`,
       );
@@ -353,7 +362,13 @@ export const compile = (args: CompileArgs): CompileResult => {
     } else {
       for (const [name, { layer, unit }] of skills) {
         for (const file of unit.files) {
-          want(posix(target.skillsDir, name, file.relative), layer.name, file.contents, target);
+          want(
+            posix(target.skillsDir, name, file.relative),
+            layer.name,
+            file.contents,
+            target,
+            file.encoding,
+          );
         }
       }
     }
@@ -414,6 +429,17 @@ export const compile = (args: CompileArgs): CompileResult => {
   for (const pending of [...pendingFiles.values()].sort((left, right) =>
     left.path.localeCompare(right.path),
   )) {
+    if (pending.encoding !== undefined) {
+      // Bytes, not text: a template marker inside an image or archive is data, not a variable.
+      files.push({
+        path: pending.path,
+        contents: pending.source,
+        encoding: pending.encoding,
+        layer: pending.layer,
+        ...(pending.builtin ? { builtin: true } : {}),
+      });
+      continue;
+    }
     const expanded = expandTemplate({
       text: pending.source,
       audience: pending.agents,

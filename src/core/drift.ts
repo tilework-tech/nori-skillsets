@@ -20,7 +20,7 @@ import {
   type CompiledLayer,
   type CompiledManifestFailureCode,
 } from "./compiled.js";
-import { hashBytes, hashText, readPath } from "./digest.js";
+import { hashRecorded, hashText, readPath } from "./digest.js";
 import { readJsonFile } from "./fsutil.js";
 import { hashKeyValue } from "./merge.js";
 
@@ -70,7 +70,7 @@ const fileState = async (root: string, record: CompiledFileRecord): Promise<Drif
   if (disk.kind === "absent") {
     return "missing";
   }
-  return hashBytes(disk.bytes) === record.sha256 ? "unchanged" : "edited";
+  return hashRecorded(disk.bytes, record.binary) === record.sha256 ? "unchanged" : "edited";
 };
 
 /**
