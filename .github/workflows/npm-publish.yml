@@ -1,0 +1,119 @@
+name: npm publish
+
+# Publishes the v2 CLI to npm under two names:
+#
+#   nori-skillsets          `next` for snapshots, `v2` for stable releases. `latest` still belongs
+#                           to the v1 CLI, whose built-in updater and Claude Code hook read only
+#                           `latest`, so v2 must never move it until v1 users have a migration path.
+#   @noriagentic/skillsets  `next` for snapshots, `latest` for stable releases.
+#
+# A push to main publishes a snapshot `X.Y.(Z+1)-next.<run>` to `next` on both packages.
+# A `v*` tag publishes package.json's version as a stable release. Each publish sets exactly one
+# dist-tag: trusted publishing authenticates only `npm publish`, not `npm dist-tag`.
+# Re-running is safe: a version already on the registry is skipped.
+#
+# Auth is npm trusted publishing (OIDC): both packages must list this repository and
+# `npm-publish.yml` as a trusted publisher on npmjs.com. No npm token is used.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run `npm publish --dry-run` instead of publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      UNSCOPED: nori-skillsets
+      SCOPED: "@noriagentic/skillsets"
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm >= 11.5.1.
+      - run: npm install -g npm@^11.5.1
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - name: Choose version and dist-tags
+        id: plan
+        run: |
+          set -euo pipefail
+          base=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$base" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $base." >&2
+              exit 1
+            fi
+            version=$base
+            unscoped_tag=v2
+            scoped_tag=latest
+          else
+            version=$(node -p "const v=require('semver').parse('$base'); \`\${v.major}.\${v.minor}.\${v.patch + 1}-next.$GITHUB_RUN_NUMBER\`")
+            unscoped_tag=next
+            scoped_tag=next
+          fi
+          {
+            echo "version=$version"
+            echo "unscoped_tag=$unscoped_tag"
+            echo "scoped_tag=$scoped_tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing $version: $UNSCOPED@$unscoped_tag, $SCOPED@$scoped_tag"
+
+      - name: Pack both packages
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm pkg set version="$VERSION"
+          mkdir -p out
+          npm pack --ignore-scripts --pack-destination out
+          npm pkg set name="$SCOPED"
+          npm pack --ignore-scripts --pack-destination out
+          git checkout -- package.json
+          ls -l out
+
+      - name: Publish
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          UNSCOPED_TAG: ${{ steps.plan.outputs.unscoped_tag }}
+          SCOPED_TAG: ${{ steps.plan.outputs.scoped_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$UNSCOPED_TAG" = latest ]; then
+            echo "::error::Refusing to put $UNSCOPED@latest on a v2 release." >&2
+            exit 1
+          fi
+
+          # publish <package> <tarball> <dist-tag>; always an explicit --tag, never npm's implicit latest.
+          publish() {
+            if npm view "$1@$VERSION" version >/dev/null 2>&1; then
+              echo "$1@$VERSION is already published; skipping."
+            else
+              npm publish "$2" --access public --tag "$3" $DRY_RUN
+            fi
+          }
+
+          publish "$UNSCOPED" "./out/nori-skillsets-$VERSION.tgz" "$UNSCOPED_TAG"
+          publish "$SCOPED" "./out/noriagentic-skillsets-$VERSION.tgz" "$SCOPED_TAG"

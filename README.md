@@ -7,7 +7,8 @@ them into Claude Code, Codex, Cursor, and 9 other agents with one command.
 curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
 ```
 
-Requires Git and Node 20.10 or newer. `npm install -g nori-skillsets` also works.
+Requires Git and Node 20.10 or newer. `npm install -g @noriagentic/skillsets` also works
+(or `nori-skillsets@v2`; plain `nori-skillsets` is still the v1 CLI).
 `sks`, `nori-skillset`, and `nori-skillsets` are the same command.
 
 ## Quickstart
