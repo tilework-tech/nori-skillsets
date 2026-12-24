@@ -8,7 +8,7 @@ curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
 ```
 
 Requires Git and Node 20.10 or newer. `npm install -g @noriagentic/skillsets` also works
-(or `nori-skillsets@v2`; plain `nori-skillsets` is still the v1 CLI).
+(or `nori-skillsets@next`; plain `nori-skillsets` is still the v1 CLI).
 `sks`, `nori-skillset`, and `nori-skillsets` are the same command.
 
 ## Quickstart
