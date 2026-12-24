@@ -9,7 +9,7 @@ Path: @/
 
 ### How it fits into the larger codebase
 
-- [APPLICATION-SPEC.md](APPLICATION-SPEC.md) defines the Git-backed workflow. [README.md](README.md) documents its command interface and migration. [assets](assets/docs.md) ships the agent-facing version of the same workflow.
+- [README.md](README.md) is the short introduction; [docs/guide.md](docs/guide.md) documents the command interface, and [MIGRATING-FROM-V1.md](MIGRATING-FROM-V1.md) the v1 migration. [assets](assets/docs.md) ships the agent-facing version of the same workflow.
 - [src](src/docs.md) separates CLI parsing, command orchestration, and core operations.
 - The companion registrar defines the release shape the client reads, and the client's own copy of the build ([release.ts](src/core/release.ts)) must build the same tree for the same inputs: one annotated `<unit-path>@<version>` tag whose commit holds only that unit's folder, with every shared skill and agent in the skillset's dependency closure already copied into it. The client performs no dependency resolution of its own for published releases.
 

@@ -31,8 +31,7 @@ The tool is `nori-skillsets migrate-v1` ([source](src/commands/migrateV1.ts),
 4. A v2 `publish` key for steps 1 and 4: `sks config login --registrar <v2 url> --google` (mints a
    publish-scoped `nori_` key for the signed-in org member), or `--token <key>` with a key an org admin
    created in the registrar UI. Git clone and push need this key; a Firebase sign-in alone cannot clone.
-5. Record the starting point: `nori-sessions fleet get-skillsets-v2-readiness` (admin; added by
-   nori-sessions #3524).
+5. Record the starting point: `nori-sessions fleet get-skillsets-v2-readiness` (admin).
 
 ## 1. Dry run
 
@@ -136,7 +135,7 @@ v1 uploads made after step 1 are not yet in v2. Close the gap:
 2. Re-run the dry run. It must show `0 create, 0 update`. If it does not, repeat steps 2 to 4 for the
    delta. Each re-run commits only what changed. Then `--release` must exit 0, including for the
    skillsets that depend on a unit in the delta.
-3. Flip the `skillsets-v2` PostHog flag (id 1053666) on for the org.
+3. Flip the `skillsets-v2` feature flag on for the org.
 
 ## 6. Refuse v1 uploads (v2 is the only source of truth)
 
@@ -173,84 +172,7 @@ work, so machines that have not converged yet keep working. Every org starts wit
 
 Nothing in this runbook changes v1 content, so rollback is cheap:
 
-1. Remove the org's condition from flag 1053666. Machines read v1 again at their next converge.
+1. Turn off the `skillsets-v2` feature flag for the org. Machines read v1 again at their next converge.
 2. Set `v1UploadsRefused` to `false`.
 3. The v2 branch, commits and tags can stay. A later migration re-run continues from
    `.nori-migrate-v1.json`.
-
-## Demo launch (first org, registrar-v2 + skillsets-v2)
-
-Demo is the first org to move. Its registrar-v2 runs in **local mode** beside the broker at
-`https://demo.norisessions.com/registrar-v2`; its v1 registrar is `https://demo.noriskillsets.dev`.
-The 2026-12-21 dry run against demo's live registrar-v2 (0 units on `main`) planned 132 create and
-0 cannot-convert, and the written branch passed the registrar-v2 validator with 0 diagnostics
-(report: tilework-tech/nori-monorepo, branch `docs/v1-migration-rehearsal`,
-`docs/specs/skillsets-v2-migration-rehearsal-2026-12-21.md`).
-
-**Gate**: every row marked _Ritam_ needs Ritam's explicit go at the time it runs. The release freeze
-applies: no tag, release, publish or flag change without it. "Operator" is whoever Ritam names.
-
-| #   | Step                                                                                                                                                                                                                                                                                                                                                                                                | Who        | Gate                                        |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------- |
-| 1   | Merge nori-skillsets-v2 #15 and nori-registrar #406; deploy the v1 registrar with #406 to demo (setting stays off)                                                                                                                                                                                                                                                                                  | Operator   | Ritam (merge, deploy)                       |
-| 2   | Merge nori-sessions #3524 (whole-machine v1 fallback, readiness command); cut a **stable `broker-v*` release** so demo's broker has it                                                                                                                                                                                                                                                              | Operator   | Ritam (merge, stable release)               |
-| 3   | Confirm demo's broker deploy installed registrar-v2 (nori-admin, `deploysRegistrarV2`): it writes `NORI_REGISTRAR_V2_URL`, `NORI_REGISTRAR_V2_API_KEY` and `NORI_REGISTRAR_V2_READ_API_KEY` into the broker `.env`. `GET https://demo.norisessions.com/registrar-v2/livez` answers 200. The flag-on check is `skillsetsV2: true` in step 14; `false` with the flag on means the read key is missing | Operator   | —                                           |
-| 4   | Install a v2 CLI with `migrate-v1` from `https://cli.noriskillsets.dev` (verify against the published `.sha256`)                                                                                                                                                                                                                                                                                    | Operator   | Ritam (only if this needs a CLI release)    |
-| 5   | Log in to v2 and clone: `sks config login --registrar https://demo.norisessions.com/registrar-v2 --google`, then `sks clone --registrar https://demo.norisessions.com/registrar-v2 ~/v2-demo`                                                                                                                                                                                                       | Demo admin | — (mints a personal publish key)            |
-| 6   | Dry run (step 1 of this runbook) with a demo member's v1 ID token. Expect ~132 create, 0 cannot-convert. Read the pin warnings: skillsets pinned to older skill versions get the latest (accepted; listed in the report)                                                                                                                                                                            | Operator   | —                                           |
-| 7   | Write and push the branch: `sks migrate-v1 --checkout ~/v2-demo --v1-registrar https://demo.noriskillsets.dev --submit` (pushes `nori/migrate-v1` to the local-mode registrar, never `main`)                                                                                                                                                                                                        | Operator   | Ritam (first write into demo's v2 repo)     |
-| 8   | Review the branch, then fast-forward `main` and push (section 3). The pre-receive hook validates                                                                                                                                                                                                                                                                                                    | Operator   | Ritam                                       |
-| 9   | Publish: `sks migrate-v1 --checkout ~/v2-demo --release` (shared skills, agents, then skillsets). Check `git ls-remote --tags <v2 url> \| grep -c '@'` equals the unit count                                                                                                                                                                                                                        | Operator   | Ritam (release tags into demo registrar-v2) |
-| 10  | Refuse v1 uploads on demo: `v1UploadsRefused=true` and `v2RegistrarUrl=https://demo.norisessions.com/registrar-v2` (section 6). Needs a demo admin/owner Firebase ID token                                                                                                                                                                                                                          | Demo admin | Ritam                                       |
-| 11  | Close the gap: re-run the dry run. It must say `0 create, 0 update`; otherwise repeat 7 to 9 for the delta                                                                                                                                                                                                                                                                                          | Operator   | Ritam for any delta release                 |
-| 12  | `nori-sessions fleet get-skillsets-v2-readiness` (admin) reports demo ready, no skillset missing a release tag                                                                                                                                                                                                                                                                                      | Operator   | —                                           |
-| 13  | Add the condition `org_id = demo` to PostHog flag `skillsets-v2` (id 1053666)                                                                                                                                                                                                                                                                                                                       | Ritam      | Ritam                                       |
-| 14  | Verify (below)                                                                                                                                                                                                                                                                                                                                                                                      | Operator   | —                                           |
-
-Order rationale: v1 refusal (10) comes **before** the final copy (11) and the flag flip (13), so v1
-cannot change between the last copy and the flip. Reads stay open, so machines still on v1 keep working
-until they converge.
-
-### Demo verification
-
-Run each in a fresh session unless noted. A flag flip reaches an already-claimed machine only at its
-next converge; send `!skillsets <current>` from the web composer to force it.
-
-- [ ] `GET https://demo.norisessions.com/api/config/features` shows `skillsetsV2: true`.
-- [ ] Readiness command reports demo ready (step 12).
-- [ ] Fresh session on the org default: org instructions are present (`~/org/.claude/CLAUDE.md` contains
-      the demo org block from `sessions`), and org skills are listed.
-- [ ] Fresh session on `high-autonomy` (custom agent `clanker`, Claude) starts; this is the skillset that
-      failed with `No published release tags` before.
-- [ ] Same skillset on Codex (`clanxer`) starts and sees the org instructions.
-- [ ] Another custom agent: `jirotective` (`production-debugging`, Codex) or `video-editor` (Claude).
-- [ ] An automation: run "Growth-ops task runner" (`demo/growth-ops`) once by hand; it starts on v2.
-- [ ] A v1 upload attempt (`sks upload` with the v1 CLI, or `nori-sessions-upload.sh`) answers 410
-      `V1_UPLOADS_REFUSED` pointing at the v2 URL.
-- [ ] Startup timing stays near the demo v1 baseline (new/ok total p50 5.6s, p90 16.3s) from broker
-      `acquire.timing` logs.
-
-### Nightly demo → dev sync
-
-The sync (`scripts/registrar-sync` in nori-monorepo, trigger in the dev org) reads demo's v1 SQLite over
-SSH and writes only to **dev's** v1 registrar, so demo's `v1UploadsRefused` does not affect it
-(#406 refuses writes on the org's own registrar only). After step 10 it mirrors a frozen demo snapshot:
-v2 edits on demo no longer reach dev. Decide before launch whether to retire it or retarget it to
-v2 → v2. Do **not** enable `v1UploadsRefused` on dev while the sync runs; the sync would get 410.
-
-### Known gaps at launch
-
-- `nori-sessions-upload.sh` and the `maintaining-org-skillset` skill upload to v1 only. After step 10
-  they fail on demo; org-skillset edits must go through the v2 checkout (edit, push, publish).
-- Broker onboarding setup uploads to v1 (`core-services/onboarding-setup/upload.ts`). Replaying
-  onboarding on demo after step 10 fails.
-
-### Demo rollback
-
-1. Remove the `org_id = demo` condition from flag 1053666 (Ritam). Machines return to v1 at their next
-   converge; `!skillsets <current>` forces it.
-2. Set `v1UploadsRefused` to `false` on `demo.noriskillsets.dev`.
-3. Leave demo's v2 branch, commits and tags in place. Never roll registrar-v2 back below v0.2.0, and do
-   not swap to its `previous` release by hand.
-4. v2 edits made while demo was on v2 are not in v1. List them with
-   `git -C ~/v2-demo log --since=<flip time> main` and re-apply by hand if they matter.
