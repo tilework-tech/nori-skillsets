@@ -8,6 +8,7 @@ import {
   checkoutRoot,
   gitRunner,
   isolatedGitEnv,
+  type GitRunner,
 } from "../core/gitSource.js";
 import { buildRelease, parseUnitPath, type BuildResult } from "../core/release.js";
 
@@ -37,6 +38,35 @@ const failure = (code: string, message: string, usage = false): ReleaseResult =>
 
 /** The release tag folders fetched from the remote. */
 const RELEASE_TAG_DIRS = ["skillsets", "skills", "agents"];
+
+/**
+ * Where `fetchReleases` keeps a remote's `main` and release tags. Dependencies resolve only to
+ * releases the remote has, as a registrar reading it would.
+ */
+export const remoteReleaseRefs = (remote: string): { source: string; releases: string } => ({
+  source: `refs/remotes/${remote}/main`,
+  releases: `refs/nori/remote-tags/${remote}/`,
+});
+
+/**
+ * Fetches the remote's `main` and release tags into `remoteReleaseRefs`. Only those destinations
+ * are written or pruned; `--refmap=` keeps the remote's configured refspecs from writing anything
+ * else.
+ */
+export const fetchReleases = async (git: GitRunner, remote: string): Promise<void> => {
+  const { source, releases } = remoteReleaseRefs(remote);
+  await git([
+    "fetch",
+    "--no-tags",
+    "--prune",
+    "--refmap=",
+    "--no-write-fetch-head",
+    "--",
+    remote,
+    `+refs/heads/main:${source}`,
+    ...RELEASE_TAG_DIRS.map((dir) => `+refs/tags/${dir}/*:${releases}${dir}/*`),
+  ]);
+};
 
 /**
  * A URL reduced to the endpoint it names, so spellings Git treats alike compare equal: no user
@@ -162,22 +192,8 @@ export const releaseUnit = async (
           `${remote.name} is the registrar's repository, which creates its own releases. ` +
             "Publish through the registrar instead.",
         );
-      source = `refs/remotes/${remote.name}/main`;
-      // Dependencies resolve only to releases the remote has, as a registrar reading it would.
-      releases = `refs/nori/remote-tags/${remote.name}/`;
-      // Only the destinations named here are written or pruned; `--refmap=` keeps the remote's
-      // configured refspecs from writing anything else.
-      const fetched = await git([
-        "fetch",
-        "--no-tags",
-        "--prune",
-        "--refmap=",
-        "--no-write-fetch-head",
-        "--",
-        remote.name,
-        `+refs/heads/main:${source}`,
-        ...RELEASE_TAG_DIRS.map((dir) => `+refs/tags/${dir}/*:${releases}${dir}/*`),
-      ]).then(
+      ({ source, releases } = remoteReleaseRefs(remote.name));
+      const fetched = await fetchReleases(git, remote.name).then(
         () => null,
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       );

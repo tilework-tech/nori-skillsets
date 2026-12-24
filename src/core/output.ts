@@ -35,6 +35,7 @@ export type DesiredFile = {
   /** Text, or with `encoding: "base64"` the exact bytes of a binary file. */
   contents: string;
   encoding?: "base64";
+  executable?: true;
   layer: string;
   builtin?: boolean;
 };
@@ -174,6 +175,8 @@ type Run = {
   refusals: Array<Refusal>;
   /** What the manifest will claim once the run finishes. */
   records: Array<CompiledFileRecord>;
+  /** The recorded files this run leaves executable on a release's behalf. */
+  executables: Array<string>;
   /** Paths actually deleted, which is what the directory prune walks up from. */
   deleted: Array<string>;
   /** Whether an unclaimed path already holding the wanted bytes may be claimed. */
@@ -201,20 +204,36 @@ const escapes = (root: string, relative: string): Refusal => ({
     `own state at ${compiledStateDir(root)}, or follows an unsafe symlink`,
 });
 
+/**
+ * Whether a file holding the wanted contents still has the wrong executable bit. A bit nori-skillsets
+ * did not set is somebody else's choice and is left. Windows has no such bit to compare.
+ */
+const hasWrongMode = async (
+  absolute: string,
+  executable: boolean,
+  wasExecutable: boolean,
+): Promise<boolean> => {
+  if (process.platform === "win32" || (!executable && !wasExecutable)) return false;
+  return (((await fs.stat(absolute)).mode & 0o100) !== 0) !== executable;
+};
+
 const applyFile = async (
   root: string,
   desired: DesiredFile,
   claimed: CompiledFileRecord | undefined,
+  wasExecutable: boolean,
   run: Run,
 ) => {
   const absolute = path.resolve(root, desired.path);
   const claim = claimed?.sha256;
+  const executable = desired.executable === true;
   // Keeping a claim means writing back the whole record that carried it, digest and layer
   // together. An entry rebuilt from the digest alone loses the layer, and a manifest that fails
   // its own schema on the next read wedges the folder rather than merely losing information.
   const keepClaim = () => {
     if (claimed !== undefined) {
       run.records.push(claimed);
+      if (wasExecutable) run.executables.push(desired.path);
     }
   };
   const binary = desired.encoding === "base64";
@@ -231,6 +250,7 @@ const applyFile = async (
     if (binary) record.binary = true;
     else delete record.binary;
     run.records.push(record);
+    if (executable) run.executables.push(desired.path);
   };
   const disk = await readPath(absolute);
 
@@ -284,7 +304,11 @@ const applyFile = async (
     return;
   }
 
-  if (onDisk === wanted) {
+  // Adopting never writes, so a file being claimed for the first time keeps the mode it has.
+  if (
+    onDisk === wanted &&
+    (claim === undefined || !(await hasWrongMode(absolute, executable, wasExecutable)))
+  ) {
     run.unchanged.push(desired.path);
     claimWritten(wanted);
     return;
@@ -292,7 +316,7 @@ const applyFile = async (
 
   try {
     await fs.mkdir(path.dirname(absolute), { recursive: true });
-    await writeFileAtomic(absolute, binary ? bytes : desired.contents);
+    await writeFileAtomic(absolute, binary ? bytes : desired.contents, executable);
   } catch (err) {
     run.refusals.push({
       path: desired.path,
@@ -737,6 +761,7 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     kept: [],
     refusals: [],
     records: [],
+    executables: [],
     deleted: [],
     adopt: request.adopt === true,
   };
@@ -753,6 +778,7 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     seen.add(desired.path);
   }
 
+  const previousExecutables = new Set(previous?.executables);
   const wanted = new Set<string>();
   for (const desired of request.files) {
     if (!mayTouch(root, desired.path)) {
@@ -773,7 +799,13 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
       continue;
     }
     wanted.add(desired.path);
-    await applyFile(root, desired, claimedFiles.get(desired.path), run);
+    await applyFile(
+      root,
+      desired,
+      claimedFiles.get(desired.path),
+      previousExecutables.has(desired.path),
+      run,
+    );
   }
 
   const desiredBlocks = new Map<string, Array<DesiredBlock>>();
@@ -881,6 +913,7 @@ export const applyOutputs = async (request: ApplyRequest): Promise<ApplyResult> 
     layers: [...request.layers],
     agents: [...request.agents],
     files: run.records,
+    executables: run.executables.length > 0 ? run.executables : undefined,
   });
 
   return {

@@ -9,6 +9,10 @@ version only** (no history). What does not move: the central tier (`sessions-pla
 `public/*`), which every org reads from the central library. After cutover, v2 is the org's only
 source of truth and v1 uploads for that org are refused.
 
+Scripts that are executable in v1 stay executable in Git. CLI 0.3.0 and earlier install them without
+the bit, so an org whose skills run a script directly (`./run.sh`) needs a later CLI on its machines
+before cutover. A machine that already has them is repaired by its next `layer` refresh.
+
 The tool is `nori-skillsets migrate-v1` ([source](src/commands/migrateV1.ts),
 [conversion rules](src/core/migrateV1.ts)). It only reads v1, and it never writes or pushes `main`.
 
@@ -66,6 +70,12 @@ dependencies. A re-run adds a commit with only the units whose v1 latest changed
 and pull request carry the per-unit table. The checkout must be clean. Without `--submit` the branch
 stays local.
 
+Update the local `main` before a re-run (`git checkout main && git pull --ff-only`). A re-run
+fast-forwards a branch that already merged to `main`, so it plans against the v2 edits made since. If
+the branch has unmerged commits and `main` has moved on, the run stops with `BRANCH_DIVERGED`: merge
+`main` into the branch, or delete the branch if its changes reached `main` another way (a squash
+merge). If a run fails before its commit, the checkout is restored and the run can be repeated.
+
 - GitHub remote: `--submit` pushes the branch and opens a pull request (needs `GITHUB_TOKEN` or
   `GH_TOKEN`). The repository's CI runs the registrar's structure validation.
 - Local-mode registrar: `--submit` pushes the branch to the registrar. Local mode has no pull
@@ -98,14 +108,25 @@ sks migrate-v1 --checkout ~/v2-<org> --release
 ```
 
 `--release` calls the logged-in registrar's `POST /api/publish` for every unit in
-`.nori-migrate-v1.json`: shared skills, then shared agents, then skillsets, so dependencies are
-released first. A unit already released with the same content answers "already released", so the
-command is safe to re-run after a failure. The alternative is the registrar UI's Publish action,
-one unit at a time, in the same order. In GitHub mode, UI Publish opens release-request pull
-requests that must each merge; `--release` uses the direct publish an authenticated caller gets.
+`.nori-migrate-v1.json` that is not released yet: shared skills and agents, each after the shared
+units it depends on, then skillsets. It first fetches `main` and the release tags from the
+checkout's remote, and a unit whose release already holds its current content answers "already
+released", so the command is safe to re-run after a failure or after a later copy. It exits 1 while
+any unit is not released with its current content, and names each one:
 
-Check the result: `git ls-remote --tags <v2 url> | grep -c '@'` should equal the number of migrated
-units.
+- `already released with other content`: the unit changed on `main` but kept its version. Raise the
+  version in its `nori.json` on `main`.
+- `still ships skills/X 1.0.0, now released at 1.1.0`: a skillset release holds copies of its
+  dependencies, so one released before X changed keeps the older X, even though v1 always installed
+  the latest. Raise the skillset's version on `main`, push, and run `--release` again. The tool never
+  raises a version itself.
+
+The alternative is the registrar UI's Publish action, one unit at a time, in the same order. In
+GitHub mode, UI Publish opens release-request pull requests that must each merge; `--release` uses
+the direct publish an authenticated caller gets.
+
+Check the result: `git ls-remote --tags --refs <v2 url> | grep -c '@'` should equal the number of migrated
+units after the first copy; each later release adds one.
 
 ## 5. Close the gap, flip, refuse
 
@@ -113,7 +134,8 @@ v1 uploads made after step 1 are not yet in v2. Close the gap:
 
 1. Enable the v1-upload refusal for the org (step 6) **first**, so v1 cannot change again.
 2. Re-run the dry run. It must show `0 create, 0 update`. If it does not, repeat steps 2 to 4 for the
-   delta. Each re-run commits only what changed.
+   delta. Each re-run commits only what changed. Then `--release` must exit 0, including for the
+   skillsets that depend on a unit in the delta.
 3. Flip the `skillsets-v2` PostHog flag (id 1053666) on for the org.
 
 ## 6. Refuse v1 uploads (v2 is the only source of truth)

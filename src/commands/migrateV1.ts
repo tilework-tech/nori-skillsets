@@ -32,7 +32,9 @@ import {
   type Provenance,
   type UnitFiles,
 } from "../core/migrateV1.js";
+import { parseManifest } from "../core/manifest.js";
 import { publishToRegistrar } from "../core/registrar.js";
+import { compareRelease } from "../core/release.js";
 import { isExecutable, markExecutable } from "../core/tar.js";
 import {
   V1ReadError,
@@ -40,6 +42,7 @@ import {
   resolveV1Credentials,
   type Fetcher,
 } from "../core/v1Registrar.js";
+import { fetchReleases, remoteReleaseRefs } from "./release.js";
 
 export type MigrateOptions = {
   checkout?: string;
@@ -64,7 +67,7 @@ export type MigrateResult =
       pushed?: { remote: string; branch: string } | null;
       pullRequest?: { url: string; number: number; created: boolean } | null;
       next: Array<string>;
-      released?: Array<{ unit: string; ok: boolean; detail: string }>;
+      released?: Array<Released>;
     }
   | { ok: false; code: string; message: string; usage: boolean };
 
@@ -262,8 +265,39 @@ const openPullRequest = async (
 
 const UNIT_ROOTS = ["skills", "agents", "skillsets"] as const;
 
+type Released = { unit: string; ok: boolean; detail: string };
+
+/** The shared units a checkout's unit declares, as unit paths. */
+const declaredUnits = async (root: string, unit: string): Promise<Array<string>> => {
+  const source = await fs.readFile(path.join(root, unit, "nori.json"), "utf8").catch(() => null);
+  if (source === null) return [];
+  const manifest = parseManifest(JSON.parse(source));
+  if (!manifest.ok) return [];
+  return (["skills", "agents"] as const).flatMap((kind) =>
+    Object.keys(manifest.value.dependencies?.[kind] ?? {}).map((name) => `${kind}/${name}`),
+  );
+};
+
+/** The units in the given order, except that each one follows the units it depends on. */
+const dependenciesFirst = async (
+  root: string,
+  units: ReadonlyArray<string>,
+): Promise<Array<string>> => {
+  const ordered = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = async (unit: string): Promise<void> => {
+    if (visiting.has(unit) || !units.includes(unit)) return;
+    visiting.add(unit);
+    for (const dependency of await declaredUnits(root, unit)) await visit(dependency);
+    ordered.add(unit);
+  };
+  for (const unit of units) await visit(unit);
+  return [...ordered];
+};
+
 const releaseMigrated = async (
   root: string,
+  gitEnv: NodeJS.ProcessEnv,
   git: GitRunner,
   env: NodeJS.ProcessEnv,
   fetcher: Fetcher,
@@ -277,28 +311,84 @@ const releaseMigrated = async (
       `--release publishes what main holds; check out main (now ${current || "detached"}) after the migration branch merged`,
     );
   const provenance = await readProvenance(root);
-  const units = Object.keys(provenance.units).sort(
+  const recorded = Object.keys(provenance.units).sort(
     (a, b) =>
       UNIT_ROOTS.indexOf(a.split("/")[0] as (typeof UNIT_ROOTS)[number]) -
         UNIT_ROOTS.indexOf(b.split("/")[0] as (typeof UNIT_ROOTS)[number]) || a.localeCompare(b),
   );
-  if (units.length === 0)
+  if (recorded.length === 0)
     return failure(
       "NOTHING_MIGRATED",
       `main has no ${PROVENANCE_FILE}; merge the migration branch first`,
     );
-  const released: Array<{ unit: string; ok: boolean; detail: string }> = [];
-  for (const unit of units) {
-    const result = await publishToRegistrar({ unit }, env, fetcher);
-    released.push(
-      result.ok
-        ? {
-            unit,
-            ok: true,
-            detail: `${result.created ? "released" : "already released"} ${result.tag}`,
-          }
-        : { unit, ok: false, detail: `${result.code}: ${result.message}` },
-    );
+
+  const remote = await checkoutRemote(root, gitEnv);
+  if (remote === null)
+    return failure("NO_REMOTE", `${root} has no remote to compare its releases with`);
+
+  /** Publishes a unit unless the remote already has its release, or one that cannot stand. */
+  const settle = async (unit: string): Promise<Released> => {
+    const refused = (detail: string) => ({ unit, ok: false, detail });
+    const existing = await compareRelease({
+      repository: { root, env: gitEnv },
+      ...remoteReleaseRefs(remote.name),
+      unit,
+    });
+    switch (existing.kind) {
+      case "current":
+        return { unit, ok: true, detail: `already released ${existing.tag}` };
+      case "changed":
+        return refused(
+          `${existing.tag} is already released with other content; raise the version in ${unit}/nori.json on main`,
+        );
+      case "outdated":
+        return refused(
+          `${existing.tag} still ships ${existing.dependencies
+            .map(({ unit: dependency, released, latest }) =>
+              released === null
+                ? `no ${dependency}, now released at ${latest}`
+                : latest === null
+                  ? `${dependency} ${released}, no longer a dependency`
+                  : `${dependency} ${released}, now released at ${latest}`,
+            )
+            .join("; ")}. Raise the version in ${unit}/nori.json on main to release it again`,
+        );
+      case "unresolved":
+        return refused(
+          `${existing.tag} is released, but its dependencies no longer resolve: ${existing.messages.join("; ")}`,
+        );
+      case "none": {
+        const result = await publishToRegistrar({ unit }, env, fetcher);
+        return result.ok
+          ? {
+              unit,
+              ok: true,
+              detail: `${result.created ? "released" : "already released"} ${result.tag}`,
+            }
+          : refused(`${result.code}: ${result.message}`);
+      }
+    }
+  };
+
+  const released: Array<Released> = [];
+  const isSkillset = (unit: string): boolean => unit.startsWith("skillsets/");
+  const shared = await dependenciesFirst(
+    root,
+    recorded.filter((unit) => !isSkillset(unit)),
+  );
+  // Skillsets are compared with the shared releases they copy, so those are fetched again first.
+  for (const units of [shared, recorded.filter(isSkillset)]) {
+    try {
+      await fetchReleases(git, remote.name);
+    } catch (error) {
+      return failure(
+        "FETCH_FAILED",
+        `could not fetch main and release tags from ${remote.name}: ${(error as Error).message}`,
+      );
+    }
+    for (const unit of units) {
+      released.push(await settle(unit));
+    }
   }
   return {
     ok: true,
@@ -306,12 +396,101 @@ const releaseMigrated = async (
     checkout: root,
     plan: [],
     released,
-    next: released.some((entry) => !entry.ok)
-      ? [
-          "Fix the failures above and run --release again; released units are skipped as already released.",
-        ]
-      : [],
+    next: [],
   };
+};
+
+/** The units a run writes: the plan's creates and updates. */
+const writtenEntries = (plan: ReadonlyArray<PlanEntry>): Array<PlanEntry & { files: UnitFiles }> =>
+  plan.filter(
+    (entry): entry is PlanEntry & { files: UnitFiles } =>
+      entry.files !== undefined && (entry.status === "create" || entry.status === "update"),
+  );
+
+const writtenUnits = (plan: ReadonlyArray<PlanEntry>): Array<string> =>
+  writtenEntries(plan).map((entry) => entry.unit);
+
+/** Writes the plan into the checkout and commits it. Answers null when it changes nothing. */
+const commitPlan = async (
+  root: string,
+  git: GitRunner,
+  plan: ReadonlyArray<PlanEntry>,
+  provenance: Provenance,
+  registrar: string,
+): Promise<string | null> => {
+  const written = writtenEntries(plan);
+  for (const entry of written) {
+    const dir = path.join(root, entry.unit);
+    await fs.rm(dir, { recursive: true, force: true });
+    for (const [relative, bytes] of entry.files) {
+      const target = path.join(dir, relative);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, bytes, { mode: isExecutable(bytes) ? 0o755 : 0o644 });
+      await fs.chmod(target, isExecutable(bytes) ? 0o755 : 0o644);
+    }
+  }
+  const units: Provenance["units"] = { ...provenance.units };
+  for (const entry of plan) {
+    if (entry.files === undefined) continue;
+    if (entry.status === "unchanged" && provenance.units[entry.unit] !== undefined) continue;
+    units[entry.unit] = {
+      v1Version: entry.v1.version,
+      v1Sha: entry.v1Sha ?? "",
+      digest: treeDigest(entry.files),
+    };
+  }
+  const nextProvenance: Provenance = {
+    version: 1,
+    units: Object.fromEntries(Object.entries(units).sort(([a], [b]) => a.localeCompare(b))),
+  };
+  await fs.writeFile(
+    path.join(root, PROVENANCE_FILE),
+    `${JSON.stringify(nextProvenance, null, 2)}\n`,
+  );
+
+  // Stage exactly what was written. `--force` because a unit may ship its own `.gitignore` (or
+  // the checkout may ignore a pattern a unit uses), and an ignored file would silently go missing.
+  await git([
+    "add",
+    "--all",
+    "--force",
+    "--",
+    PROVENANCE_FILE,
+    ...written.map((entry) => entry.unit),
+  ]);
+  // Record executable bits in the index even where the filesystem does not keep them.
+  const executables = written.flatMap((entry) =>
+    [...entry.files]
+      .filter(([, bytes]) => isExecutable(bytes))
+      .map(([name]) => `${entry.unit}/${name}`),
+  );
+  if (executables.length > 0) await git(["update-index", "--chmod=+x", "--", ...executables]);
+  for (const entry of written) {
+    // `-z` because Git otherwise quotes names with non-ASCII or special characters.
+    const staged = (await git(["ls-files", "--stage", "-z", "--", entry.unit]))
+      .split("\0")
+      .filter(Boolean);
+    const modes = new Map(
+      staged.map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf(" "))]),
+    );
+    const expected = [...entry.files].map(
+      ([name, bytes]) =>
+        [`${entry.unit}/${name}`, isExecutable(bytes) ? "100755" : "100644"] as const,
+    );
+    if (modes.size !== expected.length || expected.some(([name, mode]) => modes.get(name) !== mode))
+      throw new Error(`staging ${entry.unit} did not record exactly the converted files`);
+  }
+  if ((await git(["diff", "--cached", "--name-only"])).trim() === "") return null;
+  const title =
+    written.length > 0
+      ? `Migrate ${written.length} unit${written.length === 1 ? "" : "s"} from the v1 registry`
+      : "Record v1 migration state";
+  // On stdin: a large registry's notes exceed what one command-line argument can hold.
+  await git(
+    ["commit", "--quiet", "--file=-"],
+    `${title}\n\n${markdownPlan(registrar, plan.map(summarize))}\n`,
+  );
+  return (await git(["rev-parse", "HEAD"])).trim();
 };
 
 export const migrateV1 = async (
@@ -346,7 +525,7 @@ export const migrateV1 = async (
   }
   const git = gitRunner(root, gitEnv, TRANSPORTS);
 
-  if (options.release) return releaseMigrated(root, git, env, fetcher);
+  if (options.release) return releaseMigrated(root, gitEnv, git, env, fetcher);
 
   const credentials = await resolveV1Credentials({ registrar: options.v1Registrar }, env);
   if (credentials === null)
@@ -369,8 +548,25 @@ export const migrateV1 = async (
       () => false,
     );
     try {
-      if (hasBranch) await git(["checkout", "--quiet", branch]);
-      else await git(["checkout", "--quiet", "-b", branch, base]);
+      if (!hasBranch) await git(["checkout", "--quiet", "-b", branch, base]);
+      else {
+        // The plan must see every v2 edit the base has, or it would replace them unnoticed.
+        const [ahead, behind] = (
+          await git(["rev-list", "--left-right", "--count", `refs/heads/${branch}...${base}`])
+        )
+          .trim()
+          .split(/\s+/)
+          .map(Number);
+        if (ahead !== 0 && behind !== 0)
+          return failure(
+            "BRANCH_DIVERGED",
+            `${branch} and ${base} have diverged, so a plan made on ${branch} would miss what ${base} ` +
+              `has gained. Merge ${base} into ${branch} and run again, or delete ${branch} (here and ` +
+              `on the remote) if its changes already reached ${base}.`,
+          );
+        await git(["checkout", "--quiet", branch]);
+        if (behind !== 0) await git(["merge", "--quiet", "--ff-only", base]);
+      }
     } catch (error) {
       return failure("BRANCH_FAILED", `could not check out ${branch}: ${(error as Error).message}`);
     }
@@ -415,95 +611,17 @@ export const migrateV1 = async (
       next: ["Run again without --dry-run to write the plan onto a branch."],
     };
 
-  const nextProvenance: Provenance = { version: 1, units: { ...provenance.units } };
-  for (const entry of plan) {
-    if (entry.files === undefined) continue;
-    if (entry.status === "create" || entry.status === "update") {
-      const dir = path.join(root, entry.unit);
-      await fs.rm(dir, { recursive: true, force: true });
-      for (const [relative, bytes] of entry.files) {
-        const target = path.join(dir, relative);
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.writeFile(target, bytes, { mode: isExecutable(bytes) ? 0o755 : 0o644 });
-        await fs.chmod(target, isExecutable(bytes) ? 0o755 : 0o644);
-      }
-    }
-    if (entry.status === "unchanged" && provenance.units[entry.unit] !== undefined) continue;
-    nextProvenance.units[entry.unit] = {
-      v1Version: entry.v1.version,
-      v1Sha: entry.v1Sha ?? "",
-      digest: treeDigest(entry.files),
-    };
-  }
-  nextProvenance.units = Object.fromEntries(
-    Object.entries(nextProvenance.units).sort(([a], [b]) => a.localeCompare(b)),
-  );
-  await fs.writeFile(
-    path.join(root, PROVENANCE_FILE),
-    `${JSON.stringify(nextProvenance, null, 2)}\n`,
-  );
-
-  // Stage exactly what was written. `--force` because a unit may ship its own `.gitignore` (or
-  // the checkout may ignore a pattern a unit uses), and an ignored file would silently go missing.
-  const written = plan.filter(
-    (entry) =>
-      entry.files !== undefined && (entry.status === "create" || entry.status === "update"),
-  );
-  await git([
-    "add",
-    "--all",
-    "--force",
-    "--",
-    PROVENANCE_FILE,
-    ...written.map((entry) => entry.unit),
-  ]);
-  // Record executable bits in the index even where the filesystem does not keep them.
-  const executables = written.flatMap((entry) =>
-    [...(entry.files as UnitFiles)]
-      .filter(([, bytes]) => isExecutable(bytes))
-      .map(([name]) => `${entry.unit}/${name}`),
-  );
-  if (executables.length > 0) await git(["update-index", "--chmod=+x", "--", ...executables]);
-  for (const entry of written) {
-    const staged = (await git(["ls-files", "--stage", "--", entry.unit]))
-      .split("\n")
-      .filter(Boolean);
-    const modes = new Map(
-      staged.map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf(" "))]),
+  let commit: string | null;
+  try {
+    commit = await commitPlan(root, git, plan, provenance, credentials.registrar);
+  } catch (error) {
+    // The checkout was clean before this run, so what is there now is only this run's output.
+    await git(["reset", "--quiet", "--hard"]);
+    await git(["clean", "--quiet", "-fdx", "--", PROVENANCE_FILE, ...writtenUnits(plan)]);
+    return failure(
+      "WRITE_FAILED",
+      `nothing was committed on ${branch}, and the checkout was restored: ${(error as Error).message}`,
     );
-    const expected = [...(entry.files as UnitFiles)].map(
-      ([name, bytes]) =>
-        [`${entry.unit}/${name}`, isExecutable(bytes) ? "100755" : "100644"] as const,
-    );
-    if (
-      modes.size !== expected.length ||
-      expected.some(([name, mode]) => modes.get(name) !== mode)
-    ) {
-      await git(["reset", "--quiet", "--", "."]);
-      return failure(
-        "STAGE_MISMATCH",
-        `staging ${entry.unit} did not record exactly the converted files; nothing was committed. ` +
-          `Inspect ${path.join(root, entry.unit)} and \`git status\` on ${branch}.`,
-      );
-    }
-  }
-  const staged = await git(["diff", "--cached", "--name-only"]);
-  let commit: string | null = null;
-  const changed = summary.filter((entry) => entry.status === "create" || entry.status === "update");
-  if (staged.trim() !== "") {
-    const title =
-      changed.length > 0
-        ? `Migrate ${changed.length} unit${changed.length === 1 ? "" : "s"} from the v1 registry`
-        : "Record v1 migration state";
-    await git([
-      "commit",
-      "--quiet",
-      "-m",
-      title,
-      "-m",
-      markdownPlan(credentials.registrar, summary),
-    ]);
-    commit = (await git(["rev-parse", "HEAD"])).trim();
   }
 
   let pushed: { remote: string; branch: string } | null = null;

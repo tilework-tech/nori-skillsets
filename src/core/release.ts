@@ -767,3 +767,100 @@ export const buildRelease = async (input: {
   }
   return released(commit, true, null);
 };
+
+/** How the release of a unit's current version compares with what would be released now. */
+export type ReleaseComparison =
+  /** No release of the version `source` holds. */
+  | { kind: "none" }
+  /** The release is what a new one would be, whatever commit it was built from. */
+  | { kind: "current"; tag: string }
+  /** The unit is as released, but its release copied older releases of its dependencies. */
+  | {
+      kind: "outdated";
+      tag: string;
+      dependencies: Array<{ unit: string; released: string | null; latest: string | null }>;
+    }
+  /** The unit is as released, but its dependencies no longer resolve. */
+  | { kind: "unresolved"; tag: string; messages: Array<string> }
+  /** The unit itself is not what the release holds. */
+  | { kind: "changed"; tag: string };
+
+/**
+ * Compares a unit at `source` with the release of its version among `releases`. `buildRelease`
+ * accepts an existing release only when it was built from `source`'s own commit; this compares
+ * content alone, so it can tell an unchanged unit from a changed one after `main` has moved on.
+ */
+export const compareRelease = async (input: {
+  repository: { root: string; env: NodeJS.ProcessEnv };
+  source: string;
+  releases: string;
+  unit: string;
+}): Promise<ReleaseComparison> => {
+  const { repository, releases } = input;
+  const unit = parseUnitPath(input.unit);
+  const git = gitRunner(repository.root, repository.env);
+  const objects = gitObjects(git);
+  const head = await objects.resolve(input.source);
+  if (unit === null || unit.parent !== null || head === null) return { kind: "none" };
+  const manifest = readManifest(
+    (await objects.file(`${unit.path}/${MANIFEST_FILE}`, head)) ?? "",
+  ).value;
+  const tag = manifest === null ? null : formatTag(unit.path, manifest.version);
+  if (manifest === null || tag === null) return { kind: "none" };
+  const commit = await objects.resolve(`${releases}${tag}`);
+  const release = commit === null ? null : await objects.commitObject(commit);
+  if (commit === null || release === null) return { kind: "none" };
+
+  const matches = async (
+    dependencies: ReadonlyArray<{ unitPath: string; commit: string }>,
+  ): Promise<boolean> =>
+    matchesRelease(
+      objects,
+      await planRelease(objects, { unit, commit: head, dependencies }),
+      release.tree,
+    );
+  if (unit.type !== "skillset")
+    return (await matches([])) ? { kind: "current", tag } : { kind: "changed", tag };
+
+  // A unit copied into the release carries its manifest; one of the skillset's own does not.
+  const copied = new Map<string, { version: string; commit: string }>();
+  const own = new Set<string>();
+  for (const dir of [SKILLS_DIR, AGENTS_DIR]) {
+    const tree = await objects.subtree(commit, `${unit.path}/${dir}`);
+    for (const entry of tree === null ? [] : await objects.treeEntries(tree)) {
+      const unitPath = `${dir}/${entry.name}`;
+      const source = await objects.file(`${unit.path}/${unitPath}/${MANIFEST_FILE}`, commit);
+      const version = source === null ? undefined : readManifest(source).value?.version;
+      if (version === undefined) {
+        own.add(unitPath);
+        continue;
+      }
+      const from = await objects.resolve(`${releases}${unitPath}@${version}`);
+      if (from === null) return { kind: "changed", tag };
+      copied.set(unitPath, { version, commit: from });
+    }
+  }
+  const asReleased = [...copied].map(([unitPath, from]) => ({ unitPath, commit: from.commit }));
+  if (!(await matches(asReleased))) return { kind: "changed", tag };
+
+  const { resolved, diagnostics } = await resolveClosure({
+    unitPath: unit.path,
+    manifest,
+    catalog: tagCatalog(objects, releases),
+    mainManifests: new Map(),
+  });
+  if (resolved === null)
+    return { kind: "unresolved", tag, messages: diagnostics.map((finding) => finding.message) };
+  const dependencies = [...new Set([...copied.keys(), ...Object.keys(resolved)])]
+    .filter((unitPath) => !own.has(unitPath))
+    .sort()
+    .map((unitPath) => ({
+      unit: unitPath,
+      released: copied.get(unitPath)?.version ?? null,
+      latest: resolved[unitPath]?.version ?? null,
+    }))
+    .filter(({ released, latest }) => released !== latest);
+  return dependencies.length === 0
+    ? { kind: "current", tag }
+    : { kind: "outdated", tag, dependencies };
+};

@@ -79,6 +79,7 @@ const sourceFileSchema = z.object({
   relative: z.string(),
   contents: z.string(),
   encoding: z.literal("base64").optional(),
+  executable: z.literal(true).optional(),
 });
 const sourceUnitSchema = z.object({
   name: z.string(),
@@ -105,6 +106,12 @@ const compiledManifestSchema = z.looseObject({
   layers: z.array(layerSchema),
   agents: z.array(z.string()),
   files: z.array(fileSchema),
+  /**
+   * The recorded files nori-skillsets made executable, so a release that drops the bit can take it
+   * back without touching one somebody set by hand. Kept here and not on the strict file records,
+   * because earlier clients preserve an unknown top-level field but refuse an unknown record field.
+   */
+  executables: z.array(z.string().min(1)).optional(),
 });
 
 export type CompiledManifest = z.infer<typeof compiledManifestSchema>;
