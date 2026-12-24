@@ -104,14 +104,25 @@ sks migrate-v1 --checkout ~/v2-<org> --release
 ```
 
 `--release` calls the logged-in registrar's `POST /api/publish` for every unit in
-`.nori-migrate-v1.json`: shared skills, then shared agents, then skillsets, so dependencies are
-released first. A unit already released with the same content answers "already released", so the
-command is safe to re-run after a failure. The alternative is the registrar UI's Publish action,
-one unit at a time, in the same order. In GitHub mode, UI Publish opens release-request pull
-requests that must each merge; `--release` uses the direct publish an authenticated caller gets.
+`.nori-migrate-v1.json` that is not released yet: shared skills and agents, each after the shared
+units it depends on, then skillsets. It first fetches `main` and the release tags from the
+checkout's remote, and a unit whose release already holds its current content answers "already
+released", so the command is safe to re-run after a failure or after a later copy. It exits 1 while
+any unit is not released with its current content, and names each one:
 
-Check the result: `git ls-remote --tags <v2 url> | grep -c '@'` should equal the number of migrated
-units.
+- `already released with other content`: the unit changed on `main` but kept its version. Raise the
+  version in its `nori.json` on `main`.
+- `still ships skills/X 1.0.0, now released at 1.1.0`: a skillset release holds copies of its
+  dependencies, so one released before X changed keeps the older X, even though v1 always installed
+  the latest. Raise the skillset's version on `main`, push, and run `--release` again. The tool never
+  raises a version itself.
+
+The alternative is the registrar UI's Publish action, one unit at a time, in the same order. In
+GitHub mode, UI Publish opens release-request pull requests that must each merge; `--release` uses
+the direct publish an authenticated caller gets.
+
+Check the result: `git ls-remote --tags --refs <v2 url> | grep -c '@'` should equal the number of migrated
+units after the first copy; each later release adds one.
 
 ## 5. Close the gap, flip, refuse
 
@@ -119,7 +130,8 @@ v1 uploads made after step 1 are not yet in v2. Close the gap:
 
 1. Enable the v1-upload refusal for the org (step 6) **first**, so v1 cannot change again.
 2. Re-run the dry run. It must show `0 create, 0 update`. If it does not, repeat steps 2 to 4 for the
-   delta. Each re-run commits only what changed.
+   delta. Each re-run commits only what changed. Then `--release` must exit 0, including for the
+   skillsets that depend on a unit in the delta.
 3. Flip the `skillsets-v2` PostHog flag (id 1053666) on for the org.
 
 ## 6. Refuse v1 uploads (v2 is the only source of truth)

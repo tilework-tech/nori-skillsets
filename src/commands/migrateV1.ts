@@ -32,7 +32,9 @@ import {
   type Provenance,
   type UnitFiles,
 } from "../core/migrateV1.js";
+import { parseManifest } from "../core/manifest.js";
 import { publishToRegistrar } from "../core/registrar.js";
+import { compareRelease } from "../core/release.js";
 import { isExecutable, markExecutable } from "../core/tar.js";
 import {
   V1ReadError,
@@ -40,6 +42,7 @@ import {
   resolveV1Credentials,
   type Fetcher,
 } from "../core/v1Registrar.js";
+import { fetchReleases, remoteReleaseRefs } from "./release.js";
 
 export type MigrateOptions = {
   checkout?: string;
@@ -64,7 +67,7 @@ export type MigrateResult =
       pushed?: { remote: string; branch: string } | null;
       pullRequest?: { url: string; number: number; created: boolean } | null;
       next: Array<string>;
-      released?: Array<{ unit: string; ok: boolean; detail: string }>;
+      released?: Array<Released>;
     }
   | { ok: false; code: string; message: string; usage: boolean };
 
@@ -262,8 +265,39 @@ const openPullRequest = async (
 
 const UNIT_ROOTS = ["skills", "agents", "skillsets"] as const;
 
+type Released = { unit: string; ok: boolean; detail: string };
+
+/** The shared units a checkout's unit declares, as unit paths. */
+const declaredUnits = async (root: string, unit: string): Promise<Array<string>> => {
+  const source = await fs.readFile(path.join(root, unit, "nori.json"), "utf8").catch(() => null);
+  if (source === null) return [];
+  const manifest = parseManifest(JSON.parse(source));
+  if (!manifest.ok) return [];
+  return (["skills", "agents"] as const).flatMap((kind) =>
+    Object.keys(manifest.value.dependencies?.[kind] ?? {}).map((name) => `${kind}/${name}`),
+  );
+};
+
+/** The units in the given order, except that each one follows the units it depends on. */
+const dependenciesFirst = async (
+  root: string,
+  units: ReadonlyArray<string>,
+): Promise<Array<string>> => {
+  const ordered = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = async (unit: string): Promise<void> => {
+    if (visiting.has(unit) || !units.includes(unit)) return;
+    visiting.add(unit);
+    for (const dependency of await declaredUnits(root, unit)) await visit(dependency);
+    ordered.add(unit);
+  };
+  for (const unit of units) await visit(unit);
+  return [...ordered];
+};
+
 const releaseMigrated = async (
   root: string,
+  gitEnv: NodeJS.ProcessEnv,
   git: GitRunner,
   env: NodeJS.ProcessEnv,
   fetcher: Fetcher,
@@ -277,28 +311,84 @@ const releaseMigrated = async (
       `--release publishes what main holds; check out main (now ${current || "detached"}) after the migration branch merged`,
     );
   const provenance = await readProvenance(root);
-  const units = Object.keys(provenance.units).sort(
+  const recorded = Object.keys(provenance.units).sort(
     (a, b) =>
       UNIT_ROOTS.indexOf(a.split("/")[0] as (typeof UNIT_ROOTS)[number]) -
         UNIT_ROOTS.indexOf(b.split("/")[0] as (typeof UNIT_ROOTS)[number]) || a.localeCompare(b),
   );
-  if (units.length === 0)
+  if (recorded.length === 0)
     return failure(
       "NOTHING_MIGRATED",
       `main has no ${PROVENANCE_FILE}; merge the migration branch first`,
     );
-  const released: Array<{ unit: string; ok: boolean; detail: string }> = [];
-  for (const unit of units) {
-    const result = await publishToRegistrar({ unit }, env, fetcher);
-    released.push(
-      result.ok
-        ? {
-            unit,
-            ok: true,
-            detail: `${result.created ? "released" : "already released"} ${result.tag}`,
-          }
-        : { unit, ok: false, detail: `${result.code}: ${result.message}` },
-    );
+
+  const remote = await checkoutRemote(root, gitEnv);
+  if (remote === null)
+    return failure("NO_REMOTE", `${root} has no remote to compare its releases with`);
+
+  /** Publishes a unit unless the remote already has its release, or one that cannot stand. */
+  const settle = async (unit: string): Promise<Released> => {
+    const refused = (detail: string) => ({ unit, ok: false, detail });
+    const existing = await compareRelease({
+      repository: { root, env: gitEnv },
+      ...remoteReleaseRefs(remote.name),
+      unit,
+    });
+    switch (existing.kind) {
+      case "current":
+        return { unit, ok: true, detail: `already released ${existing.tag}` };
+      case "changed":
+        return refused(
+          `${existing.tag} is already released with other content; raise the version in ${unit}/nori.json on main`,
+        );
+      case "outdated":
+        return refused(
+          `${existing.tag} still ships ${existing.dependencies
+            .map(({ unit: dependency, released, latest }) =>
+              released === null
+                ? `no ${dependency}, now released at ${latest}`
+                : latest === null
+                  ? `${dependency} ${released}, no longer a dependency`
+                  : `${dependency} ${released}, now released at ${latest}`,
+            )
+            .join("; ")}. Raise the version in ${unit}/nori.json on main to release it again`,
+        );
+      case "unresolved":
+        return refused(
+          `${existing.tag} is released, but its dependencies no longer resolve: ${existing.messages.join("; ")}`,
+        );
+      case "none": {
+        const result = await publishToRegistrar({ unit }, env, fetcher);
+        return result.ok
+          ? {
+              unit,
+              ok: true,
+              detail: `${result.created ? "released" : "already released"} ${result.tag}`,
+            }
+          : refused(`${result.code}: ${result.message}`);
+      }
+    }
+  };
+
+  const released: Array<Released> = [];
+  const isSkillset = (unit: string): boolean => unit.startsWith("skillsets/");
+  const shared = await dependenciesFirst(
+    root,
+    recorded.filter((unit) => !isSkillset(unit)),
+  );
+  // Skillsets are compared with the shared releases they copy, so those are fetched again first.
+  for (const units of [shared, recorded.filter(isSkillset)]) {
+    try {
+      await fetchReleases(git, remote.name);
+    } catch (error) {
+      return failure(
+        "FETCH_FAILED",
+        `could not fetch main and release tags from ${remote.name}: ${(error as Error).message}`,
+      );
+    }
+    for (const unit of units) {
+      released.push(await settle(unit));
+    }
   }
   return {
     ok: true,
@@ -306,11 +396,7 @@ const releaseMigrated = async (
     checkout: root,
     plan: [],
     released,
-    next: released.some((entry) => !entry.ok)
-      ? [
-          "Fix the failures above and run --release again; released units are skipped as already released.",
-        ]
-      : [],
+    next: [],
   };
 };
 
@@ -439,7 +525,7 @@ export const migrateV1 = async (
   }
   const git = gitRunner(root, gitEnv, TRANSPORTS);
 
-  if (options.release) return releaseMigrated(root, git, env, fetcher);
+  if (options.release) return releaseMigrated(root, gitEnv, git, env, fetcher);
 
   const credentials = await resolveV1Credentials({ registrar: options.v1Registrar }, env);
   if (credentials === null)

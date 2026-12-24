@@ -43,6 +43,7 @@ releaseUnit (commands/release.ts)
 
 - Clone refuses an existing destination and only cleans up a destination it created. It does not redirect configured projects.
 - Config login/logout use the existing credential store independently of agent selection. Environment credential overrides remain effective after stored logout.
+- `migrate-v1 --release` can run again after `main` has moved. A registrar then refuses every existing version, even with the same content, so each unit is first compared with its release on the remote (`compareRelease` in [release.ts](../core/release.ts)). The same content counts as released. Changed content, or a skillset release that copied older dependencies than are released now, is reported and makes the command exit 1. It never raises a version. Shared units are published after the shared units they depend on.
 - Legacy projects can be inspected and safely cleared with `unlayer --all`; source-dependent operations provide explicit migration guidance. Individual removal requires snapshots.
 - Compile refusals are per-path outcomes. They do not mean every desired path was written, and must remain visible to callers.
 - `release` outcomes for the unit's own tag with a remote (the build's result kinds are translated to user-facing codes here). Without a remote, local tags are the releases, so only the first, second and last rows apply and there is never a push hint:
