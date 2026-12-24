@@ -212,6 +212,7 @@ type PendingFile = {
   source: string;
   /** Set for a binary file, whose `source` is base64 bytes that are written as they are. */
   encoding?: "base64";
+  executable?: true;
   agents: Set<AgentName>;
   variables: Array<Partial<Record<TemplateVariable, string>>>;
 };
@@ -327,8 +328,9 @@ export const compile = (args: CompileArgs): CompileResult => {
     layer: string,
     source: string,
     target: AgentTarget,
-    encoding?: "base64",
+    options: Pick<SkillsetFile, "encoding" | "executable"> = {},
   ): void => {
+    const { encoding, executable } = options;
     const existing = pendingFiles.get(file);
     if (existing === undefined) {
       pendingFiles.set(file, {
@@ -337,6 +339,7 @@ export const compile = (args: CompileArgs): CompileResult => {
         builtin: layer === args.builtin?.name,
         source,
         ...(encoding === undefined ? {} : { encoding }),
+        ...(executable === undefined ? {} : { executable }),
         agents: new Set([target.name]),
         variables: [variablesFor(root, target, env, args.sourceDir)],
       });
@@ -367,7 +370,7 @@ export const compile = (args: CompileArgs): CompileResult => {
             layer.name,
             file.contents,
             target,
-            file.encoding,
+            file,
           );
         }
       }
@@ -435,6 +438,7 @@ export const compile = (args: CompileArgs): CompileResult => {
         path: pending.path,
         contents: pending.source,
         encoding: pending.encoding,
+        ...(pending.executable === undefined ? {} : { executable: pending.executable }),
         layer: pending.layer,
         ...(pending.builtin ? { builtin: true } : {}),
       });
@@ -451,6 +455,7 @@ export const compile = (args: CompileArgs): CompileResult => {
     files.push({
       path: pending.path,
       contents: expanded.text,
+      ...(pending.executable === undefined ? {} : { executable: pending.executable }),
       layer: pending.layer,
       ...(pending.builtin ? { builtin: true } : {}),
     });

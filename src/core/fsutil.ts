@@ -52,10 +52,14 @@ const writeTarget = async (destination: string): Promise<string> => {
 export const writeTextAtomic = (destination: string, contents: string): Promise<void> =>
   writeFileAtomic(destination, contents);
 
-/** {@link writeTextAtomic} for exact bytes as well as text. */
+/**
+ * {@link writeTextAtomic} for exact bytes as well as text. An executable file is created as Git
+ * creates one: everybody the umask lets read it may run it.
+ */
 export const writeFileAtomic = async (
   destination: string,
   contents: string | Buffer,
+  executable = false,
 ): Promise<void> => {
   const file = await writeTarget(destination);
   const tmp = path.join(
@@ -64,11 +68,11 @@ export const writeFileAtomic = async (
   );
 
   try {
-    await fs.writeFile(
-      tmp,
-      contents,
-      typeof contents === "string" ? { encoding: "utf8", flush: true } : { flush: true },
-    );
+    await fs.writeFile(tmp, contents, {
+      ...(typeof contents === "string" ? { encoding: "utf8" } : {}),
+      flush: true,
+      mode: executable ? 0o777 : 0o666,
+    });
     await fs.rename(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true });
