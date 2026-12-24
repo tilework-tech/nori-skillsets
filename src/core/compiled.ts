@@ -192,7 +192,7 @@ export const loadCompiledManifest = async (root: string): Promise<CompiledManife
   return { status: "ok", manifest: parsed.data };
 };
 
-/** Whether a manifest records or snapshots any binary file, which only version 4 can read back. */
+/** Whether a manifest records or snapshots any binary file, which needs version 4 or later to read back. */
 const carriesBinary = (manifest: CompiledManifest): boolean =>
   manifest.files.some((record) => record.binary === true) ||
   Object.values(manifest.snapshots ?? {}).some((snapshot) =>
@@ -206,7 +206,8 @@ const carriesBinary = (manifest: CompiledManifest): boolean =>
  * Replaces the manifest, and makes the state directory ignore itself.
  *
  * The declared version is decided here from what the manifest holds, not by the caller: the lowest
- * version that can read it back, so a folder without binary files stays readable by older clients.
+ * version that can read it back, so a folder without binary files or pinned layers stays readable by
+ * older clients.
  *
  * The `.gitignore` is written with an exclusive create rather than a plain write, so the user can
  * add their own lines to it and keep them. Ignoring nori-skillsets' state from inside its own directory is

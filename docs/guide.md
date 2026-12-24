@@ -72,12 +72,13 @@ absent; a checkout without remotes is read as a local repository. A remote failu
 existing selection neither duplicates it nor changes its position.
 
 `sks layer team@1.2.0` pins that exact release, including a prerelease such as `1.3.0-rc.1`.
-Ranges, `latest` and partial versions are refused. Refreshes, and adding or removing other layers,
-read a pinned layer's exact release again instead of the latest; a pinned tag that no longer exists
-fails the command and changes nothing. Naming another exact release re-pins the layer in place. To
-follow the latest release again, `unlayer` the layer and `layer` it without a version. A folder
-holding a pin records manifest version 5, which older clients refuse rather than refresh it to the
-latest release. `--local` cannot read an exact release.
+Ranges, `latest` and partial versions are refused. Refreshing, or adding another layer, reads a
+pinned layer's exact release again instead of the latest; a pinned tag that no longer exists fails
+the command and changes nothing. Naming another exact release re-pins the layer in place. To follow
+the latest release again, `unlayer` the layer and `layer` it without a version, which adds it back
+at the end of the stack. A folder holding a pin records manifest version 5, which older clients
+refuse rather than refresh it to the latest release. `--local` cannot read an exact release, so it
+fails while a layer from the same repository is pinned.
 
 The latest release is the highest stable semantic version, or the highest prerelease when no
 stable release exists. A release already contains every shared skill and agent the skillset
