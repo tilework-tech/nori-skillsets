@@ -426,7 +426,7 @@ export const prepareSources = async (
     names: string[];
     local?: boolean;
     /** The exact release to read for a skillset, by name, instead of its latest. */
-    versions?: Readonly<Record<string, string>>;
+    versions?: ReadonlyMap<string, string>;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ layers: Skillset[]; identities: SourceIdentity[] }> => {
@@ -442,7 +442,7 @@ export const prepareSources = async (
   try {
     let read: (unit: string) => Promise<Source & { version?: string; commit?: string }>;
     if (options.local) {
-      if (Object.keys(options.versions ?? {}).length > 0)
+      if ((options.versions?.size ?? 0) > 0)
         throw new Error("layer --local reads the working tree, which has no exact releases");
       if (isGitUrl(options.repository))
         throw new Error(
@@ -474,7 +474,7 @@ export const prepareSources = async (
         return store;
       };
       read = async (unit) => {
-        const exact = options.versions?.[unit.slice("skillsets/".length)];
+        const exact = options.versions?.get(unit.slice("skillsets/".length));
         const listed = (
           await gitIn(scratch, gitEnv, settings)(
             "ls-remote",

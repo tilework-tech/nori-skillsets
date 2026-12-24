@@ -43,6 +43,14 @@ const layers = async () =>
   ).map(({ name, version, pinned }) => [name, version, pinned === true]);
 
 describe("layering an exact release", () => {
+  test("an unpinned skillset named constructor follows the latest release", async () => {
+    await publish("constructor");
+    await publish("constructor", "2.0.0");
+    await select();
+    await succeed(["layer", "constructor"]);
+    expect(await layers()).toEqual([["constructor", "2.0.0", false]]);
+  });
+
   test("installs an older release once a newer one is published", async () => {
     await publish("alpha");
     await publish("alpha", "2.0.0");

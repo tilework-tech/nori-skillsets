@@ -178,8 +178,8 @@ const prepareLayers = async (
     groups.set(sourceOf(name), [...(groups.get(sourceOf(name)) ?? []), name]);
   const read = new Map<string, { layer: Skillset; identity: CompiledManifest["layers"][number] }>();
   for (const [repository, group] of groups) {
-    const versions = Object.fromEntries(
-      group.filter((name) => pins[name] !== undefined).map((name) => [name, pins[name] as string]),
+    const versions = new Map(
+      group.filter((name) => Object.hasOwn(pins, name)).map((name) => [name, pins[name] as string]),
     );
     const prepared = await prepareSources(
       { repository, names: group, local: options.local, versions },
@@ -191,7 +191,7 @@ const prepareLayers = async (
         identity: {
           ...(prepared.identities[index] as CompiledManifest["layers"][number]),
           ...(repository === project ? {} : { repository }),
-          ...(versions[name] === undefined ? {} : { pinned: true as const }),
+          ...(!versions.has(name) ? {} : { pinned: true as const }),
         },
       });
     });
