@@ -14,7 +14,7 @@ import { makeGitRepository, type GitRepository } from "../testing/gitRepository.
 import { runCli } from "../testing/runCli.js";
 import { makeTarGz } from "../testing/tarball.js";
 import { makeTmpHome, type TmpHome } from "../testing/tmpHome.js";
-import { demoLikeSnapshot, v1Skill } from "../testing/v1Fixtures.js";
+import { demoLikeSnapshot, v1Package, v1Skill, v1SkillsetManifest } from "../testing/v1Fixtures.js";
 
 const exec = promisify(execFile);
 
@@ -297,6 +297,106 @@ describe("migrate-v1 writing a branch", () => {
     );
     const again = await migrate();
     expect(again.stdout).toMatch(/^unchanged +skills\/scripted@1\.0\.0$/m);
+  });
+
+  test("commits files whose names Git would quote", async () => {
+    const names = ["templates/r\u00e9sum\u00e9.md", "\u65e5\u672c\u8a9e.md", 'say "hi".md'];
+    served.snapshot.skills.push(
+      v1Skill("intl", "1.0.0", Object.fromEntries(names.map((name) => [name, `${name}\n`]))),
+    );
+    const result = await migrate();
+    expect(result.exitCode).toBe(0);
+    const committed = (await checkout.git("ls-tree", "-r", "-z", "--name-only", "HEAD"))
+      .split("\0")
+      .filter((name) => name.startsWith("skills/intl/"));
+    expect(committed.sort()).toEqual(
+      ["SKILL.md", "nori.json", ...names].map((name) => `skills/intl/${name}`).sort(),
+    );
+    expect((await migrate()).stdout).toMatch(/Plan: 0 create, 0 update, 13 unchanged/);
+  });
+
+  test("commits a plan too long for one command-line argument, notes included", async () => {
+    const skills = Array.from({ length: 120 }, (_, i) =>
+      v1Skill(`shared-team-skill-${i}`, "1.4.0"),
+    );
+    const pins = Object.fromEntries(skills.map((skill) => [skill.name, "1.0.0"]));
+    served.snapshot = {
+      skills,
+      subagents: [],
+      skillsets: Array.from({ length: 12 }, (_, i) =>
+        v1Package("skillset", `team-${i}`, "1.0.0", {
+          "nori.json": v1SkillsetManifest(`team-${i}`, "1.0.0", {
+            dependencies: { skills: pins },
+          }),
+          "AGENTS.md": "# team\n",
+        }),
+      ),
+    };
+    const result = await migrate();
+    expect(result.stderr).not.toMatch(/E2BIG/);
+    expect(result.exitCode).toBe(0);
+    const message = await checkout.git("log", "-1", "--format=%B");
+    expect(message.split("\n")[0]).toBe("Migrate 132 units from the v1 registry");
+    expect(message.length).toBeGreaterThan(128 * 1024);
+    expect(message).toMatch(/\| `skillsets\/team-9` \| 1\.0\.0 \| create \|/);
+  });
+
+  test("a run that cannot commit leaves the checkout clean, so it can be run again", async () => {
+    await migrate();
+    const head = await checkout.git("rev-parse", "HEAD");
+    served.snapshot.skills[0] = v1Skill("webapp-testing", "2.1.2", { "extra/new.md": "new\n" });
+    served.snapshot.skills.push(v1Skill("brand-new", "1.0.0"));
+    const hook = path.join(checkout.root, ".git/hooks/pre-commit");
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(hook, "#!/bin/sh\necho commits are blocked here >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+
+    const failed = await migrate();
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr).toMatch(/commits are blocked here/);
+    expect(await checkout.git("rev-parse", "HEAD")).toBe(head);
+    expect(await checkout.git("status", "--porcelain")).toBe("");
+    expect((await migrate("--dry-run")).stdout).toMatch(/Plan: 1 create, 1 update, 11 unchanged/);
+
+    await fs.rm(hook);
+    const retried = await migrate();
+    expect(retried.exitCode).toBe(0);
+    expect(retried.stdout).toMatch(/Plan: 1 create, 1 update, 11 unchanged/);
+  });
+
+  test("a re-run after the branch merged keeps edits main has gained since", async () => {
+    await migrate();
+    await checkout.git("checkout", "--quiet", "main");
+    await checkout.git("merge", "--quiet", "--ff-only", "nori/migrate-v1");
+    await checkout.write("skills/webapp-testing/SKILL.md", "edited in v2\n");
+    await checkout.commit();
+    served.snapshot.skills[0] = v1Skill("webapp-testing", "2.1.2");
+    served.snapshot.skills.push(v1Skill("late", "1.0.0"));
+
+    const again = await migrate();
+    expect(again.exitCode).toBe(0);
+    expect(again.stdout).toMatch(/^cannot-convert skills\/webapp-testing@2\.1\.2$/m);
+    expect(again.stdout).toMatch(/edited in v2 since the last migration and v1 changed too/);
+    expect(again.stdout).toMatch(/^create +skills\/late@1\.0\.0$/m);
+    await checkout.git("checkout", "--quiet", "main");
+    await checkout.git("merge", "--quiet", "--ff-only", "nori/migrate-v1");
+    expect(await checkout.git("show", "main:skills/webapp-testing/SKILL.md")).toBe("edited in v2");
+  });
+
+  test("refuses an unmerged migration branch that main has moved past", async () => {
+    await migrate();
+    const branch = await checkout.git("rev-parse", "nori/migrate-v1");
+    await checkout.git("checkout", "--quiet", "main");
+    await checkout.write("skills/webapp-testing/SKILL.md", "written in v2\n");
+    await checkout.commit();
+    served.snapshot.skills.push(v1Skill("late", "1.0.0"));
+
+    const again = await migrate();
+    expect(again.exitCode).toBe(1);
+    expect(again.stderr).toMatch(/nori\/migrate-v1 and main have diverged/);
+    expect(await checkout.git("rev-parse", "nori/migrate-v1")).toBe(branch);
+    expect(await checkout.git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 
   test("refuses a dirty checkout and an unsafe branch", async () => {
