@@ -2,9 +2,8 @@ name: Release
 
 # Publishes the curl installer's release for a `v*` tag:
 # nori-skillsets-<version>.tgz, its .sha256, `latest` and install.sh, built by
-# scripts/package-release.sh. They go to https://cli.noriskillsets.dev (S3
-# bucket REDACTED_BUCKET behind CloudFront REDACTED_DISTRIBUTION_ID) and to a
-# GitHub release. Consumers pin the version and the
+# scripts/package-release.sh. They go to https://cli.noriskillsets.dev (an S3
+# bucket behind CloudFront) and to a GitHub release. Consumers pin the version and the
 # tarball's sha256 (nori-sessions keeps its pin in
 # broker/server/bootstrap/skillsets-v2-cli.lock.json).
 #
@@ -21,6 +20,9 @@ name: Release
 #
 # The AWS role trusts only refs/tags/v* of this repository: a manual dispatch
 # must select the tag itself under "Use workflow from".
+#
+# Required repository variables: CLI_RELEASE_ROLE_ARN (the IAM role to assume),
+# CLI_BUCKET and CLI_DISTRIBUTION (the CloudFront distribution id).
 
 on:
   push:
@@ -46,8 +48,9 @@ jobs:
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       CLI_HOST: https://cli.noriskillsets.dev
-      CLI_BUCKET: REDACTED_BUCKET
-      CLI_DISTRIBUTION: REDACTED_DISTRIBUTION_ID
+      CLI_BUCKET: ${{ vars.CLI_BUCKET }}
+      CLI_DISTRIBUTION: ${{ vars.CLI_DISTRIBUTION }}
+      CLI_RELEASE_ROLE_ARN: ${{ vars.CLI_RELEASE_ROLE_ARN }}
     steps:
       - name: Require the run to be on the tag it releases
         run: |
@@ -55,6 +58,12 @@ jobs:
             echo "::error::Run this from the tag $TAG (\"Use workflow from\" -> Tags -> $TAG), not $GITHUB_REF_NAME." >&2
             exit 1
           fi
+
+      - name: Require the release repository variables
+        run: |
+          for v in CLI_BUCKET CLI_DISTRIBUTION CLI_RELEASE_ROLE_ARN; do
+            [ -n "${!v}" ] || { echo "::error::Repository variable $v is not set." >&2; exit 1; }
+          done
 
       - uses: actions/checkout@v5
         with:
@@ -122,7 +131,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: REDACTED_ROLE_ARN
+          role-to-assume: ${{ env.CLI_RELEASE_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Publish the versioned files to cli.noriskillsets.dev
