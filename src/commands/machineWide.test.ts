@@ -108,6 +108,20 @@ describe("a stack compiled into the home folder", () => {
     expect(await exists(".cursor/rules")).toBe(false);
   });
 
+  test("gives Gemini and Antigravity one shared copy of the instructions agy reads", async () => {
+    await releaseSkillset(platform, "platform", { alpha: "alpha skill\n" });
+
+    ok(await addLayer({ root: home, name: "platform", agents: ["gemini", "antigravity"] }, env));
+
+    const gemini = await read(".gemini/GEMINI.md");
+    expect(gemini.split("platform instructions").length - 1).toBe(1);
+    expect(await exists(".gemini/config/AGENTS.md")).toBe(false);
+    expect(await copiesOf("alpha")).toEqual([
+      ".agents/skills/alpha",
+      ".gemini/config/skills/alpha",
+    ]);
+  });
+
   test("leaves a repository inside the home folder to repository locations", async () => {
     await releaseSkillset(platform, "platform", { alpha: "alpha skill\n" });
     const nested = path.join(home, "org", "workspace");
@@ -120,12 +134,29 @@ describe("a stack compiled into the home folder", () => {
     expect(await exists(".claude/CLAUDE.md")).toBe(false);
   });
 
-  test("keeps one shared copy of each skill beside Claude's own", async () => {
+  test("gives Antigravity the repository locations it discovers in a repository inside the home folder", async () => {
+    await releaseSkillset(platform, "platform", { alpha: "alpha skill\n" });
+    const nested = path.join(home, "org", "workspace");
+    await fs.mkdir(nested, { recursive: true });
+
+    ok(await addLayer({ root: nested, name: "platform", agents: ["antigravity"] }, env));
+
+    expect(await read("org/workspace/AGENTS.md")).toContain("platform instructions");
+    expect(await copiesOf("alpha")).toEqual(["org/workspace/.agents/skills/alpha"]);
+    expect(await exists(".gemini/GEMINI.md")).toBe(false);
+    expect(await exists(".gemini/config")).toBe(false);
+  });
+
+  test("keeps one shared copy of each skill beside Claude's and Antigravity's own", async () => {
     await releaseSkillset(platform, "platform", { alpha: "alpha skill\n" });
 
     ok(await addLayer({ root: home, name: "platform", agents: ALL }, env));
 
-    expect(await copiesOf("alpha")).toEqual([".agents/skills/alpha", ".claude/skills/alpha"]);
+    expect(await copiesOf("alpha")).toEqual([
+      ".agents/skills/alpha",
+      ".claude/skills/alpha",
+      ".gemini/config/skills/alpha",
+    ]);
   });
 
   test("moves a home folder compiled with repository locations to the user-level ones", async () => {

@@ -405,12 +405,12 @@ describe("config", () => {
   });
 
   test("reports a value it does not recognise without hiding the value itself", async () => {
-    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "antigravity"] }));
+    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "not-a-real-agent"] }));
 
     const result = await runCli(["config", "get", "agents"], tmp.env);
 
-    expect(stdoutLines(result)).toEqual(["claude", "antigravity"]);
-    expect(result.stderr).toContain("antigravity");
+    expect(stdoutLines(result)).toEqual(["claude", "not-a-real-agent"]);
+    expect(result.stderr).toContain("not-a-real-agent");
   });
 
   test("a rejected value offers structured suggestions under --json", async () => {

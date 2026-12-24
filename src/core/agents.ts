@@ -14,6 +14,7 @@ export const AGENT_NAMES = [
   "droid",
   "kimi",
   "pi",
+  "antigravity",
 ] as const;
 
 export type AgentName = (typeof AGENT_NAMES)[number];
@@ -84,10 +85,11 @@ const none = {
  * Claude is the one agent that does not read `AGENTS.md` — its documentation says so outright — so
  * the instruction filename is a real per-agent difference rather than a cosmetic one.
  *
- * In the home folder every agent but Claude reads the cross-vendor `~/.agents/skills`, so skills
- * land there once rather than once per agent. Subagent and command locations are filled in only
- * where the agent reads the markdown nori-skillsets writes; Gemini commands are TOML, Copilot
- * agents need an `.agent.md` suffix, and OpenCode and Kilo agents use their own frontmatter.
+ * In the home folder every agent but Claude and Antigravity reads the cross-vendor
+ * `~/.agents/skills`, so skills land there once rather than once per agent. Subagent and command
+ * locations are filled in only where the agent reads the markdown nori-skillsets writes; Gemini
+ * commands are TOML, Copilot agents need an `.agent.md` suffix, and OpenCode and Kilo agents use
+ * their own frontmatter.
  */
 const ROWS: ReadonlyArray<AgentRow> = [
   {
@@ -270,6 +272,22 @@ const ROWS: ReadonlyArray<AgentRow> = [
       instructionFile: ".pi/agent/AGENTS.md",
       skillsDir: ".agents/skills",
       commandsDir: ".pi/agent/prompts",
+    },
+  },
+  {
+    // Antigravity (`agy`) walks up to the git root reading AGENTS.md/GEMINI.md and `.agents/skills`,
+    // and ignores `.gemini/skills`. In the home folder it reads `~/.gemini/config/`, not
+    // `~/.agents/skills`. Subagents and `mcp_config.json` stay gaps until their formats are
+    // verified against agy. Source: antigravity.google/docs/customization-discovery.
+    name: "antigravity",
+    displayName: "Antigravity CLI",
+    project: { ...none, instructionFile: "AGENTS.md", skillsDir: ".agents/skills" },
+    // Home instructions share Gemini's `~/.gemini/GEMINI.md`, which agy also reads, so a home
+    // compiled for both agents gets one block per layer instead of loading every rule twice.
+    home: {
+      ...none,
+      instructionFile: ".gemini/GEMINI.md",
+      skillsDir: ".gemini/config/skills",
     },
   },
 ];

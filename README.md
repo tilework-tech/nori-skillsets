@@ -1,7 +1,7 @@
 # Nori Skillsets
 
 Keep your coding-agent skills, subagents, and instructions in one Git repository, and compile
-them into Claude Code, Codex, Cursor, and 9 other agents with one command.
+them into Claude Code, Codex, Antigtavity, Cursor, and many other agents with one command.
 
 ```sh
 curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
@@ -15,7 +15,7 @@ Requires Git and Node 20.10 or newer. `npm install -g @noriagentic/skillsets` al
 
 ```sh
 sks config set repository --value https://github.com/you/skillsets.git
-sks config set agents --value claude --value codex
+sks config set agents --value claude --value codex --value antigravity
 sks layer team
 ```
 
@@ -28,8 +28,8 @@ Already have agent configuration in a project? `sks init` captures it as a skill
 
 ## Supported agents
 
-Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, Goose, OpenCode, Kilo, Cline, Factory Droid,
-Kimi, and Pi.
+Claude Code, Codex, Cursor, Antigravity, Gemini CLI, GitHub Copilot, Goose, OpenCode,
+Kimi, Pi, and many more.
 
 ## Learn more
 

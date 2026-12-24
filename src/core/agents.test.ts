@@ -26,6 +26,7 @@ const NAMES: Record<AgentName, string> = {
   droid: "Factory Droid",
   kimi: "Kimi Code CLI",
   pi: "Pi",
+  antigravity: "Antigravity CLI",
 };
 
 const none = {
@@ -88,12 +89,13 @@ const PROJECT: Record<AgentName, Locations> = {
   droid: { ...none, instructionFile: "AGENTS.md", skillsDir: ".factory/skills" },
   kimi: { ...none, instructionFile: "AGENTS.md", skillsDir: null },
   pi: { ...none, instructionFile: "AGENTS.md", skillsDir: ".pi/skills" },
+  antigravity: { ...none, instructionFile: "AGENTS.md", skillsDir: ".agents/skills" },
 };
 
 /**
  * Where each agent reads its user-level, machine-wide configuration, relative to the home folder.
  * Most agents read the cross-vendor `~/.agents/skills`, so skills there are shared rather than
- * copied once per agent.
+ * copied once per agent. Antigravity does not read `~/.agents/skills`.
  */
 const HOME: Record<AgentName, Locations> = {
   claude: {
@@ -178,6 +180,11 @@ const HOME: Record<AgentName, Locations> = {
     skillsDir: ".agents/skills",
     commandsDir: ".pi/agent/prompts",
   },
+  antigravity: {
+    ...none,
+    instructionFile: ".gemini/GEMINI.md",
+    skillsDir: ".gemini/config/skills",
+  },
 };
 
 const DOCUMENTED: Record<AgentScope, Record<AgentName, Locations>> = {
@@ -207,18 +214,28 @@ describe("agent targets", () => {
   });
 
   test.each(["skillsDir", "subagentsDir", "commandsDir"] as const)(
-    "no two agents compile their %s into the same directory inside a repository",
+    "no two agents compile their %s into the same repository directory unless both read it",
     (slot) => {
       const used = agentTargets("project")
         .map((each) => each[slot])
-        .filter((dir): dir is string => dir !== null);
+        .filter((dir): dir is string => dir !== null)
+        .filter((dir) => !(slot === "skillsDir" && dir === ".agents/skills"));
 
       expect(new Set(used).size).toBe(used.length);
     },
   );
 
+  test("only Codex and Antigravity share the cross-vendor .agents/skills inside a repository", () => {
+    const sharers = agentTargets("project")
+      .filter((each) => each.skillsDir === ".agents/skills")
+      .map((each) => each.name)
+      .sort();
+
+    expect(sharers).toEqual(["antigravity", "codex"]);
+  });
+
   test("an unregistered name resolves to no target at all", () => {
-    expect(findAgent("antigravity")).toBeUndefined();
+    expect(findAgent("not-a-real-agent")).toBeUndefined();
   });
 });
 
@@ -240,6 +257,7 @@ describe("capability gaps", () => {
     droid: ["subagents", "commands", "mcp", "hooks", "statusline"],
     kimi: ["skills", "subagents", "commands", "mcp", "hooks", "statusline"],
     pi: ["subagents", "commands", "mcp", "hooks", "statusline"],
+    antigravity: ["subagents", "commands", "mcp", "hooks", "statusline"],
   };
 
   test.each(AGENT_NAMES)("%s reports exactly the capabilities it has nowhere to write", (name) => {

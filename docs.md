@@ -30,7 +30,7 @@ registrar / nori-skillsets release  nori-skillsets layer
 
 ### Things to Know
 
-- The home scope exists so Nori Sessions can give every harness it supports the same skillsets machine-wide: a stack compiled into `$HOME` is picked up by each agent from its own user-level folder (Claude from `~/.claude`, most others from the shared `~/.agents/skills`).
+- The home scope exists so Nori Sessions can give every harness it supports the same skillsets machine-wide: a stack compiled into `$HOME` is picked up by each agent from its own user-level folder (Claude from `~/.claude`, Antigravity from `~/.gemini/config`, most others from the shared `~/.agents/skills`).
 - Repository selection is project-local once applied, though an individual layer can be read from a different repository with `layer --repository`; changing a global default cannot redirect an existing project.
 - A Git URL repository is enough to apply releases; editing, `layer --local`, and `init` require a checkout.
 - Source preparation failures precede output writes. The output writer reports per-path refusals and handbacks; it is not a project-wide transaction.

@@ -294,17 +294,17 @@ describe("listing", () => {
 
 describe("a file written by a version that knows more than this one", () => {
   test("still answers, rather than refusing over a value it cannot place", async () => {
-    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "antigravity"] }));
+    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "not-a-real-agent"] }));
 
-    expect(await agentsValue()).toEqual(["claude", "antigravity"]);
+    expect(await agentsValue()).toEqual(["claude", "not-a-real-agent"]);
   });
 
   test("says out loud which value it did not recognise", async () => {
-    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "antigravity"] }));
+    await seedConfigFile(tmp, JSON.stringify({ agents: ["claude", "not-a-real-agent"] }));
 
     const result = await configGet("agents", tmp.env);
 
-    expect(result.ok && result.problems.join(" ")).toContain("antigravity");
+    expect(result.ok && result.problems.join(" ")).toContain("not-a-real-agent");
   });
 
   test.each([
@@ -326,11 +326,14 @@ describe("a file written by a version that knows more than this one", () => {
   });
 
   test("keeps an unrecognised value it was not asked to touch", async () => {
-    const file = await seedConfigFile(tmp, JSON.stringify({ agents: ["antigravity"] }));
+    const file = await seedConfigFile(tmp, JSON.stringify({ agents: ["not-a-real-agent"] }));
 
     await configAdd({ key: "agents", value: "codex" }, tmp.env);
 
-    expect(JSON.parse(await fs.readFile(file, "utf8")).agents).toEqual(["antigravity", "codex"]);
+    expect(JSON.parse(await fs.readFile(file, "utf8")).agents).toEqual([
+      "not-a-real-agent",
+      "codex",
+    ]);
   });
 });
 

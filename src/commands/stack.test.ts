@@ -302,7 +302,7 @@ describe("a setting naming an agent this version does not know", () => {
     await fs.writeFile(
       configPath(tmp.env),
       JSON.stringify({
-        agents: ["claude", "antigravity"],
+        agents: ["claude", "not-a-real-agent"],
         repository: [tmp.env.NORI_TEST_REPOSITORY],
       }),
       "utf8",
@@ -313,7 +313,7 @@ describe("a setting naming an agent this version does not know", () => {
     );
 
     expect(await exists(".claude/skills/alpha/SKILL.md")).toBe(true);
-    expect(result.notes.join("\n")).toContain("antigravity");
+    expect(result.notes.join("\n")).toContain("not-a-real-agent");
   });
 });
 
@@ -359,7 +359,11 @@ describe("a target name this version does not know, asked for explicitly", () =>
     // A setting written by a newer nori-skillsets. Compiling for the empty remainder would delete rather
     // than degrade, so it is refused — where a setting with one known target left is not.
     await seed("alpha");
-    await fs.writeFile(configPath(tmp.env), JSON.stringify({ agents: ["antigravity"] }), "utf8");
+    await fs.writeFile(
+      configPath(tmp.env),
+      JSON.stringify({ agents: ["not-a-real-agent"] }),
+      "utf8",
+    );
 
     const result = await applyTestStack(
       { local: true, root: project.root, names: ["alpha"] },
