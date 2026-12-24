@@ -43,7 +43,7 @@ Relative checkout paths are resolved from the command's working directory.
 | `clone [source] [destination]`      | Clone a whole backing repository; optionally discover a registrar repository.        |
 | `release <unit>`                    | Tag a unit's release from the remote's `main` in the checkout; push it with Git.     |
 | `migrate-v1`                        | Copy an org's v1 registry (latest versions) into its v2 repository on a branch.      |
-| `layer [name]`                      | Add a skillset or refresh every selected layer in order.                             |
+| `layer [name[@version]]`            | Add a skillset, pin an exact release, or refresh every selected layer in order.      |
 | `unlayer <name>` or `unlayer --all` | Remove selections using saved sources and ownership.                                 |
 | `init [name]`                       | Capture existing project agent configuration into the checkout and apply it locally. |
 | `status`                            | Inspect applied sources, ownership, and drift offline.                               |
@@ -70,6 +70,14 @@ directly. A checkout is read through its `origin` remote, or its first remote if
 absent; a checkout without remotes is read as a local repository. A remote failure is an error.
 `layer` never fetches into, checks out, merges, stashes, or resets the editable checkout. Adding an
 existing selection neither duplicates it nor changes its position.
+
+`sks layer team@1.2.0` pins that exact release, including a prerelease such as `1.3.0-rc.1`.
+Ranges, `latest` and partial versions are refused. Refreshes, and adding or removing other layers,
+read a pinned layer's exact release again instead of the latest; a pinned tag that no longer exists
+fails the command and changes nothing. Naming another exact release re-pins the layer in place. To
+follow the latest release again, `unlayer` the layer and `layer` it without a version. A folder
+holding a pin records manifest version 5, which older clients refuse rather than refresh it to the
+latest release. `--local` cannot read an exact release.
 
 The latest release is the highest stable semantic version, or the highest prerelease when no
 stable release exists. A release already contains every shared skill and agent the skillset

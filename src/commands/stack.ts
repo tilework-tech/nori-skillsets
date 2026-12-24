@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import semver from "semver";
+
 import { AGENT_NAMES, type AgentName } from "../core/agents.js";
 import { compile, describeReport } from "../core/compile.js";
 import {
@@ -27,7 +29,8 @@ export type StackFailureCode =
   | "NO_AGENTS"
   | "INVALID_AGENT"
   | "STRICT_CONFLICT"
-  | "COMPILE_INVALID";
+  | "COMPILE_INVALID"
+  | "INVALID_VERSION";
 
 export type StackSuccess = {
   ok: true;
@@ -69,6 +72,11 @@ export type StackOptions = {
   strict?: boolean;
   /** Claim a wanted path already holding the wanted bytes, rather than refusing it. `init` only. */
   adopt?: boolean;
+  /**
+   * Exact releases to pin, by layer name. A pinned layer is recorded as such, and later refreshes
+   * read that release again instead of the latest.
+   */
+  pins?: Readonly<Record<string, string>>;
 };
 
 const isAgentName = (name: string): name is AgentName =>
@@ -155,6 +163,12 @@ const prepareLayers = async (
   env: NodeJS.ProcessEnv,
 ): Promise<{ repository: string; layers: Skillset[]; identities: CompiledManifest["layers"] }> => {
   const recorded = new Map((previous?.layers ?? []).map((layer) => [layer.name, layer.repository]));
+  const pins: Record<string, string> = Object.fromEntries(
+    (previous?.layers ?? [])
+      .filter((layer) => layer.pinned === true)
+      .map((layer) => [layer.name, layer.version]),
+  );
+  Object.assign(pins, options.pins);
   const project =
     previous?.repository ?? options.repository ?? (await resolveRepository(previous, env));
   const sourceOf = (name: string): string =>
@@ -164,13 +178,20 @@ const prepareLayers = async (
     groups.set(sourceOf(name), [...(groups.get(sourceOf(name)) ?? []), name]);
   const read = new Map<string, { layer: Skillset; identity: CompiledManifest["layers"][number] }>();
   for (const [repository, group] of groups) {
-    const prepared = await prepareSources({ repository, names: group, local: options.local }, env);
+    const versions = Object.fromEntries(
+      group.filter((name) => pins[name] !== undefined).map((name) => [name, pins[name] as string]),
+    );
+    const prepared = await prepareSources(
+      { repository, names: group, local: options.local, versions },
+      env,
+    );
     group.forEach((name, index) => {
       read.set(name, {
         layer: prepared.layers[index] as Skillset,
         identity: {
           ...(prepared.identities[index] as CompiledManifest["layers"][number]),
           ...(repository === project ? {} : { repository }),
+          ...(versions[name] === undefined ? {} : { pinned: true as const }),
         },
       });
     });
@@ -314,20 +335,40 @@ export const addLayer = async (
   }
   const manifest = previous.status === "ok" ? previous.manifest : undefined;
 
+  // `name@version` selects that exact release. Only an exact version is accepted: a range or a
+  // channel would be a different release on a different day, which is what a pin exists to stop.
+  const at = options.name?.lastIndexOf("@") ?? -1;
+  const name = at < 0 ? options.name : options.name?.slice(0, at);
+  const version = at < 0 ? undefined : options.name?.slice(at + 1);
+  if (version !== undefined && semver.valid(version) !== version)
+    return failure(
+      "INVALID_VERSION",
+      `${JSON.stringify(version)} is not an exact release version like 1.2.0 or 1.3.0-rc.1`,
+      [],
+      true,
+    );
   const current = (manifest?.layers ?? []).map((layer) => layer.name);
   // Adding one already in the stack changes nothing rather than moving it: check-then-act is a
-  // race, and an agent that reruns a command should converge rather than reorder.
-  const names =
-    options.name === undefined || current.includes(options.name)
-      ? current
-      : [...current, options.name];
+  // race, and an agent that reruns a command should converge rather than reorder. Naming an
+  // exact release re-pins it in place.
+  const names = name === undefined || current.includes(name) ? current : [...current, name];
   if (names.length === 0)
     return failure(
       "NO_STACK",
       "No selected layers. Run layer <name> to select a published skillset.",
     );
 
-  return applyStack(options, names, manifest, env);
+  return applyStack(
+    {
+      ...options,
+      ...(name === undefined || version === undefined
+        ? {}
+        : { pins: { ...options.pins, [name]: version } }),
+    },
+    names,
+    manifest,
+    env,
+  );
 };
 
 /** Takes one skillset back off, deleting what only it contributed. */

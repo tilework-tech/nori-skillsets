@@ -16,7 +16,7 @@ import { compiledManifestPath, compiledStateDir, staysInsideProject } from "./pa
  * version outright, read an older one, and ignore unknown fields within a supported version. npm
  * bumped `lockfileVersion` to 4 specifically so older clients would abort rather than guess.
  */
-export const COMPILED_MANIFEST_VERSION = 4;
+export const COMPILED_MANIFEST_VERSION = 5;
 
 /**
  * The version written when a manifest holds no binary file, which version 3 clients can still
@@ -25,6 +25,13 @@ export const COMPILED_MANIFEST_VERSION = 4;
  * holding any declares version 4 and older clients refuse it as too new.
  */
 export const TEXT_MANIFEST_VERSION = 3;
+
+/**
+ * The version written when a manifest holds binary files but no pinned layer. Version 5 added
+ * pinned layers: a version 4 client refreshing one would read its latest release and drop the pin,
+ * so a manifest holding one declares version 5 and older clients refuse it as too new.
+ */
+export const BINARY_MANIFEST_VERSION = 4;
 
 const layerSchema = z.strictObject({
   name: z.string().min(1),
@@ -37,6 +44,8 @@ const layerSchema = z.strictObject({
    * it, so a client that cannot read it refuses the manifest as too new instead of as damaged.
    */
   repository: z.string().min(1).optional(),
+  /** Selected as `name@version`: refreshes read that exact release instead of the latest. */
+  pinned: z.literal(true).optional(),
 });
 
 /**
@@ -229,6 +238,10 @@ export const saveCompiledManifest = async (
 
   await writeJsonAtomic(compiledManifestPath(root), {
     ...manifest,
-    manifestVersion: carriesBinary(manifest) ? COMPILED_MANIFEST_VERSION : TEXT_MANIFEST_VERSION,
+    manifestVersion: manifest.layers.some((layer) => layer.pinned === true)
+      ? COMPILED_MANIFEST_VERSION
+      : carriesBinary(manifest)
+        ? BINARY_MANIFEST_VERSION
+        : TEXT_MANIFEST_VERSION,
   });
 };

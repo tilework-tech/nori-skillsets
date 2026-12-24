@@ -629,7 +629,10 @@ const addStackCommands = (program: Command, io: Io, collect: (outcome: Outcome) 
       .addHelpText("after", STACK_SOURCE);
 
   stackCommand("layer", "Add a skillset on top of this folder's stack and recompile")
-    .argument("[name]", "skillset to add; omit to refresh all selected layers")
+    .argument(
+      "[name]",
+      "skillset to add, or name@version to pin that exact release; omit to refresh all selected layers",
+    )
     .option("--local", "preview working-tree sources without fetching")
     .option(
       "--repository <git-url-or-checkout>",
