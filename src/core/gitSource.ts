@@ -437,7 +437,13 @@ const readRelease = async (
  * shallow fetch of that tag, or with `local` the working tree of a checkout.
  */
 export const prepareSources = async (
-  options: { repository: string; names: string[]; local?: boolean },
+  options: {
+    repository: string;
+    names: string[];
+    local?: boolean;
+    /** The exact release to read for a skillset, by name, instead of its latest. */
+    versions?: ReadonlyMap<string, string>;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ layers: Skillset[]; identities: SourceIdentity[] }> => {
   for (const name of options.names) {
@@ -452,6 +458,8 @@ export const prepareSources = async (
   try {
     let read: (unit: string) => Promise<Source & { version?: string; commit?: string }>;
     if (options.local) {
+      if ((options.versions?.size ?? 0) > 0)
+        throw new Error("layer --local reads the working tree, which has no exact releases");
       if (isGitUrl(options.repository))
         throw new Error(
           "layer --local reads the working tree of a checkout; set repository to a checkout path",
@@ -482,6 +490,7 @@ export const prepareSources = async (
         return store;
       };
       read = async (unit) => {
+        const exact = options.versions?.get(unit.slice("skillsets/".length));
         const listed = (
           await gitIn(scratch, gitEnv, settings)(
             "ls-remote",
@@ -489,19 +498,20 @@ export const prepareSources = async (
             "--refs",
             "--",
             remote,
-            `refs/tags/${unit}@*`,
+            exact === undefined ? `refs/tags/${unit}@*` : `refs/tags/${unit}@${exact}`,
           )
         )
           .split("\n")
           .filter(Boolean)
           .map((line) => line.split("\t"));
         const prefix = `refs/tags/${unit}@`;
-        const version = latestVersion(
-          listed
-            .map(([, ref]) => ref ?? "")
-            .filter((ref) => ref.startsWith(prefix))
-            .map((ref) => ref.slice(prefix.length)),
-        );
+        const published = listed
+          .map(([, ref]) => ref ?? "")
+          .filter((ref) => ref.startsWith(prefix))
+          .map((ref) => ref.slice(prefix.length));
+        if (exact !== undefined && !published.includes(exact))
+          throw new Error(`No published release ${unit}@${exact}`);
+        const version = exact ?? latestVersion(published);
         if (version === undefined)
           throw new Error(`No published release tags for ${unit}; publish it or use layer --local`);
         const tag = `${unit}@${version}`;

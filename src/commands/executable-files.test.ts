@@ -183,6 +183,56 @@ describe("files a release's Git tree marks executable", () => {
   });
 });
 
+describe("a layer pinned to an exact release", () => {
+  test("keeps that release's executable bits when a later release changes them", async () => {
+    await releaseAlpha("1.0.0");
+    await releaseAlpha("1.1.0", { executable: false });
+    await select();
+
+    await succeed(["layer", "alpha@1.0.0", "--agent", "claude"]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(true);
+    expect(await isExecutable(`${INSTALLED}/helper`)).toBe(true);
+    expect(await isExecutable(`${INSTALLED}/plain.sh`)).toBe(false);
+
+    expect((await succeed(["layer"])).written).toEqual([]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(true);
+  });
+
+  test("follows the bits of the release it is moved to, and of the latest once unpinned", async () => {
+    await releaseAlpha("1.0.0", { executable: false });
+    await releaseAlpha("1.1.0");
+    await releaseAlpha("1.2.0", { executable: false });
+    await select();
+    await succeed(["layer", "alpha@1.0.0", "--agent", "claude"]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(false);
+
+    await succeed(["layer", "alpha@1.1.0"]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(true);
+
+    await succeed(["unlayer", "alpha"]);
+    await succeed(["layer", "alpha", "--agent", "claude"]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(false);
+  });
+
+  test("keeps both its release and its executable bits when another layer is removed offline", async () => {
+    await releaseAlpha("1.0.0");
+    await releaseAlpha("1.1.0", { executable: false });
+    await releaseGitUnit(repo, "skillsets/beta");
+    await select();
+    await succeed(["layer", "alpha@1.0.0", "--agent", "claude"]);
+    await succeed(["layer", "beta"]);
+    await fs.rename(repo.root, `${repo.root}-offline`);
+    await fs.rm(at(INSTALLED), { recursive: true });
+
+    await succeed(["unlayer", "beta"]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(true);
+
+    await fs.rename(`${repo.root}-offline`, repo.root);
+    expect((await succeed(["layer"])).written).toEqual([]);
+    expect(await isExecutable(`${INSTALLED}/run.sh`)).toBe(true);
+  });
+});
+
 test("a file somebody made executable themselves stays so across a refresh", async () => {
   await releaseAlpha();
   await select();
