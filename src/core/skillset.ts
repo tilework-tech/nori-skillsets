@@ -30,7 +30,8 @@ import { skillsetDir, skillsetsDir } from "./paths.js";
 import { nearestMatches } from "./suggest.js";
 import { readTextTree, type TextFile } from "./textTree.js";
 
-export type SkillsetFile = TextFile;
+/** `executable` is set only for a skill's file that Git records as executable, never inferred. */
+export type SkillsetFile = TextFile & { executable?: true };
 
 /** A skill or subagent, with everything it ships and the version it can prove. */
 export type SkillsetUnit = {

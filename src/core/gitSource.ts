@@ -17,7 +17,8 @@ export type SourceIdentity = {
   mode: "local" | "published";
 };
 type Files = Map<string, Buffer>;
-type Source = { files: Files; problems: string[] };
+/** `executables` holds the paths in `files` that Git records as executable (mode 100755). */
+type Source = { files: Files; executables: Set<string>; problems: string[] };
 
 /** Where a shared unit's folder lives, and where a skillset carries its copy. */
 const SHARED_DIRS = ["skills", "agents"] as const;
@@ -291,9 +292,14 @@ export const TRANSPORTS = [
 
 /**
  * Reads a working-tree folder. A symlink on the way to it is refused; one inside it is skipped with
- * a problem, never followed.
+ * a problem, never followed. Whether a file is executable comes from the index, not the disk, so an
+ * untracked file never is and a filesystem without modes changes nothing.
  */
-const readWorkingTree = async (root: string, unit: string): Promise<Source | null> => {
+const readWorkingTree = async (
+  root: string,
+  unit: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Source | null> => {
   const files: Files = new Map();
   const problems: string[] = [];
   let current = root;
@@ -319,7 +325,13 @@ const readWorkingTree = async (root: string, unit: string): Promise<Source | nul
     }
   };
   await walk(current, "");
-  return { files, problems };
+  const executables = new Set<string>();
+  const staged = await gitIn(root, env)("ls-files", "--stage", "-z", "--", `${unit}/`);
+  for (const record of staged.split("\0")) {
+    const relative = record.slice(record.indexOf("\t") + unit.length + 2);
+    if (record.startsWith("100755 ") && files.has(relative)) executables.add(relative);
+  }
+  return { files, executables, problems };
 };
 
 /**
@@ -327,11 +339,12 @@ const readWorkingTree = async (root: string, unit: string): Promise<Source | nul
  * a copy of every shared unit in its dependency closure. A shared unit with the same name as one
  * of the skillset's own is left out, and its dependencies are still copied.
  */
-const readLocal = async (root: string, unit: string): Promise<Source> => {
-  const own = await readWorkingTree(root, unit);
+const readLocal = async (root: string, unit: string, env: NodeJS.ProcessEnv): Promise<Source> => {
+  const own = await readWorkingTree(root, unit, env);
   if (own === null) throw new Error(`${unit} is not in ${root}`);
   const manifest = manifestOf(unit, own.files);
   const files = new Map(own.files);
+  const executables = new Set(own.executables);
   const problems = [...own.problems];
   const members = new Set(unitFolders(own.files).map(({ dir, name }) => `${dir}/${name}`));
   const queue: Array<Manifest> = [manifest];
@@ -343,7 +356,7 @@ const readLocal = async (root: string, unit: string): Promise<Source> => {
         if (visited.has(shared)) continue;
         visited.add(shared);
         unitParts(shared);
-        const source = await readWorkingTree(root, shared);
+        const source = await readWorkingTree(root, shared, env);
         if (source === null) throw new Error(`Dependency ${shared} is not in ${root}`);
         queue.push(manifestOf(shared, source.files));
         problems.push(...source.problems);
@@ -352,10 +365,11 @@ const readLocal = async (root: string, unit: string): Promise<Source> => {
           continue;
         }
         for (const [relative, bytes] of source.files) files.set(`${shared}/${relative}`, bytes);
+        for (const relative of source.executables) executables.add(`${shared}/${relative}`);
       }
     }
   }
-  return { files, problems };
+  return { files, executables, problems };
 };
 
 /** The latest release among exact versions: the highest stable, else the highest prerelease. */
@@ -379,6 +393,7 @@ const readRelease = async (
   const commit = await git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
   const listed = await git("ls-tree", "-r", "-z", commit);
   const blobs: Array<{ relative: string; sha: string }> = [];
+  const executables = new Set<string>();
   const problems: string[] = [];
   for (const record of listed.split("\0").filter(Boolean)) {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(record);
@@ -402,6 +417,7 @@ const readRelease = async (
       continue;
     }
     blobs.push({ relative, sha });
+    if (mode === "100755") executables.add(relative);
   }
   const contents = await readBlobs(
     store,
@@ -413,7 +429,7 @@ const readRelease = async (
     const bytes = contents[index];
     if (bytes !== undefined) files.set(blob.relative, bytes);
   });
-  return { files, problems, commit };
+  return { files, executables, problems, commit };
 };
 
 /**
@@ -441,7 +457,7 @@ export const prepareSources = async (
           "layer --local reads the working tree of a checkout; set repository to a checkout path",
         );
       const root = await checkoutRoot(options.repository, gitEnv);
-      read = (unit) => readLocal(root, unit);
+      read = (unit) => readLocal(root, unit, gitEnv);
     } else {
       const { url: remote, config } = await remoteOf(options.repository, gitEnv);
       const settings = [
@@ -521,6 +537,10 @@ export const prepareSources = async (
         ? options.repository
         : path.join(path.resolve(options.repository), unit);
       layer.problems.push(...source.problems);
+      for (const skill of layer.skills)
+        for (const file of skill.files)
+          if (source.executables.has(`skills/${skill.name}/${file.relative}`))
+            file.executable = true;
       layers.push(layer);
       identities.push({
         name,

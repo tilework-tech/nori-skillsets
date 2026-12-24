@@ -9,6 +9,10 @@ version only** (no history). What does not move: the central tier (`sessions-pla
 `public/*`), which every org reads from the central library. After cutover, v2 is the org's only
 source of truth and v1 uploads for that org are refused.
 
+Scripts that are executable in v1 stay executable in Git. CLI 0.3.0 and earlier install them without
+the bit, so an org whose skills run a script directly (`./run.sh`) needs a later CLI on its machines
+before cutover. A machine that already has them is repaired by its next `layer` refresh.
+
 The tool is `nori-skillsets migrate-v1` ([source](src/commands/migrateV1.ts),
 [conversion rules](src/core/migrateV1.ts)). It only reads v1, and it never writes or pushes `main`.
 
