@@ -1,0 +1,6 @@
+.worktrees/
+node_modules
+dist/
+.claude/
+.codex/
+AGENTS.md

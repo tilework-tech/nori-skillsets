@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  # Lint, test and build. The matrix tracks what the *dev toolchain* supports: vite requires
+  # ^20.19.0 || >=22.12.0, which is a higher floor than the published package's own.
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20.19", "22"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # `npm ci` triggers the `prepare` script, which builds; `--ignore-scripts` keeps install
+      # and build as separate, separately-attributable steps.
+      - run: npm ci --ignore-scripts
+
+      - run: npm run lint
+
+      - run: npm test
+
+      - run: npm run build
+
+      - name: Check the published tarball carries no tests
+        run: |
+          leaked=$(npm pack --dry-run --json | grep -E '"path": "dist/(testing|.*\.test\.)' || true)
+          if [ -n "$leaked" ]; then
+            echo "Test files would be published:"
+            echo "$leaked"
+            exit 1
+          fi
+
+      # `tsc` copies no markdown into `dist/`, and a nested ignore file under a directory listed in
+      # `files` silently overrides it — so the only honest check is against the packed result. Every
+      # compile reads this asset; an install without it degrades in every folder on the machine.
+      - name: Check the published tarball carries the bundled meta-skill
+        run: |
+          npm pack --dry-run --json > /tmp/pack.json
+          node -e '
+            const packed = require("/tmp/pack.json")[0].files.map((f) => f.path);
+            const wanted = "assets/meta-skill/SKILL.md";
+            if (!packed.includes(wanted)) {
+              console.error(`${wanted} would not be published. Packed assets: ` +
+                JSON.stringify(packed.filter((p) => p.startsWith("assets/"))));
+              process.exit(1);
+            }
+          '
+
+  # The dev toolchain cannot run on the engines floor, so the floor is verified against the
+  # artifact instead — which is the only thing `engines` actually constrains. Node 20.10 is where
+  # fs.writeFile's `flush` option stops being silently ignored, which the atomic write depends on.
+  engines-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .github/engines-floor
+
+      - name: Verify the declared floor matches package.json engines
+        run: |
+          declared=$(node -p "require('./package.json').engines.node.replace(/^>=/, '')")
+          pinned=$(tr -d ' \n' < .github/engines-floor)
+          if [ "$declared" != "$pinned" ]; then
+            echo "engines is '$declared' but .github/engines-floor pins '$pinned'; keep them in step."
+            exit 1
+          fi
+
+      - name: Run the built CLI on the oldest supported Node
+        run: |
+          set -e
+          export NORI_HOME="$(mktemp -d)"
+          node --version
+          node dist/cli/bin.js --version
+          smoke_repo="$(mktemp -d)"
+          smoke_project="$(mktemp -d)"
+          git -C "$smoke_repo" init -b main
+          git -C "$smoke_repo" config user.name "CI"
+          git -C "$smoke_repo" config user.email "ci@example.invalid"
+          mkdir -p "$smoke_repo/skillsets/smoke-unit"
+          echo '{"name":"smoke-unit","version":"1.0.0","type":"skillset"}' > "$smoke_repo/skillsets/smoke-unit/nori.json"
+          echo 'Smoke instructions' > "$smoke_repo/skillsets/smoke-unit/AGENTS.md"
+          git -C "$smoke_repo" add skillsets
+          git -C "$smoke_repo" -c commit.gpgsign=false commit -m 'Smoke release'
+          # A release is a tag on a commit that holds only the released folder.
+          unit_tree=$(git -C "$smoke_repo" rev-parse HEAD:skillsets/smoke-unit)
+          named_tree=$(printf '040000 tree %s\tsmoke-unit\n' "$unit_tree" | git -C "$smoke_repo" mktree)
+          root_tree=$(printf '040000 tree %s\tskillsets\n' "$named_tree" | git -C "$smoke_repo" mktree)
+          release=$(git -C "$smoke_repo" commit-tree "$root_tree" -p HEAD -m 'Release skillsets/smoke-unit 1.0.0')
+          git -C "$smoke_repo" tag -a -m 'skillsets/smoke-unit@1.0.0' skillsets/smoke-unit@1.0.0 "$release"
+          node dist/cli/bin.js config set repository --value "file://$smoke_repo"
+          node dist/cli/bin.js layer smoke-unit --project "$smoke_project"
+          node dist/cli/bin.js status --project "$smoke_project" --json > /tmp/status.json
+          grep -q '"name":"smoke-unit"' /tmp/status.json
+          grep -q 'Smoke instructions' "$smoke_project/CLAUDE.md"
+          test -f "$smoke_project/.nori/manifest.json"
+          node dist/cli/bin.js unlayer --all --project "$smoke_project"
+          test ! -e "$smoke_project/CLAUDE.md"

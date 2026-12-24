@@ -1,0 +1,68 @@
+{
+  "name": "nori-skillsets",
+  "version": "0.40.0",
+  "description": "Local skillset management and cross-agent compilation",
+  "type": "module",
+  "bin": {
+    "nori-skillsets": "./dist/cli/bin.js",
+    "nori-skillset": "./dist/cli/bin.js",
+    "sks": "./dist/cli/bin.js"
+  },
+  "files": [
+    "dist",
+    "assets"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "codex",
+    "cursor",
+    "skills",
+    "skillsets",
+    "agent",
+    "context engineering"
+  ],
+  "homepage": "https://github.com/tilework-tech/nori-skillsets-v2/tree/main",
+  "bugs": {
+    "url": "https://github.com/tilework-tech/nori-skillsets-v2/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tilework-tech/nori-skillsets-v2"
+  },
+  "author": "Tilework <contact@tilework.tech>",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "scripts": {
+    "prepare": "npm run build",
+    "build": "tsc --project tsconfig.build.json",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest --watch",
+    "lint": "npm run lint:types && npm run lint:eslint && npm run lint:prettier",
+    "lint:types": "tsc --noEmit",
+    "lint:eslint": "eslint . --max-warnings=0",
+    "lint:prettier": "prettier . --check",
+    "format": "prettier . --write && eslint . --fix"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.7.0",
+    "commander": "^14.0.3",
+    "firebase": "^12.18.0",
+    "open": "^11.0.2",
+    "semver": "^7.8.5",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.19.7",
+    "@types/semver": "^7.8.0",
+    "eslint": "^10.8.1",
+    "prettier": "^3.9.6",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.67.0",
+    "vitest": "^4.1.10"
+  }
+}
