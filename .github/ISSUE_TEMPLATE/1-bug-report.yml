@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in sks doesn't work the way it should
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Remove anything private first: names, email addresses, tokens, repository URLs, and skill content from your own projects. A small sample skillset is best. See [CONTRIBUTING.md](https://github.com/tilework-tech/nori-skillsets/blob/main/CONTRIBUTING.md#report-a-bug).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `sks --version`
+      placeholder: "0.40.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS, architecture, and how you installed (curl or npm)
+      placeholder: macOS 15, Apple silicon, curl
+    validations:
+      required: true
+  - type: input
+    id: agents
+    attributes:
+      label: Agents
+      description: Which agents you compile for
+      placeholder: claude-code, codex
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered, starting from an empty folder
+      placeholder: |
+        1. mkdir /tmp/sample && cd /tmp/sample
+        2. sks ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: The full command output, or a screenshot
