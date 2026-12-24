@@ -1,7 +1,7 @@
 # Nori Skillsets
 
 Keep your coding-agent skills, subagents, and instructions in one Git repository, and compile
-them into Claude Code, Codex, Antigtavity, Cursor, and many other agents with one command.
+them into Claude Code, Codex, Antigravity, Cursor, and many other agents with one command.
 
 ```sh
 curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
