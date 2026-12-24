@@ -17,7 +17,7 @@ commands into `~/.local/bin` (or `$XDG_BIN_HOME`), printing the `PATH` line to a
 directory is not on it. Rerun it to upgrade. Old versions are kept because clones made by
 `sks clone --registrar` call the credential helper of the version that made them. Override with
 `NORI_SKILLSETS_VERSION`, `NORI_SKILLSETS_INSTALL_DIR`, `NORI_SKILLSETS_BIN_DIR`, or
-`NORI_SKILLSETS_BASE_URL`. `npm install -g nori-skillsets` also works.
+`NORI_SKILLSETS_BASE_URL`. `npm install -g @noriagentic/skillsets` also works.
 
 ```sh
 sks config set repository --value https://git.example.com/org/skillsets.git

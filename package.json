@@ -22,13 +22,13 @@
     "agent",
     "context engineering"
   ],
-  "homepage": "https://github.com/tilework-tech/nori-skillsets-v2/tree/main",
+  "homepage": "https://github.com/tilework-tech/nori-skillsets/tree/main",
   "bugs": {
-    "url": "https://github.com/tilework-tech/nori-skillsets-v2/issues"
+    "url": "https://github.com/tilework-tech/nori-skillsets/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/tilework-tech/nori-skillsets-v2"
+    "url": "https://github.com/tilework-tech/nori-skillsets"
   },
   "author": "Tilework <contact@tilework.tech>",
   "license": "Apache-2.0",
