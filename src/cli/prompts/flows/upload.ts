@@ -726,13 +726,22 @@ export const uploadFlow = async (args: {
 
   // Determine version and upload with a single spinner
   const uploadSpinner = spinner();
+  const runUpload: UploadFlowCallbacks["onUpload"] = async (uploadArgs) => {
+    try {
+      return await callbacks.onUpload(uploadArgs);
+    } catch (err) {
+      // An active spinner prints "Canceled" when the process exits with code 1
+      uploadSpinner.stop("Upload failed");
+      throw err;
+    }
+  };
   uploadSpinner.start("Preparing upload...");
 
   await callbacks.onDetermineVersion();
 
   uploadSpinner.message("Uploading...");
 
-  let result = await callbacks.onUpload({
+  let result = await runUpload({
     inlineSkillIds,
     inlineSubagentIds,
   });
@@ -774,7 +783,7 @@ export const uploadFlow = async (args: {
       );
 
       lastSkillResolutionStrategy = autoStrategy;
-      result = await callbacks.onUpload({
+      result = await runUpload({
         resolutionStrategy: autoStrategy,
         inlineSkillIds,
         inlineSubagentIds,
@@ -884,7 +893,7 @@ export const uploadFlow = async (args: {
       // Retry upload with resolution strategy
       lastSkillResolutionStrategy = combinedStrategy;
       uploadSpinner.start("Uploading with resolutions...");
-      result = await callbacks.onUpload({
+      result = await runUpload({
         resolutionStrategy: combinedStrategy,
         inlineSkillIds,
         inlineSubagentIds,
@@ -934,7 +943,7 @@ export const uploadFlow = async (args: {
       uploadSpinner.message(
         `Auto-resolving ${Object.keys(autoResolved).length} subagent(s)...`,
       );
-      result = await callbacks.onUpload({
+      result = await runUpload({
         resolutionStrategy: lastSkillResolutionStrategy,
         subagentResolutionStrategy: autoResolved,
         inlineSkillIds,
@@ -1077,7 +1086,7 @@ export const uploadFlow = async (args: {
         ...subagentStrategy,
       };
       uploadSpinner.start("Uploading with subagent resolutions...");
-      result = await callbacks.onUpload({
+      result = await runUpload({
         resolutionStrategy: lastSkillResolutionStrategy,
         subagentResolutionStrategy: combinedSubagentStrategy,
         inlineSkillIds,

@@ -230,7 +230,14 @@ const runUpload = async (args: {
   const { skillDisplayName, version, callbacks, spin } = args;
 
   spin.start(`Uploading "${skillDisplayName}@${version}"...`);
-  const result = await callbacks.onUpload({ version });
+  let result: SkillUploadActionResult;
+  try {
+    result = await callbacks.onUpload({ version });
+  } catch (err) {
+    // An active spinner prints "Canceled" when the process exits with code 1
+    spin.stop("Failed");
+    throw err;
+  }
 
   if (!result.success) {
     spin.stop("Failed");

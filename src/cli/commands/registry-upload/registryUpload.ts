@@ -499,6 +499,10 @@ export const registryUploadMain = async (
         success: false,
         cancelled: false,
         message: formatV1UploadsRefusedMessage({
+          kind: "skillset",
+          name:
+            parseNamespacedPackage({ packageSpec: args.profileSpec })
+              ?.packageName ?? args.profileSpec,
           error: err.message,
           v2RegistrarUrl: err.v2RegistrarUrl,
         }),

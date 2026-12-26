@@ -235,14 +235,19 @@ export const skillUploadMain = async (
     return await uploadSkillCommand(args);
   } catch (err) {
     if (isV1UploadsRefusedError(err)) {
-      return {
-        success: false,
-        cancelled: false,
-        message: formatV1UploadsRefusedMessage({
-          error: err.message,
-          v2RegistrarUrl: err.v2RegistrarUrl,
-        }),
-      };
+      const message = formatV1UploadsRefusedMessage({
+        kind: "skill",
+        name:
+          parseNamespacedPackage({ packageSpec: args.skillSpec })
+            ?.packageName ?? args.skillSpec,
+        error: err.message,
+        v2RegistrarUrl: err.v2RegistrarUrl,
+      });
+      // The CLI does not print the returned message in silent mode
+      if (args.silent === true) {
+        log.error(message);
+      }
+      return { success: false, cancelled: false, message };
     }
     throw err;
   }

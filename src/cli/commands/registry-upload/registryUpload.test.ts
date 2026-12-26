@@ -6266,7 +6266,7 @@ describe("registry-upload", () => {
         );
         expect(result.message).toContain("nori-sessions-upload.sh");
         expect(result.message).toContain(
-          "nori-sessions skillsets publish --name <name> --dir <dir>",
+          "nori-sessions skillsets publish --name my-profile --dir <new-folder>",
         );
         expect(result.message).toContain(
           "https://myorg.example.test/registrar-v2/",
@@ -6295,7 +6295,7 @@ describe("registry-upload", () => {
       expect(result.success).toBe(false);
       expect(result.cancelled).toBe(false);
       expect(result.message).toContain(
-        "elsewhere edit and publish in the organization's registrar-v2.",
+        "Elsewhere, edit and publish in the organization's registrar-v2.",
       );
     });
 
