@@ -13,6 +13,8 @@ import {
   ApiError,
   SkillCollisionError,
   SubagentCollisionError,
+  V1_UPLOADS_REFUSED_CODE,
+  V1UploadsRefusedError,
 } from "@/utils/fetch.js";
 
 export {
@@ -22,6 +24,8 @@ export {
   isSkillCollisionError,
   SubagentCollisionError,
   isSubagentCollisionError,
+  V1UploadsRefusedError,
+  isV1UploadsRefusedError,
 } from "@/utils/fetch.js";
 
 /**
@@ -160,6 +164,31 @@ const fetchWithFallback = async (args: {
   }
 
   return response;
+};
+
+/**
+ * Throw a V1UploadsRefusedError when a failed upload response is the
+ * registrar's "organization moved to skillsets v2" refusal
+ * @param args - The function arguments
+ * @param args.status - The HTTP status of the response
+ * @param args.errorData - The parsed JSON error body
+ * @param args.errorData.error - The server's error text
+ * @param args.errorData.code - The server's error code
+ * @param args.errorData.v2RegistrarUrl - The org's registrar-v2 URL, if known
+ *
+ * @throws {V1UploadsRefusedError} When the response is the v1 refusal
+ */
+const throwIfV1UploadsRefused = (args: {
+  status: number;
+  errorData: { error?: string; code?: string; v2RegistrarUrl?: string | null };
+}): void => {
+  const { status, errorData } = args;
+  if (status === 410 && errorData.code === V1_UPLOADS_REFUSED_CODE) {
+    throw new V1UploadsRefusedError({
+      message: errorData.error ?? `HTTP ${status}`,
+      v2RegistrarUrl: errorData.v2RegistrarUrl ?? null,
+    });
+  }
 };
 
 /**
@@ -596,9 +625,13 @@ export const registrarApi = {
         error: `HTTP ${response.status}`,
       }))) as {
         error?: string;
+        code?: string;
+        v2RegistrarUrl?: string | null;
         conflicts?: Array<SkillConflict | SubagentConflict>;
         requiresVersions?: boolean;
       };
+
+      throwIfV1UploadsRefused({ status: response.status, errorData });
 
       // The registrar serializes both SkillCollisionError and
       // SubagentCollisionError into a response body with a single `conflicts`
@@ -822,7 +855,8 @@ export const registrarApi = {
     if (!response.ok) {
       const errorData = (await response.json().catch(() => ({
         error: `HTTP ${response.status}`,
-      }))) as { error?: string };
+      }))) as { error?: string; code?: string; v2RegistrarUrl?: string | null };
+      throwIfV1UploadsRefused({ status: response.status, errorData });
       throw new ApiError(
         errorData.error ?? `HTTP ${response.status}`,
         response.status,

@@ -39,6 +39,87 @@ export class ApiError extends Error {
 }
 
 /**
+ * Error code the registrar returns (with HTTP 410) when an organization has
+ * moved to skillsets v2 and no longer accepts v1 content uploads
+ */
+export const V1_UPLOADS_REFUSED_CODE = "V1_UPLOADS_REFUSED";
+
+/**
+ * Thrown when the registrar refuses a v1 upload because the organization
+ * uses skillsets v2. Carries the org's registrar-v2 URL when the server
+ * knows it.
+ */
+export class V1UploadsRefusedError extends ApiError {
+  readonly v2RegistrarUrl: string | null;
+  readonly isV1UploadsRefusedError = true;
+
+  constructor(args: { message: string; v2RegistrarUrl?: string | null }) {
+    const { message, v2RegistrarUrl } = args;
+    super(message, 410);
+    this.name = "V1UploadsRefusedError";
+    this.v2RegistrarUrl = v2RegistrarUrl ?? null;
+  }
+}
+
+/**
+ * Type guard for V1UploadsRefusedError
+ * @param error - The error to check
+ *
+ * @returns True if the error is a V1UploadsRefusedError
+ */
+export const isV1UploadsRefusedError = (
+  error: unknown,
+): error is V1UploadsRefusedError => {
+  return (
+    error instanceof V1UploadsRefusedError ||
+    (error as V1UploadsRefusedError)?.isV1UploadsRefusedError === true
+  );
+};
+
+/**
+ * Build the user-facing message for a refused v1 upload: the server's
+ * explanation plus where to publish instead. Skillsets can be published from a
+ * Nori session machine; shared skills are released only in registrar-v2.
+ * @param args - The function arguments
+ * @param args.kind - What the user tried to upload
+ * @param args.name - Name of the skill or skillset, without its org
+ * @param args.error - The server's error text
+ * @param args.v2RegistrarUrl - The organization's registrar-v2 URL, if known
+ *
+ * @returns The message to print
+ */
+export const formatV1UploadsRefusedMessage = (args: {
+  kind: "skill" | "skillset";
+  name: string;
+  error: string;
+  v2RegistrarUrl?: string | null;
+}): string => {
+  const { kind, name, error, v2RegistrarUrl } = args;
+  const destination = v2RegistrarUrl ?? "the organization's registrar-v2";
+  if (kind === "skill") {
+    return (
+      `${error}\n` +
+      "This organization uses skillsets v2. " +
+      `Edit and publish the skill "${name}" in ${destination}.\n` +
+      "If only one skillset contains the skill, edit that skillset's copy " +
+      "and publish the skillset."
+    );
+  }
+  return (
+    `${error}\n` +
+    "This organization uses skillsets v2. On a Nori session machine, an org " +
+    "admin can publish the skillset:\n" +
+    `  1. nori-sessions skillsets pull --name ${name} --dir <new-folder>\n` +
+    "     (skip this step if the skillset is not in v2 yet)\n" +
+    "  2. Apply your changes in <new-folder>.\n" +
+    `  3. nori-sessions skillsets publish --name ${name} --dir <new-folder>\n` +
+    "For the org `sessions` skillset in ~/org/sessions, run " +
+    "`nori-sessions-upload.sh`.\n" +
+    `Elsewhere, edit and publish in ${destination}.`
+  );
+};
+
+/**
  * Resolution action for skill conflicts
  * Must match SkillResolutionAction in registrar.ts
  */

@@ -34,6 +34,10 @@ import { resolveUserSkillsetRef } from "@/cli/skillsetResolution.js";
 import { resolveOrgRegistryAuth } from "@/core/registryAuthResolution.js";
 import { createArchive, extractFileFromArchive } from "@/packaging/archive.js";
 import {
+  formatV1UploadsRefusedMessage,
+  isV1UploadsRefusedError,
+} from "@/utils/fetch.js";
+import {
   parseNamespacedPackage,
   extractOrgId,
   formatDefaultOrgNotice,
@@ -224,7 +228,32 @@ const resolveRegistryAndAuth = async (args: {
  *
  * @returns Command status
  */
-export const skillUploadMain = async (args: {
+export const skillUploadMain = async (
+  args: Parameters<typeof uploadSkillCommand>[0],
+): Promise<CommandStatus> => {
+  try {
+    return await uploadSkillCommand(args);
+  } catch (err) {
+    if (isV1UploadsRefusedError(err)) {
+      const message = formatV1UploadsRefusedMessage({
+        kind: "skill",
+        name:
+          parseNamespacedPackage({ packageSpec: args.skillSpec })
+            ?.packageName ?? args.skillSpec,
+        error: err.message,
+        v2RegistrarUrl: err.v2RegistrarUrl,
+      });
+      // The CLI does not print the returned message in silent mode
+      if (args.silent === true) {
+        log.error(message);
+      }
+      return { success: false, cancelled: false, message };
+    }
+    throw err;
+  }
+};
+
+const uploadSkillCommand = async (args: {
   skillSpec: string;
   skillset?: string | null;
   registryUrl?: string | null;
@@ -457,6 +486,9 @@ export const skillUploadMain = async (args: {
           });
           return { success: true, version };
         } catch (err) {
+          if (isV1UploadsRefusedError(err)) {
+            throw err;
+          }
           return {
             success: false,
             error: err instanceof Error ? err.message : String(err),
