@@ -3,6 +3,10 @@
 Keep your coding-agent skills, subagents, and instructions in one Git repository, and compile
 them into Claude Code, Codex, Antigtavity, Cursor, and many other agents with one command.
 
+[Nori](https://noriagentic.com) is a cloud coding agent platform for teams.
+[Jiro](https://jiro.bot), Nori’s hosted AI engineer, follows your team’s instructions
+when it picks up a task in Slack and opens a pull request.
+
 ```sh
 curl -fsSL https://cli.noriskillsets.dev/install.sh | sh
 ```
