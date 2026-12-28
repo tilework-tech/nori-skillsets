@@ -21,7 +21,7 @@ name: Release
 # The AWS role trusts only refs/tags/v* of this repository: a manual dispatch
 # must select the tag itself under "Use workflow from".
 #
-# Required repository variables: CLI_RELEASE_ROLE_ARN (the IAM role to assume),
+# Required repository secrets: CLI_RELEASE_ROLE_ARN (the IAM role to assume),
 # CLI_BUCKET and CLI_DISTRIBUTION (the CloudFront distribution id).
 
 on:
@@ -48,9 +48,9 @@ jobs:
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       CLI_HOST: https://cli.noriskillsets.dev
-      CLI_BUCKET: ${{ vars.CLI_BUCKET }}
-      CLI_DISTRIBUTION: ${{ vars.CLI_DISTRIBUTION }}
-      CLI_RELEASE_ROLE_ARN: ${{ vars.CLI_RELEASE_ROLE_ARN }}
+      CLI_BUCKET: ${{ secrets.CLI_BUCKET }}
+      CLI_DISTRIBUTION: ${{ secrets.CLI_DISTRIBUTION }}
+      CLI_RELEASE_ROLE_ARN: ${{ secrets.CLI_RELEASE_ROLE_ARN }}
     steps:
       - name: Require the run to be on the tag it releases
         run: |
@@ -59,10 +59,10 @@ jobs:
             exit 1
           fi
 
-      - name: Require the release repository variables
+      - name: Require the release repository secrets
         run: |
           for v in CLI_BUCKET CLI_DISTRIBUTION CLI_RELEASE_ROLE_ARN; do
-            [ -n "${!v}" ] || { echo "::error::Repository variable $v is not set." >&2; exit 1; }
+            [ -n "${!v}" ] || { echo "::error::Repository secret $v is not set." >&2; exit 1; }
           done
 
       - uses: actions/checkout@v5

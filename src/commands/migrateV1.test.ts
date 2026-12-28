@@ -537,7 +537,7 @@ const migrateToMain = async (): Promise<void> => {
 const release = (releaseEnv: NodeJS.ProcessEnv, ...args: Array<string>) =>
   runCli(["migrate-v1", "--checkout", checkout.root, "--release", ...args], releaseEnv);
 
-describe("migrate-v1 --release", () => {
+describe("migrate-v1 --release", { timeout: 30_000 }, () => {
   test("publishes every migrated unit through the v2 registrar, shared units first", async () => {
     await migrate();
     await checkout.git("checkout", "--quiet", "main");

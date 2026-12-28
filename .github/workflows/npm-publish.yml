@@ -2,7 +2,8 @@ name: npm publish
 
 # Publishes the v2 CLI to npm under two names:
 #
-#   nori-skillsets          `next` for snapshots, `v2` for stable releases. `latest` still belongs
+#   nori-skillsets          `next` for snapshots, `stable-v2` for stable releases (npm rejects
+#                           `v2`, a valid semver range, as a dist-tag). `latest` still belongs
 #                           to the v1 CLI, whose built-in updater and Claude Code hook read only
 #                           `latest`, so v2 must never move it until v1 users have a migration path.
 #   @noriagentic/skillsets  `next` for snapshots, `latest` for stable releases.
@@ -67,7 +68,7 @@ jobs:
               exit 1
             fi
             version=$base
-            unscoped_tag=v2
+            unscoped_tag=stable-v2
             scoped_tag=latest
           else
             version=$(node -p "const v=require('semver').parse('$base'); \`\${v.major}.\${v.minor}.\${v.patch + 1}-next.$GITHUB_RUN_NUMBER\`")
